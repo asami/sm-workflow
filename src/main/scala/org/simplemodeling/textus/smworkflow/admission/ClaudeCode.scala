@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 16, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -34,13 +34,34 @@ private[admission] object ClaudeCode {
   final class StructuredSocket extends AiRunnerSocketSet {
     override def spiContract: SpiContract[AiRunner] = SpiContract(structuredContract, classOf[AiRunner])
   }
+  /** The no-tools recipe for a review above the limit of the free route. Only a host that registers this
+    * capability offers it. One recorded review of 674,302 bytes finished in 43 seconds. */
+  val largeReviewCapability = "sm-workflow-claude-code-large-review-v1"
   private val inputLimit = 524288
+  val reviewRoute = WorkflowAiDispatch.RouteProperties("claude-code", 3, inputLimit, Some(180000L), false,
+    WorkflowAiDispatch.RouteBilling.Subscription)
+  val largeReviewRoute = reviewRoute.copy(identity = "claude-code-large", order = 4, inputBytes = 1048576,
+    deadlineMillis = Some(600000L))
   private val outputLimit = 1048576
   private val limits = ProcessExecutionLimits(
     launchTimeoutMillis = Some(10000), executionTimeoutMillis = Some(180000), terminationGraceMillis = Some(1000),
     stdinBytes = Some(inputLimit.toLong), stdoutBytes = Some(outputLimit.toLong), stderrBytes = Some(65536),
     argumentCount = Some(1), argumentBytes = Some(1), artifactCount = Some(1), artifactBytes = Some(1),
     workAreaBytes = Some(4194304))
+  private val _review_recipes = Vector(reviewRoute -> capability, largeReviewRoute -> largeReviewCapability)
+  /** The route of a review. One that the free route refused for its size takes the first route above that limit.
+    * It follows from the recorded reason alone, so a resumed review selects the same one. */
+  def routeOfReview(oversized: Boolean): WorkflowAiDispatch.RouteProperties =
+    if (oversized) WorkflowAiDispatch.firstFit(_review_recipes.map(_._1), reviewRoute.inputBytes + 1L).getOrElse(reviewRoute)
+    else reviewRoute
+  private[admission] val reviewCeiling: Int = _review_recipes.map(_._1.inputBytes).max
+  private def _route_of(recipe: String): WorkflowAiDispatch.RouteProperties =
+    _review_recipes.collectFirst { case (route, known) if known == recipe => route }.getOrElse(reviewRoute)
+  private def _input_limit(recipe: String): Int = _route_of(recipe).inputBytes
+  private def _limits(recipe: String): ProcessExecutionLimits = {
+    val route = _route_of(recipe)
+    limits.copy(executionTimeoutMillis = route.deadlineMillis, stdinBytes = Some(route.inputBytes.toLong))
+  }
 
   enum Execution {
     case NotStarted(reason: Conclusion)
@@ -52,6 +73,11 @@ private[admission] object ClaudeCode {
   def requestC(prompt: String, schema: Json): Consequence[ProcessExecutionRequest] =
     _request_c(capability, prompt, schema, Vector.empty)
 
+  def reviewRequestC(prompt: String, schema: Json, route: WorkflowAiDispatch.RouteProperties): Consequence[ProcessExecutionRequest] =
+    _review_recipes.collectFirst { case (known, recipe) if known == route => recipe }
+      .map(_request_c(_, prompt, schema, Vector.empty))
+      .getOrElse(Consequence.argumentInvalid("the Claude review route has no recipe"))
+
   def assignedEditRequestC(prompt: String, schema: Json, files: Vector[Json]): Consequence[ProcessExecutionRequest] =
     if (files.isEmpty || files.size > 128) Consequence.stateConflict("Claude Code requires a bounded file inventory")
     else _request_c(assignedEditCapability, prompt, schema, Vector("files" -> Json.fromValues(files)))
@@ -61,15 +87,15 @@ private[admission] object ClaudeCode {
     _ <- if (Option(prompt).exists(_.nonEmpty) && Option(schema).exists(_.isObject)) Consequence.unit
       else Consequence.stateConflict("Claude Code requires a prompt and object schema")
     data = Json.obj((Vector("prompt" -> Json.fromString(prompt), "schema" -> schema) ++ additional)*).noSpaces.getBytes(UTF_8).toVector
-    _ <- if (data.size <= inputLimit) Consequence.unit else Consequence.stateConflict("Claude Code input exceeds bound")
+    _ <- if (data.size <= _input_limit(recipe)) Consequence.unit else Consequence.stateConflict("Claude Code input exceeds bound")
     id <- ProcessCapabilityId.parseC(recipe)
-  } yield ProcessExecutionRequest(id, input = ProcessExecutionInput.Bytes(data), requestedLimits = limits)
+  } yield ProcessExecutionRequest(id, input = ProcessExecutionInput.Bytes(data), requestedLimits = _limits(recipe))
 
   private def _valid_request(request: ProcessExecutionRequest): Boolean = Option(request).exists { r =>
-    Set(capability, assignedEditCapability)(r.capability.value) && r.arguments.isEmpty &&
+    (r.capability.value == assignedEditCapability || _review_recipes.exists(_._2 == r.capability.value)) && r.arguments.isEmpty &&
     r.workingDirectory.isEmpty && r.inputFiles.isEmpty && r.resourceTrees.isEmpty && r.outputs.isEmpty &&
-    r.requestedLimits == limits && (r.input match {
-      case ProcessExecutionInput.Bytes(data) => data.nonEmpty && data.size <= inputLimit
+    r.requestedLimits == _limits(r.capability.value) && (r.input match {
+      case ProcessExecutionInput.Bytes(data) => data.nonEmpty && data.size <= _input_limit(r.capability.value)
       case _ => false
     })
   }
@@ -468,6 +494,7 @@ private[admission] object ClaudeCode {
     private def _terminal_eligible(attempt: A.Attempt): Boolean = attempt.outcome.exists { value =>
           (value.status == "not-dispatched" && Set("included-allowance-declined", "provider-budget-blocked",
             "no-verified-candidate", "known-exhausted")(value.reason)) ||
+          A.packageOversizedOutcome(Some(value)) ||
           (value.status == "terminated-failure" && value.reason == "provider-terminal-failure" && value.receipt.nonEmpty) ||
           A.timeout(attempt.binding, value, terminalOnly = true).nonEmpty ||
           (value.status == "caller-execution" && value.receipt.exists(_.facts.hcursor
@@ -483,7 +510,7 @@ private[admission] object ClaudeCode {
       _ <- requireC(exact(resource) && eligibleSource && prior.binding.claudeProgram.contains(program) && Option(prompt).exists(_.nonEmpty) &&
         Option(schema).exists(_.isObject) && criteria != null && criteria.size <= 256 && criteria.distinct == criteria &&
         criteria.forall(exact) && validProgram(program), "invalid review scope or preceding outcome")
-      _ <- requireC(prompt.getBytes(UTF_8).length <= inputLimit && schema.noSpaces.getBytes(UTF_8).length <= inputLimit,
+      _ <- requireC(prompt.getBytes(UTF_8).length <= routeOfReview(A.packageOversizedOutcome(prior.outcome)).inputBytes && schema.noSpaces.getBytes(UTF_8).length <= inputLimit,
         "review input exceeds bound")
       reference <- WorkflowRetainedWork.decodeResourceC(resource)
       b = prior.binding

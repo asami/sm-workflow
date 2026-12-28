@@ -99,18 +99,24 @@ Items P36-07 to P36-11 were P35-01 to P35-05 before the 2026-12-25 merge.
   candidate for splitting or outside the scope with a reason. Report the gain
   from selection, follow-up, splitting and each limit step. Show real
   reviews and failed-test repairs that fit each route.
+  Open: classes and gains are [reported](../spec/bounded-ai-evidence.md#replay-with-real-inputs). No review and no
+  failed test fits the local model before P36-08 and P36-09.
 - [ ] Adjudicate a sample independently. Known findings remain detectable
   from the selected evidence.
+  Open: the sample found five of 11 known findings and had no accepted
+  review. Unchanged consumers are often missing. P36-09 and P36-10.
 - [ ] Use the same cases and acceptance criteria in both arms, including
   failed acquisition, stale data, large files and multiple modules.
   Record per-case outcomes, missing measurements and sample counts by
   route and cause. Exclude deterministic successes from both AI cohorts.
+  Open: sizes are paired, answers are not measured. P36-10 and P36-11.
 - [ ] Report accepted first proposals and eventual acceptances over all
   eligible cases, plus escalations and regressions. Sum input and output
   tokens across attempts including follow-ups and fallback. Include retrieval,
   validation, review and failed runs in elapsed time and cost per accepted
   repair. Show zero-acceptance cohorts and separate measured and simulated data.
-- [ ] Record the retain, enable or investigate decision for each cohort.
+  Open: no request was sent for these cases. P36-10 and P36-11.
+- [x] Record the retain, enable or investigate decision for each cohort.
   Hand paired evidence and limitations to P36-08. Preserve the baseline
   when quality drops or the comparison is inconclusive.
 

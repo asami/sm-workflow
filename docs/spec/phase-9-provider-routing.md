@@ -250,7 +250,9 @@ minimum measured bytes and the common limit when the complete package cannot
 fit. Textus AI checks the serialized UTF-8 input of each eligible local model
 against its configured limit. A local size refusal retains the model, encoded
 bytes and limit in the route attempts. The next configured route evaluates the
-same complete package with its own admission and allowance. Incomplete or oversized material returns `agent-required`
+same complete package with its own admission and allowance. Claude judges
+the package by its own limit and records its own reason. See the
+[routes and their limits](bounded-ai-evidence.md#routes). Incomplete or oversized material returns `agent-required`
 and leaves the current repair assignment and validation history available.
 Preparation grants no provider invocation, mutation or acceptance authority.
 

@@ -18,9 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec. 11, 2026
-  *  version Dec. 15, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -83,7 +81,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     intervening: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None,
     claudeProgram: Option[String] = None, groupedVerifiedFree: Option[Boolean] = None,
-    verifiedFreePolicy: Option[Boolean] = None, prepaidRouting: Option[Boolean] = None) {
+    verifiedFreePolicy: Option[Boolean] = None, prepaidRouting: Option[Boolean] = None,
+    selectedEvidence: Option[Boolean] = None) {
+    /** An attempt that was retained before evidence was selected keeps its complete package. */
+    def selectsEvidence: Boolean = selectedEvidence.contains(true)
     def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
     def verifiedFree: Boolean =
       !usesPrepaidRouting && (claudeProgram.nonEmpty || groupedVerifiedFree.contains(true) || verifiedFreePolicy.contains(true))
@@ -104,7 +105,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
   object Binding {
     given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
-      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting").foldLeft(fields)((current, key) =>
+      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting", "selectedEvidence").foldLeft(fields)((current, key) =>
         if (current(key).contains(Json.Null)) current.remove(key) else current))
     given Decoder[Binding] = deriveDecoder
   }
@@ -154,16 +155,38 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     given Encoder[SourceEvidenceRequest] = deriveEncoder
     given Decoder[SourceEvidenceRequest] = deriveDecoder
   }
+  /** Entries of the manifest of selected evidence. */
+  final case class EvidenceItemsRequest(candidate: String, continuation: String, criterion: String,
+    checksReceipt: String, evidence: Vector[String])
+  object EvidenceItemsRequest {
+    given Encoder[EvidenceItemsRequest] = deriveEncoder
+    given Decoder[EvidenceItemsRequest] = deriveDecoder
+  }
+  /** One send of a review that did not give the outcome. It keeps its receipt, so its tokens stay counted. */
+  final case class EarlierSend(suffix: String, status: String, reason: String, receipt: Option[Receipt])
+  object EarlierSend {
+    given Encoder[EarlierSend] = deriveEncoder
+    given Decoder[EarlierSend] = deriveDecoder
+  }
+  /** `answered` is the part that the answering send adds to the identity of the attempt. `earlier` holds the sends
+    * before it. Both are absent when the first send gave the outcome. */
   final case class Outcome(status: String, reason: String, receipt: Option[Receipt] = None,
     result: Option[S.Result] = None, missingEvidence: Option[CheckEvidenceRequest] = None,
-    missingSource: Option[SourceEvidenceRequest] = None)
+    missingSource: Option[SourceEvidenceRequest] = None, missingItems: Option[EvidenceItemsRequest] = None,
+    answered: Option[String] = None, earlier: Option[Vector[EarlierSend]] = None)
   object Outcome {
     given Encoder[Outcome] = deriveEncoder[Outcome].mapJson(value => value.mapObject(fields =>
-      Vector("missingEvidence", "missingSource").foldLeft(fields)((f, key) =>
+      Vector("missingEvidence", "missingSource", "missingItems", "answered", "earlier").foldLeft(fields)((f, key) =>
         if (f(key).exists(_.isNull)) f.remove(key) else f)))
     given Decoder[Outcome] = deriveDecoder
   }
-  final case class Attempt(binding: Binding, outcome: Option[Outcome])
+  /** `evidence` records how the input of the first round was selected. */
+  final case class Attempt(binding: Binding, outcome: Option[Outcome], evidence: Option[Json] = None)
+  object Attempt {
+    given Encoder[Attempt] = deriveEncoder[Attempt].mapJsonObject(fields =>
+      if (fields("evidence").contains(Json.Null)) fields.remove("evidence") else fields)
+    given Decoder[Attempt] = deriveDecoder
+  }
   final case class Retained(record: InstanceRecord, value: Attempt,
     followup: Option[RetainedFollowup] = None, grouped: Option[RetainedGrouped] = None,
     rejectedResultFallbackFrom: Option[String] = None) {
@@ -228,7 +251,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       value.followup.exists(round => round.value.phase == "result" &&
         ((round.value.first.status == "uncertain" && round.value.second.contains(skippedFollowup(round.value.first))) ||
           (allowFollowupRejection && round.value.first.status == "context-request" &&
-            round.value.first.receipt.exists(_conclusive_receipt(value.value.binding, _)))))
+            round.value.first.receipt.exists(_conclusive_receipt(answering(value.value.binding, round.value.first), _)))))
     else value.record.causation.value == resultCause
 
   // Earlier releases admitted a canonical rejection using its completed
@@ -252,12 +275,37 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private def _returned_result_rejection(value: Attempt): Option[ResultRejection] = for {
     outcome <- value.outcome.filter(o => o.status == "uncertain" && o.result.isEmpty)
     stage <- _rejection_stage_of(outcome)
-    _ <- outcome.receipt.filter(_conclusive_receipt(value.binding, _))
+    _ <- outcome.receipt.filter(_conclusive_receipt(answering(value.binding, outcome), _))
   } yield stage
 
   private def _effective_result_attempt(value: Retained): Attempt =
     value.value.outcome.flatMap(value.outcomeFollowup).fold(value.value)(round =>
       value.value.copy(binding = value.value.binding.copy(attempt = round.value.requestId)))
+
+  /** The sends after the first one. A corrected request and the free route have their own identity. */
+  val correctionSend = ":correction:1"
+  val freeSend = ":free:1"
+  val freeCorrectionSend = ":free:1:correction:1"
+  val followupSend = ":followup:1"
+  private val _later_sends = Vector(correctionSend, freeSend, freeCorrectionSend, followupSend)
+
+  /** The binding of the send that gave this outcome. */
+  private[admission] def answering(binding: Binding, outcome: Outcome): Binding =
+    Option(outcome).flatMap(_.answered).fold(binding)(suffix => binding.copy(attempt = binding.attempt + suffix))
+
+  /** Adds the sends before the one that answered. */
+  private[admission] def answeredBy(suffix: String, earlier: Vector[(String, Outcome)], outcome: Outcome): Outcome =
+    if (earlier.isEmpty) outcome else outcome.copy(answered = Some(suffix),
+      earlier = Some(earlier.map((id, value) => EarlierSend(id, value.status, value.reason, value.receipt))))
+
+  private def _sends_valid(outcome: Outcome): Boolean = (outcome.answered, outcome.earlier) match {
+    case (None, None) => true
+    case (Some(suffix), Some(sends)) if sends != null && sends.nonEmpty && !sends.contains(null) =>
+      val order = sends.map(_.suffix) :+ suffix
+      order.head.isEmpty && order.tail.forall(_later_sends.contains) && order.distinct == order &&
+        order.tail == _later_sends.filter(order.contains) && sends.forall(send => _text(send.status) && _text(send.reason))
+    case _ => false
+  }
 
   def admittedResultBinding(value: Retained): Binding = _effective_result_attempt(value).binding
 
@@ -388,8 +436,18 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if reported.forall(_.toLongOption.contains(total))
   } yield (input, output)
 
+  /** The tokens of all sends of one outcome. `None` tells that a send did not report them. */
+  private[admission] def usedTokens(value: Outcome): Option[Long] = {
+    val sends = value.earlier.toVector.flatten.map(_.receipt) :+ value.receipt
+    val counted = sends.flatMap(_.flatMap(_usage)).map((in, out) => in + out)
+    Option.when(counted.size == sends.size)(counted.sum)
+  }
+
   private[admission] def combinedFollowupUsage(value: FollowupCheckpoint): Option[(Long, Long)] = for {
-    first <- value.first.receipt.flatMap(_usage)
+    initial <- value.first.receipt.flatMap(_usage)
+    sends = value.first.earlier.toVector.flatten.map(_.receipt.flatMap(_usage))
+    if sends.forall(_.nonEmpty)
+    first = sends.flatten.foldLeft(initial) { case ((a, b), (c, d)) => (a + c, b + d) }
     second <- value.second.flatMap(_.receipt).flatMap(_usage)
     input <- scala.util.Try(Math.addExact(first._1, second._1)).toOption
     output <- scala.util.Try(Math.addExact(first._2, second._2)).toOption
@@ -407,7 +465,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     }.flatMap { text =>
       val parsed = for {
         json <- io.circe.parser.parse(text).toOption
-        if Set("sm-workflow.review-check-followup.v1", "sm-workflow.review-source-followup.v1")
+        if Set("sm-workflow.review-check-followup.v1", "sm-workflow.review-source-followup.v1", GoalPhaseApiReview.evidenceFollowupSchema)
           .contains(json.hcursor.get[String]("schema").getOrElse(""))
         request <- json.hcursor.downField("request").focus
         evidence <- json.hcursor.downField("evidence").focus
@@ -739,7 +797,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def timeout(binding: Binding, outcome: Outcome, terminalOnly: Boolean = false): Option[String] =
     Option.when(outcome.status == "timed-out")(outcome.receipt).flatten
-      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation,
+      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, answering(binding, outcome).attempt, binding.continuation,
         terminalOnly || binding.usesPrepaidRouting))
 
   def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
@@ -747,7 +805,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private val _daily_reservation = "verified-daily-reservation"
 
-  def dailyUncertain(binding: Binding, outcome: Outcome): Boolean =
+  def dailyUncertain(issued: Binding, outcome: Outcome): Boolean = _daily_uncertain(answering(issued, outcome), outcome)
+
+  private def _daily_uncertain(binding: Binding, outcome: Outcome): Boolean =
     outcome.status == "uncertain" && outcome.reason == "provider-result-unconfirmed" &&
       (binding.dailyOnly.contains(true) || outcome.receipt.exists { receipt =>
         val fields = receipt.facts.hcursor
@@ -811,7 +871,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         outcome.receipt.flatMap(_.facts.hcursor.get[String]("ai.task.api_disposition").toOption)
           .fold("")(status => ", prior API=" + status) + ")."
     case Some(outcome) =>
-      val observed = outcome.receipt.filter(_completed_receipt(value.binding, _, None)).toVector.flatMap { receipt =>
+      val observed = outcome.receipt.filter(_completed_receipt(answering(value.binding, outcome), _, None)).toVector.flatMap { receipt =>
         val cursor = receipt.facts.hcursor
         val allowance = cursor.get[String]("ai.usage.reservation_basis").toOption.map("allowance=" + _)
         val usage = Vector("input", "output", "total").flatMap { kind =>
@@ -905,6 +965,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   def packageNonstart(value: Outcome): Boolean =
     value == skipped("complete-review-package-unavailable") || _package_size(value).nonEmpty
 
+  /** The review was not sent because it is larger than the limit of the free route. */
+  def packageOversizedOutcome(value: Option[Outcome]): Boolean = value.exists(_package_size(_).nonEmpty)
+
   def noSendDetail(value: Outcome): String =
     _package_size(value).fold(value.reason) { size =>
       val qualifier = if (size.measured) "" else "at least "
@@ -944,7 +1007,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def genericObservation(binding: Binding, value: WorkflowAiDispatch.GenericOutcome, requireAcceptance: Boolean,
     expectedCriteria: Option[Vector[String]] = None, packet: Option[String] = None,
-    retainedSource: Option[String] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None): Outcome = {
+    retainedSource: Option[String] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None,
+    resolvable: String => Boolean = _ => false): Outcome = {
     val metadata = value.metadata - _rejection_stage - _rejection_reason - GoalPhaseApiReview.publicRejectionReason -
       WorkflowRejectedProviderRecord.referenceKey -
       WorkflowRejectedProviderRecord.unavailableKey - "ai.provider.http.body"
@@ -994,13 +1058,29 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         } yield parsed
         if (sourceRequested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
           missingSource = sourceRequested)
+        val itemsRequested = for {
+          text <- packet
+          json <- rawRecord
+          parsed <- GoalPhaseApiReview.reviewMissingItems(text, json, binding.continuation,
+            binding.candidate.tree, binding.checksReceipt, resolvable)
+          if receipt.exists(_completed_receipt(binding, _, None))
+        } yield parsed
+        if (itemsRequested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
+          missingItems = itemsRequested)
+        // The caller can return such a request once with the reason. It is no verdict and no second round of evidence.
+        if (packet.exists(text => rawRecord.exists(GoalPhaseApiReview.unusableRequest(text, _))) &&
+            receipt.exists(_completed_receipt(binding, _, None)))
+          return Outcome("terminated-failure", "review-context-incomplete", receipt)
         val public = GoalPhaseApiReview.providerResult(binding.attempt, binding.continuation, value.record,
           value.model.map(_.wire), value.metadata,
           requireAcceptance = requireAcceptance && !expectedCriteria.exists(_.isEmpty), includedOnly = true)
-        if (public.status == "COMPLETED" && packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
+        val selected = packet.filter(value => io.circe.parser.parse(value).toOption.exists(GoalPhaseApiReview.selectedPackage))
+        if (public.status == "COMPLETED" && selected.isEmpty && packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
           !retainedSource.exists(GoalPhaseNativeReviewPackage.sourceGapsClosed(value, _))))
           Outcome("terminated-failure", "review-context-incomplete", receipt)
         else if (public.status == "COMPLETED") _public_result(public) match {
+          case Some(result) if selected.exists(!_decided(_, retainedSource, result)) =>
+            Outcome("terminated-failure", "review-context-incomplete", receipt)
           case Some(result) => _canonical_rejection(result, expectedCriteria) match {
             case None => Outcome("completed", "included-provider-result", receipt, Some(result))
             case reason => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, reason.map(_.wire), retainRejected)
@@ -1014,6 +1094,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case _ => Outcome("uncertain", "provider-result-unconfirmed", receipt)
     }
   }
+
+  /** Selected evidence supports a verdict only on the conditions that it decides. A finding needs no complete
+    * evidence, so a repair verdict may leave a condition open. */
+  private def _decided(packet: String, retained: Option[String], result: S.Result): Boolean =
+    GoalPhaseNativeReviewPackage.undecidedConditions(packet, retained).exists(open => open.isEmpty || (result.outcome != "accept" &&
+      !result.acceptance.exists(_.conditions.exists(c => c.status == "satisfied" && open.contains(c.identity)))))
 
   private def _public_rejection(value: V.GoalPhaseApiReviewResult): Option[String] =
     value.metadata.flatMap(_.getString(GoalPhaseApiReview.publicRejectionReason))
@@ -1084,7 +1170,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       context <- Option(input).flatMap(_.review)
       receipt <- Option(outcome).flatMap(_.receipt)
       if binding != null && binding.matches(input) && outcome.status == "context-request" &&
-        _valid_outcome(binding, outcome) && _completed_receipt(binding, receipt, Some(workResource))
+        _valid_outcome(binding, outcome) && _completed_receipt(answering(binding, outcome), receipt, Some(workResource))
       result = Json.obj("outcome" -> Json.fromString("insufficient-context"),
         "summary" -> Json.fromString("Retained check evidence request"), "findings" -> Json.arr(),
         "missingEvidence" -> req.asJson)
@@ -1092,7 +1178,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         binding.candidate.tree, binding.checksReceipt).contains(req)
       original <- io.circe.parser.parse(packet).toOption
       if original.hcursor.downField("candidate").get[String]("head").toOption.contains(binding.candidate.head) &&
-        original.hcursor.downField("review").get[String]("diff").toOption.contains(context.diff) &&
+        GoalPhaseApiReview.packageDiffMatches(original, context.diff) &&
         original.hcursor.downField("review").get[Vector[String]]("changedPaths").toOption.contains(context.changedPaths)
       expectedCriteria = input.selectedPlan.effectiveAcceptance.toVector.flatMap(
         GoalPhaseAcceptanceBoundary.applicable(_, input.kind)).map(_.identity)
@@ -1134,6 +1220,31 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     }
   }
 
+  /** Answer one request for entries of the manifest from the evidence that this review already collected. */
+  private[admission] def prepareItemsFollowup(binding: Binding, input: S.Request, outcome: Outcome, workResource: String,
+    packet: String, prepared: Option[ReviewEvidenceSelection.Prepared]): Either[String, String] = (for {
+    request <- Option(outcome).flatMap(_.missingItems)
+    context <- Option(input).flatMap(_.review)
+    receipt <- outcome.receipt
+    if binding != null && binding.matches(input) && _valid_outcome(binding, outcome) && _completed_receipt(answering(binding, outcome), receipt, Some(workResource))
+    original <- io.circe.parser.parse(packet).toOption
+    if original.hcursor.get[String]("workResource").toOption.contains(workResource) &&
+      original.hcursor.downField("candidate").get[String]("head").toOption.contains(binding.candidate.head) &&
+      GoalPhaseApiReview.packageDiffMatches(original, context.diff)
+    envelope = Json.obj("outcome" -> Json.fromString("insufficient-context"),
+      "summary" -> Json.fromString("Retained evidence request"), "findings" -> Json.arr(), "missingEvidence" -> request.asJson)
+    material <- prepared
+    if GoalPhaseApiReview.reviewMissingItems(packet, envelope, binding.continuation, binding.candidate.tree,
+      binding.checksReceipt, GoalPhaseBoundedContext.resolvable(material.request, _)).contains(request)
+    if original.hcursor.downField("evidence").focus.exists(value => io.circe.parser.parse(material.first.text).toOption.contains(value)) &&
+      material.first.candidate.revision == binding.candidate.tree
+  } yield (request, material)).toRight("source-evidence-unavailable-or-crossed").flatMap { (request, material) =>
+    GoalPhaseBoundedContext.followupById(material.first, material.request, material.first.candidate, request.evidence,
+      material.request.instructions).flatMap(followup => io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable"))
+      .map(evidence => Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
+        "request" -> request.asJson, "evidence" -> evidence).noSpaces)
+  }
+
   /** Resolve source only from the immutable tree named by this issued review. */
   private[admission] def prepareSourceFollowupC(core: ActionCall.Core, binding: Binding, input: S.Request,
     outcome: Outcome, workResource: String, packet: String, routeLimit: Int): Consequence[Either[String, String]] = {
@@ -1142,7 +1253,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       context <- Option(input).flatMap(_.review)
       receipt <- outcome.receipt
       if binding != null && binding.matches(input) && _valid_outcome(binding, outcome) &&
-        _completed_receipt(binding, receipt, Some(workResource))
+        _completed_receipt(answering(binding, outcome), receipt, Some(workResource))
       result = Json.obj("outcome" -> Json.fromString("insufficient-context"),
         "summary" -> Json.fromString("Retained source evidence request"), "findings" -> Json.arr(),
         "missingEvidence" -> req.asJson)
@@ -1193,7 +1304,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def observation(binding: Binding, resource: String,
     observed: Consequence[V.GoalPhaseApiReviewResult], expectedCriteria: Option[Vector[String]] = None,
-    rawRecord: Option[Json] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None): Outcome = observed match {
+    rawRecord: Option[Json] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None,
+    packet: Option[String] = None): Outcome = observed match {
     case Consequence.Success(value) if value.attemptIdentity == binding.attempt && value.continuationId == binding.continuation =>
       val projected = value.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
         .map(_project).getOrElse(Json.obj())
@@ -1202,6 +1314,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       value.status match {
         case "COMPLETED" if receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
           _public_result(value) match {
+            case Some(result) if packet.exists(text => io.circe.parser.parse(text).toOption.exists(GoalPhaseApiReview.selectedPackage) &&
+              !_decided(text, None, result)) => Outcome("terminated-failure", "review-context-incomplete", receipt)
             case Some(result) => _canonical_rejection(result, expectedCriteria) match {
               case None => Outcome("completed", "included-provider-result", receipt, Some(result))
               case detail => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, detail.map(_.wire), retainRejected)
@@ -1239,7 +1353,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     outcome <- retained.value.outcome.filter(_.status == "completed").map(Consequence.success)
       .getOrElse(F.invalid("native review has no completed retained result"))
     round = retained.outcomeFollowup(outcome)
-    receiptBinding = round.fold(binding)(item => binding.copy(attempt = item.value.requestId))
+    receiptBinding = round.fold(answering(binding, outcome))(item => binding.copy(attempt = item.value.requestId))
+    _ <- if (WorkflowEvidenceSplit.admits(retained.value.evidence, outcome.result.map(_.outcome))) Consequence.unit
+      else F.invalid("the verdict needs an accepting result of every group")
     receipt <- outcome.receipt.filter(_completed_receipt(receiptBinding, _, Some(resource))).map(Consequence.success)
       .getOrElse(F.invalid("native review has no bound included provider receipt"))
     executor <- reviewExecutor(receiptBinding, receipt).map(Consequence.success)
@@ -1463,11 +1579,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     def decode(value: Json): Either[String, Attempt] = for {
       attempt <- value.hcursor.get[Attempt]("payload").left.map(_.message)
       _ <- Either.cond(encode(attempt) == value && _valid_binding(attempt.binding) &&
-        attempt.outcome.forall(_valid_outcome(attempt.binding, _)), (), "invalid native review attempt")
+        attempt.outcome.forall(_valid_outcome(attempt.binding, _)) &&
+        (!attempt.outcome.exists(_.status == "completed") ||
+          WorkflowEvidenceSplit.admits(attempt.evidence, attempt.outcome.flatMap(_.result).map(_.outcome))), (), "invalid native review attempt")
     } yield attempt
   }
 
-  private val _source_followup_failures = Set("source-evidence-unavailable-or-crossed", "crossed-context", "invalid-context",
+  private val _source_followup_failures = Set("unknown-evidence", "unauthorized-evidence", "input-byte-limit-exceeded",
+    "input-token-limit-exceeded", "source-evidence-unavailable-or-crossed", "crossed-context", "invalid-context",
     "invalid-range", "duplicate-evidence", "source-unavailable", "crossed-source", "source-identity-mismatch",
     "range-unavailable", "encoded-limit-exceeded", "unsupported-round")
   private val _preparation_not_dispatched = "provider-preparation-not-dispatched"
@@ -1518,6 +1637,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       binding.groupedVerifiedFree != null && binding.groupedVerifiedFree.forall(identity) &&
       binding.verifiedFreePolicy != null && binding.verifiedFreePolicy.forall(identity) &&
       binding.prepaidRouting != null && binding.prepaidRouting.forall(identity) &&
+      binding.selectedEvidence != null && binding.selectedEvidence.forall(identity) &&
       (!binding.usesPrepaidRouting || (binding.groupedVerifiedFree.isEmpty && binding.verifiedFreePolicy.isEmpty &&
         binding.dailyOnly.isEmpty)) &&
       binding.claudeProgram.forall(_.matches("[a-z][a-z0-9-]{0,63}")) &&
@@ -1534,13 +1654,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       binding.attempt == _attempt(binding.session, binding.sourceRevision) &&
       binding.continuation == binding.session + ":ordered-review:" + (binding.revision - 1)
 
-  private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = {
+  private[admission] def validOutcome(binding: Binding, outcome: Outcome): Boolean = _valid_outcome(binding, outcome)
+
+  private def _valid_outcome(issued: Binding, observed: Outcome): Boolean = observed != null && _sends_valid(observed) &&
+    _valid_answer(answering(issued, observed), observed.copy(answered = None, earlier = None))
+
+  private def _valid_answer(binding: Binding, outcome: Outcome): Boolean = {
     val packagesize = _package_size(outcome).nonEmpty
     val valid = packagesize || _configuration(outcome).nonEmpty || _route_preflight(binding, outcome).nonEmpty ||
       outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
       (_project(value.facts) == value.facts || _generic_receipt(binding, value)))
-    valid && outcome.missingEvidence != null && outcome.missingSource != null &&
-      (outcome.status == "context-request" || (outcome.missingEvidence.isEmpty && outcome.missingSource.isEmpty)) && (outcome.status match {
+    valid && outcome.missingEvidence != null && outcome.missingSource != null && outcome.missingItems != null &&
+      (outcome.status == "context-request" ||
+        (outcome.missingEvidence.isEmpty && outcome.missingSource.isEmpty && outcome.missingItems.isEmpty)) && (outcome.status match {
+      case "context-request" if outcome.missingItems.nonEmpty => outcome.reason == "review-evidence-requested" && outcome.result.isEmpty &&
+        outcome.missingEvidence.isEmpty && outcome.missingSource.isEmpty && outcome.receipt.exists(_completed_receipt(binding, _, None)) &&
+        outcome.missingItems.exists(request => request.candidate == binding.candidate.tree && request.continuation == binding.continuation &&
+          request.checksReceipt == binding.checksReceipt && _text(request.criterion) && request.evidence.nonEmpty &&
+          request.evidence.distinct == request.evidence && request.evidence.forall(_text))
       case "context-request" => outcome.reason == "review-evidence-requested" && outcome.result.isEmpty &&
         outcome.receipt.exists(_completed_receipt(binding, _, None)) && (outcome.missingEvidence.exists { request =>
           request.candidate == binding.candidate.tree && request.continuation == binding.continuation &&

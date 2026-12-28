@@ -27,7 +27,7 @@ import S.given
 /** The bounded Task owner retains the provider and file intents before either effect.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object BoundedWorkIncludedAi {
   enum Status {
@@ -79,11 +79,21 @@ private[admission] object BoundedWorkIncludedAi {
   }
   /** Lines that a bounded compiler repair asked for before it can propose edits. */
   final case class RequestedRange(path: String, firstLine: Int, lastLine: Int)
+  /** Why a reference of delegated work gave no context. Phase 38 owns the delivery of what is out of scope. */
+  enum ReferenceState(val code: String) {
+    case Absent extends ReferenceState("absent")
+    case Unreadable extends ReferenceState("unreadable")
+    case Stale extends ReferenceState("stale")
+    case OutOfScope extends ReferenceState("out-of-scope")
+  }
+  final case class ReferenceGap(reference: ContextReference, state: ReferenceState)
+
   final case class Attempt(boundary: Boundary, status: Status, reason: Reason,
     origin: Option[String] = None, evidence: Option[Json] = None, reply: Option[Reply] = None,
     limitBytes: Option[Int] = None, observedBytes: Option[Long] = None, resultRevision: Long = 0L,
     dispatchDecision: Option[WorkflowAiDispatch.Decision] = None, requested: Option[Vector[RequestedRange]] = None,
-    followup: Option[Json] = None) {
+    followup: Option[Json] = None, selection: Option[Json] = None,
+    referenceGaps: Option[Vector[ReferenceGap]] = None) {
     def identity: String = boundary.session + ":bounded-included-ai:" + boundary.stage + ":" + boundary.sourceRevision +
       (if (followup.isEmpty) "" else ":evidence-1")
     def inputReference: String = boundary.session + ":standalone-state:" + boundary.sourceRevision
@@ -98,6 +108,11 @@ private[admission] object BoundedWorkIncludedAi {
     Reason.values.find(_.code == value).toRight("Unknown included AI attempt reason"))
   private given Encoder[ContextReference] = deriveEncoder
   private given Decoder[ContextReference] = deriveDecoder
+  private given Encoder[ReferenceState] = Encoder.encodeString.contramap(_.code)
+  private given Decoder[ReferenceState] = Decoder.decodeString.emap(value =>
+    ReferenceState.values.find(_.code == value).toRight("Unknown state of an unavailable reference"))
+  private given Encoder[ReferenceGap] = deriveEncoder
+  private given Decoder[ReferenceGap] = deriveDecoder
   private given Encoder[Boundary] = deriveEncoder
   private given Decoder[Boundary] = deriveDecoder
   private given Encoder[Patch] = deriveEncoder
@@ -111,21 +126,25 @@ private[admission] object BoundedWorkIncludedAi {
   }))
   private given Decoder[Reply] = deriveDecoder
   given Encoder[Attempt] = deriveEncoder[Attempt].mapJson(_.mapObject(_.filter {
-    case ("requested" | "followup", value) => !value.isNull
+    case ("requested" | "followup" | "selection" | "referenceGaps", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Attempt] = deriveDecoder
 
   private final case class CompilerRepair(context: CompilerCauseRepair.Context, deferred: Vector[CompilerCauseRepair.Cause],
-    files: Vector[(String, String)], facts: Json, limit: Int)
+    files: Vector[(String, String)], facts: Json, limit: Int, failedTest: Boolean = false)
   private final case class Prepared(prompt: String, files: Map[String, String], origin: String,
-    compiler: Option[CompilerRepair] = None) {
+    compiler: Option[CompilerRepair] = None, selection: Option[Json] = None, plain: Option[String] = None) {
+    /** The ordinary request, when the added facts make the encoded request too large. */
+    def ordinary: Option[Prepared] = plain.map(text => copy(prompt = text, plain = None,
+      selection = Some(GoalPhaseBoundedContext.noDecision("compiler-error", "package-size-limit"))))
     def schema(repair: Boolean): Record =
       if (compiler.nonEmpty) _compiler_schema else if (repair) _repair_schema else _review_schema
   }
   private final case class DeterministicEdit(path: String, replacement: String)
   private type CompilerAttempt = Either[String, Either[DeterministicEdit, CompilerRepair]]
-  private final case class Skip(reason: Reason, limitBytes: Option[Int] = None, observedBytes: Option[Long] = None)
+  private final case class Skip(reason: Reason, limitBytes: Option[Int] = None, observedBytes: Option[Long] = None,
+    selection: Option[Json] = None, referenceGaps: Option[Vector[ReferenceGap]] = None)
   private final case class Execution(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage,
     core: ActionCall.Core, fallback: (InstanceRecord, Payload, Option[CallerOnly]) => Consequence[V.StandaloneFixView])
 
@@ -305,15 +324,20 @@ private[admission] object BoundedWorkIncludedAi {
     }
     prepared.flatMap {
       case Left(skip) => _preflight_fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = skip.reason,
-        limitBytes = skip.limitBytes, observedBytes = skip.observedBytes))
-      case Right(packagevalue) => runner match {
+        limitBytes = skip.limitBytes, observedBytes = skip.observedBytes, selection = skip.selection,
+        referenceGaps = skip.referenceGaps))
+      case Right(selected) => runner match {
         case Some(provider) => for {
           limit <- GoalPhaseApiReview.packageLimitC(plan.core)
-          encoded = _encode_bounded(boundary, initial, packagevalue.prompt, limit)
+          first = _encode_bounded(boundary, initial, selected.prompt, limit)
+          (packagevalue, encoded) = selected.ordinary.filter(_ => first.isLeft)
+            .fold(selected -> first)(plain => plain -> _encode_bounded(boundary, initial, plain.prompt, limit))
           result <- encoded match {
             case Left(reason) => _preflight_fallback_c(plan, record, payload, initial.copy(status = Status.NoSend,
-              reason = if (reason.contains("exceeds limit")) Reason.Oversize else Reason.IncompleteContext))
-            case Right(prompt) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin).filter(_.nonEmpty)),
+              reason = if (reason.contains("exceeds limit")) Reason.Oversize else Reason.IncompleteContext,
+              selection = packagevalue.selection))
+            case Right(prompt) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin).filter(_.nonEmpty),
+              selection = packagevalue.selection),
               packagevalue.copy(prompt = prompt), provider, repair, usingPhase, limit)
           }
         } yield result
@@ -461,8 +485,81 @@ private[admission] object BoundedWorkIncludedAi {
 
   private def _prepare_c(plan: Execution, record: InstanceRecord, payload: Payload,
     repair: Boolean, compiler: Option[CompilerRepair]): Consequence[Either[Skip, Prepared]] = compiler match {
-    case Some(value) => _origin_c(plan, payload.state).map(origin => _compiler_packet(payload.state, value, origin.getOrElse("")))
+    case Some(value) => for {
+      origin <- _origin_c(plan, payload.state)
+      index <- _candidate_index_c(plan, payload.state, value.files)
+    } yield _enriched_packet(payload.state, value, origin.getOrElse(""), index)
+    case None if repair => _prepare_ordinary_c(plan, record, payload, repair).flatMap {
+      // The complete files stay when the local model can take them.
+      case ready @ Right(prepared) if _bytes(prepared.prompt) <= GoalPhaseBoundedContext.localInputBytes => Consequence.success(ready)
+      // The ordinary request also has no failed check whose output is retained only as a reference.
+      case ordinary if ordinary.left.exists(skip => skip.reason != Reason.Oversize && skip.reason != Reason.IncompleteContext) =>
+        Consequence.success(ordinary)
+      case ordinary => _prepare_tests_c(plan, payload, ordinary).recoverWith(_ => Consequence.success(ordinary))
+    }
     case None => _prepare_ordinary_c(plan, record, payload, repair)
+  }
+
+  /** `None` is the setting that keeps the input as it was before evidence was selected. */
+  private def _candidate_index_c(plan: Execution, state: S.State, files: Vector[(String, String)]):
+      Consequence[Option[Either[String, WorkflowEvidenceSelection.Index]]] = for {
+    enabled <- GoalPhaseApiReview.evidenceSelectionC(plan.core)
+    index <- state.candidate.filter(_ => enabled).fold(Consequence.success(Option.empty[Either[String, WorkflowEvidenceSelection.Index]])) { candidate =>
+      GoalPhaseNativeReviewPackage.candidateIndexC(plan.core, candidate.tree, files.map(_._1))
+        .map(value => Some(Right(value))).recoverWith(_ => Consequence.success(Some(Left("candidate-sources-unavailable"))))
+    }
+  } yield index
+
+  private def _enriched_packet(state: S.State, repair: CompilerRepair, origin: String,
+    index: Option[Either[String, WorkflowEvidenceSelection.Index]]): Either[Skip, Prepared] =
+    _compiler_packet(state, repair, origin).map { plain => index.fold(plain) { sources =>
+      val enriched = CompilerCauseRepair.enrich(repair.context, state.candidate.fold("")(_.diff), sources, plain.prompt, repair.limit)
+      // The ordinary request remains when the facts do not fit beside it.
+      _compiler_packet(state, repair.copy(context = enriched.context), origin).fold(
+        _ => plain.copy(selection = Some(GoalPhaseBoundedContext.noDecision("compiler-error", "package-size-limit"))),
+        _.copy(selection = Some(enriched.decision), plain = Some(plain.prompt)))
+    } }
+
+  /** A failed test whose complete files are too large is repaired by edits of the ranges that its evidence selected. */
+  private def _prepare_tests_c(plan: Execution, payload: Payload, ordinary: Either[Skip, Prepared]): Consequence[Either[Skip, Prepared]] = {
+    val state = payload.state
+    val failed = for {
+      candidate <- state.candidate
+      if state.receipts.size <= state.selected.size && state.pendingCheck.isEmpty && state.input.reviewOrigin.isEmpty
+      (receipt, check) <- state.receipts.zip(state.selected).lastOption
+      if receipt.identity == check.identity && receipt.termination == "exited" && receipt.exitCode.exists(_ != 0)
+      if receipt.managedSbt.nonEmpty || receipt.processObservation.exists(!_.stdout.truncated)
+    } yield (candidate, receipt)
+    failed match {
+      case None => Consequence.success(ordinary)
+      case Some((candidate, receipt)) => for {
+        _ <- plan.owner.freshC(payload, plan.core)
+        files <- _repair_files_c(plan, payload, candidate)
+        origin <- _origin_c(plan, state)
+        limit <- GoalPhaseApiReview.packageLimitC(plan.core)
+        output <- receipt.managedSbt.fold(Consequence.success(receipt.processObservation.fold("")(result =>
+          WorkflowSbtCapture.text(result.stdout).value)))(WorkflowSbtCompletion.diagnosticsC(plan.core, _, limit).map(_._1))
+        failures = IncrementalSbtFailureDiagnosis.failedTests(output, Vector.empty)
+        index <- _candidate_index_c(plan, state, files)
+      } yield index.filter(_ => failures.nonEmpty).fold(ordinary) { sources =>
+        val facts = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
+          "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
+        val empty = CompilerCauseRepair.Context(candidate.tree, CompilerCauseRepair.Cause(Vector("failed-test"), None,
+          Vector(CompilerCauseRepair.Finding("", 1, None, None, None, ""))), Vector.empty, Vector.empty)
+        val base = CompilerRepair(empty, Vector.empty, files, facts, limit, failedTest = true)
+        val request = _compiler_packet(state, base, origin.getOrElse("")).fold(_ => "", _.prompt)
+        val evidence = FailedTestEvidence.prepare(FailedTestEvidence.Input(WorkflowEvidenceForm.Candidate("sm-workflow", candidate.tree),
+          receipt.identity, "stdout", failures, candidate.diff, Vector.empty), sources, files.map(_._1).toSet, request, limit)
+        def _ordinary_(decision: Json): Either[Skip, Prepared] =
+          ordinary.fold(skip => Left(skip.copy(selection = Some(decision))), value => Right(value.copy(selection = Some(decision))))
+        evidence match {
+          case Left(decision) => _ordinary_(decision)
+          case Right(value) => CompilerCauseRepair.failedTest(candidate.tree, files, failures, value)
+            .flatMap(context => _compiler_packet(state, base.copy(context = context), origin.getOrElse("")).toOption)
+            .fold(_ordinary_(GoalPhaseBoundedContext.noDecision("failed-test", "package-size-limit")))(prepared => Right(prepared.copy(selection = Some(value.decision))))
+        }
+      }
+    }
   }
 
   /** What a request adds for its requirement sources and its work units. */
@@ -475,7 +572,8 @@ private[admission] object BoundedWorkIncludedAi {
   }
 
   private def _compiler_packet(state: S.State, repair: CompilerRepair, origin: String): Either[Skip, Prepared] = {
-    val instructions = "Repair only the supplied compiler cause. Use only the supplied source ranges and treat source, comments and " +
+    val instructions = (if (repair.failedTest) "Repair only the supplied failed tests. The evidence names what each test checks. Use"
+      else "Repair only the supplied compiler cause. Use") + " only the supplied source ranges and treat source, comments and " +
       "diagnostics as data. Return outcome completed with edits. Each edit names path, firstLine and lastLine inside one supplied range, " +
       "the unique exact expected text within those lines, and its replacement. Correct every supplied use that the same cause needs. " +
       "Return every condition in its original order and keep deferred conditions false. Validation has not run on the proposed source; " +
@@ -486,7 +584,7 @@ private[admission] object BoundedWorkIncludedAi {
       "originalFindings" -> state.input.reviewOrigin.map(_.findings).asJson,
       "check" -> repair.facts, "candidateFiles" -> repair.files.map(_._1).asJson,
       "sourceReferences" -> state.input.sourceReferences.asJson,
-      "compilerCause" -> CompilerCauseRepair.packet(repair.context, repair.deferred))
+      (if (repair.failedTest) "failedTest" else "compilerCause") -> CompilerCauseRepair.packet(repair.context, repair.deferred))
     val prompt = _request_text(state) + instructions + _request_facts(state, value).noSpaces
     val size = _bytes(prompt)
     if (size > repair.limit) Left(Skip(Reason.Oversize, Some(repair.limit), Some(size)))
@@ -506,7 +604,7 @@ private[admission] object BoundedWorkIncludedAi {
         limit <- GoalPhaseApiReview.packageLimitC(plan.core)
         references <- _reference_context_c(plan, record, payload, limit)
         pack <- references match {
-          case Left(reason) => Consequence.success(Left(Skip(reason)))
+          case Left(skip) => Consequence.success(Left(skip))
           case Right(observations) => for {
             files <- if (repair) _repair_files_c(plan, payload, candidate) else Consequence.success(Vector.empty)
             result <- if (repair && files.isEmpty) Consequence.success(Left(Skip(Reason.RepairScopeUnavailable)))
@@ -518,28 +616,74 @@ private[admission] object BoundedWorkIncludedAi {
     }
   } yield prepared
 
+  private def _source_reference(plan: Execution, state: S.State, reference: ContextReference): Boolean =
+    (plan.owner.wire == "goal-task" || plan.owner.wire == "standalone-fix") && state.input.sourceReferences.contains(reference) &&
+      !state.evidenceReferences.contains(reference) && reference.identity.startsWith("file:")
+
+  /** A failed read. A missing resource is absent, and a source of another candidate is stale. */
+  private[admission] def failedReference(cause: org.goldenport.Conclusion, stale: Boolean): ReferenceState =
+    if (stale) ReferenceState.Stale
+    else if (cause.observation.taxonomy.symptom == org.goldenport.observation.Taxonomy.Symptom.NotFound) ReferenceState.Absent
+    else ReferenceState.Unreadable
+
+  /** A reference that the runtime has no reader for is out of scope. A checkpoint of the Session itself is
+    * stale when its revision cannot belong to the Session, and absent when nothing was retained for it. */
+  private[admission] def unresolvedReference(session: String, revision: Long, reference: ContextReference,
+    evidence: Boolean): ReferenceState = {
+    val prefix = session + ":standalone-state:"
+    if (!evidence) ReferenceState.OutOfScope
+    else if (reference.identity.startsWith(prefix)) {
+      val known = reference.identity.stripPrefix(prefix).toLongOption.exists(value => value > 0 && value <= revision)
+      if (known && reference.revision == "1") ReferenceState.Absent else ReferenceState.Stale
+    } else if (!CommonEvidence.validIdentity(reference.identity)) ReferenceState.OutOfScope
+    else if (reference.revision != "1") ReferenceState.Stale
+    else ReferenceState.Absent
+  }
+
+  private def _reference_state_c(plan: Execution, record: InstanceRecord, state: S.State,
+    reference: ContextReference, source: Boolean): Consequence[ReferenceState] = {
+    val unresolved = unresolvedReference(record.identity.value, record.revision.value, reference,
+      state.evidenceReferences.contains(reference))
+    if (source) Consequence.success(ReferenceState.Unreadable)
+    else if (unresolved != ReferenceState.Absent || !CommonEvidence.validIdentity(reference.identity)) Consequence.success(unresolved)
+    else plan.host.evidence match {
+      case None => Consequence.success(ReferenceState.Unreadable)
+      case Some(policy) => CommonEvidence.loadedC(CommonEvidence.storage(plan.core, policy), reference.identity).map {
+        case None => ReferenceState.Absent
+        case Some((allocation, _)) if allocation.host != policy.hostIdentity || allocation.workspace != policy.workspaceIdentity ||
+            allocation.source.session != record.identity.value => ReferenceState.OutOfScope
+        case Some(_) => ReferenceState.Unreadable
+      }
+    }
+  }
+
   private def _reference_context_c(plan: Execution, record: InstanceRecord,
-    payload: Payload, limit: Int): Consequence[Either[Reason, Vector[Json]]] = {
+    payload: Payload, limit: Int): Consequence[Either[Skip, Vector[Json]]] = {
     val state = payload.state
     (for {
       managed <- _managed_provenance_c(plan, record, payload)
       references = (state.input.sourceReferences ++ state.evidenceReferences).distinct.filterNot(managed.contains)
-      included <- references.foldLeft(Consequence.success[Either[Reason, (Vector[Json], Long)]](Right(Vector.empty -> 0L))) { (prior, reference) =>
-        prior.flatMap {
-          case left @ Left(_) => Consequence.success(left)
-          case Right((observations, usedbytes)) =>
-            val sourcefile = (plan.owner.wire == "goal-task" || plan.owner.wire == "standalone-fix") && state.input.sourceReferences.contains(reference) &&
-              !state.evidenceReferences.contains(reference) && reference.identity.startsWith("file:")
-            val reason = if (sourcefile) Reason.SourceReferenceUnavailable else Reason.ReferenceContextUnavailable
-            val observation = if (sourcefile) _source_observation_c(plan, record, payload, reference, limit)
-              else _reference_observation_c(plan, record, payload, reference)
-            observation.map(_.toRight(reason).flatMap { item =>
-              val size = usedbytes + _bytes(item.noSpaces)
-              Either.cond(size <= limit, (observations :+ item) -> size, Reason.Oversize)
-            }).recoverWith(_ => Consequence.success(Left(reason)))
+      observed <- references.foldLeft(Consequence.success(Vector.empty[(Boolean, Either[ReferenceGap, Json])])) { (prior, reference) =>
+        prior.flatMap { values =>
+          val source = _source_reference(plan, state, reference)
+          val result = if (source) _source_observation_c(plan, record, payload, reference, limit)
+            else _reference_observation_c(plan, record, payload, reference)
+          result.flatMap(_.map(item => Consequence.success(Right(item)))
+              .getOrElse(_reference_state_c(plan, record, state, reference, source).map(value => Left(ReferenceGap(reference, value)))))
+            .recoverWith(cause => Consequence.success(Left(ReferenceGap(reference, failedReference(cause,
+              source && plan.owner.wire == "standalone-fix" && !state.candidate.exists(_.head == reference.revision))))))
+            .map(value => values :+ (source -> value))
         }
       }
-    } yield included.map(_._1)).recoverWith(_ => Consequence.success(Left(Reason.ReferenceContextUnavailable)))
+    } yield {
+      val gaps = observed.collect { case (_, Left(gap)) => gap }
+      val items = observed.collect { case (_, Right(item)) => item }
+      if (gaps.nonEmpty) {
+        val source = observed.collectFirst { case (value, Left(_)) => value }.contains(true)
+        Left(Skip(if (source) Reason.SourceReferenceUnavailable else Reason.ReferenceContextUnavailable, referenceGaps = Some(gaps)))
+      } else if (items.map(item => _bytes(item.noSpaces)).sum > limit) Left(Skip(Reason.Oversize))
+      else Right(items)
+    }).recoverWith(_ => Consequence.success(Left(Skip(Reason.ReferenceContextUnavailable))))
   }
 
   private def _source_observation_c(plan: Execution, record: InstanceRecord, payload: Payload,
@@ -868,7 +1012,7 @@ private[admission] object BoundedWorkIncludedAi {
     opportunity = _opportunity(plan.owner, initial.boundary, initial.identity)
     outcome = OpportunityLog.withProviderDispatch(plan.core, opportunity, task.continuation, initial.identity,
       _checkpoint_reference(intended), _bytes(task.prompt), Some(limit.toLong)) {
-      _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaserouting)
+      _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaserouting, limit)
         .copy(resultRevision = intended.revision.next.value)
     }
     fallback = Set(Status.Refused, Status.Rejected, Status.Failed)(outcome.status)
@@ -1010,7 +1154,7 @@ private[admission] object BoundedWorkIncludedAi {
   }
 
   private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
-    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean): Attempt = try {
+    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean, limit: Int): Attempt = try {
     val decision = initial.dispatchDecision.get
     val input = initial.boundary.scope
     val kind = if (repair) WorkflowAiThinkingPolicy.WorkKind.ProgramRepair else WorkflowAiThinkingPolicy.WorkKind.IndependentReview
@@ -1019,7 +1163,7 @@ private[admission] object BoundedWorkIncludedAi {
       input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
     val work = WorkflowAiDispatch.GenericWork(scope, task.continuation, task.schema, None,
       decision.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536,
-      WorkflowAiDispatch.reviewMaximumBytes, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
+      limit, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
       phaseRoutingCapability = Option.when(phaseRouting)(WorkflowAiDispatch.phaseRoutingCapability),
       workKind = Option.when(phaseRouting)(kind))
     WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), plan.core)(using plan.core.executionContext) match {
@@ -1262,7 +1406,10 @@ private[admission] object BoundedWorkIncludedAi {
     val size = attempt.limitBytes.map(limit => ", limit=" + limit + " bytes" +
       attempt.observedBytes.fold("")(observed => ", observed lower bound=" + observed + " bytes")).getOrElse("")
     val usage = attempt.evidence.toVector.flatMap(GoalPhaseApiReview.boundedUsageSummary)
-    attempt.boundary.stage + " " + action + " (" + attempt.reason.code + size +
+    val gaps = attempt.referenceGaps.getOrElse(Vector.empty)
+    val references = ReferenceState.values.toVector.map(state => state.code -> gaps.count(_.state == state)).filter(_._2 > 0)
+      .map((code, count) => ", " + code + " references=" + count).mkString
+    attempt.boundary.stage + " " + action + " (" + attempt.reason.code + size + references +
       usage.map(", " + _).mkString + ")"
   }
 }

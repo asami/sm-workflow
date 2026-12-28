@@ -24,7 +24,7 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Connected executable specification for runtime-owned included AI in a local managed delivery.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -142,7 +142,8 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
   private val _authority = NonEmptyVector.one(V.WorkflowArtifactReference("compiler-repair-request", "1"))
   private val _far_marker = "UNRELATED_SOURCE_OUTSIDE_THE_REPAIR_CONTEXT"
   private val _padding = ("// " + _far_marker + "\n") + "// unrelated line\n" * 40
-  private val _library_base = _padding + "object Library {\n  def original(value: Int): Int = value\n}\n"
+  private val _library_base = _padding + "object Library {\n  def original(value: Int): Int = value\n}\n" +
+    "package limits {\n  object Limits {\n    def value: Int = 3\n  }\n}\n"
   private val _library_renamed = _library_base.replace("def original", "def renamed")
   private def _use(name: String, member: String): String =
     _padding + s"object $name {\n  val result: Int = Library.$member(1)\n}\n"
@@ -165,6 +166,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         |import org.scalatest.wordspec.AnyWordSpec
         |final class LineWriterSpec extends AnyWordSpec {
         |  "LineWriter" should { "append LF" in { assert(LineWriter.render("fixture") == "fixture\n") } }
+        |  "Limits" should { "keep the limit" in { assert(limits.Limits.value == 3) } }
         |}
         |""".stripMargin)
       Files.createDirectories(repository.resolve("src/main/scala/second"))
@@ -346,7 +348,8 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
   private def _with_failure(entry: Entry, provider: Option[Provider], scenario: String = "Compiler",
     change: Episode => Unit = _.write(_library, _library_renamed),
     adoption: Path => Option[V.WorkflowRequirementAdoption] = _ => None, retain: Boolean = false,
-    composition: Option[V.GoalTaskComposition] = None, submitted: Vector[(String, Boolean)] = Vector("behavior" -> true))(
+    composition: Option[V.GoalTaskComposition] = None, submitted: Vector[(String, Boolean)] = Vector("behavior" -> true),
+    settings: Map[String, String] = Map.empty)(
     task: Episode => Unit): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/compiler-repair").toAbsolutePath)
     val root = Files.createTempDirectory(parent, entry.toString.toLowerCase + "-").toRealPath()
@@ -354,7 +357,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     val selection = take(preparation(Map("input" -> "selected.json", "selection-id" -> "compiler-selection",
       "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "compiler-start",
       "selection-collection" -> "entity:smworkflow.cli.goal_selection")))
-    _with_runtime_(root, scenario, hostParameters = BoundedWorkExecutionAdmissionFixture.parameters ++
+    _with_runtime_(root, scenario, hostParameters = BoundedWorkExecutionAdmissionFixture.parameters ++ settings ++
         (if (retain) _evidence(root) else Map.empty[String, String])) { (owner, component, actor, prepare) =>
       provider.foreach(_install(component, _))
       prepare(call => call.setupC(_setup_commands_(root, scenario).size).flatMap { _ =>
@@ -443,7 +446,12 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         _with_failure(entry, Some(provider)) { episode =>
           val head = episode.head
           When("ordinary Advance compiles, repairs the one cause and compiles again")
-          val (_, value) = episode.until(8)((_, current) => _validated(current))
+          // A later review of a Task replaces the attempt of the repair.
+          var decision = Option.empty[Json]
+          val (_, value) = episode.until(8) { (_, current) =>
+            decision = current.includedAi.flatMap(_.selection).orElse(decision)
+            _validated(current)
+          }
           Then("one bounded local request corrects both uses and the original checks pass on the new candidate")
           val repairs = _repairs(provider)
           repairs.size shouldBe 1
@@ -451,6 +459,12 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
           repairs.head should include ("value original is not a member of object Library")
           repairs.head should not include _far_marker
           Vector("sourceReferences", "candidateFiles", "sameCause").foreach(name => repairs.head should include (name))
+          And("facts of the same candidate are beside the cause, and the attempt keeps the decision about them")
+          repairs.head should include ("Edit only inside sourceRanges")
+          val selection = decision.getOrElse(fail("No decision was retained"))
+          selection.hcursor.get[String]("status").toOption shouldBe Some("selected")
+          selection.hcursor.get[String]("cause").toOption shouldBe Some("compiler-error")
+          selection.noSpaces should not include "def renamed"
           And("the repaired files pass through formatting selection before the checks without another repair attempt")
           value.formatting.toVector.flatMap(_.paths) should contain allOf (_first, _second)
           episode.text(_first) shouldBe _use("FirstUse", "renamed")
@@ -470,6 +484,22 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
             value.state.reviewDispositions.get.flatMap(_.changedPaths).toSet shouldBe _paths.toSet
           }
         }
+      }
+    }
+
+    "send the former request without any selected evidence when the setting disables it" in {
+      Given("the disabled setting and the same failure")
+      val provider = new Provider(Route.Local, _both)
+      _with_failure(Entry.Fix, Some(provider), settings = Map(GoalPhaseApiReview.evidenceSelection.name -> "disabled")) { episode =>
+        When("ordinary Advance repairs the cause")
+        val (_, value) = episode.until(8)((_, current) => _validated(current))
+        Then("the repair succeeds, and neither its request nor its attempt has evidence")
+        val repairs = _repairs(provider)
+        repairs.size shouldBe 1
+        repairs.head should include ("value original is not a member of object Library")
+        repairs.head should not include "Edit only inside sourceRanges"
+        value.includedAi.flatMap(_.selection) shouldBe None
+        value.state.ordinaryCount shouldBe 1
       }
     }
 
@@ -666,6 +696,49 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         _repairs(provider) shouldBe empty
         value.state.automaticCount shouldBe 0
         value.state.ordinaryCount shouldBe 0
+      }
+    }
+  }
+
+  "A failed test whose complete files are too large for the local model" should {
+    "be repaired through the ranges that its evidence selects" in {
+      Given("a changed limit in a large file and a test outside the owned files that fails, in work with an independent review")
+      val large = _library_base.replace("def value: Int = 3", "def value: Int = 4") + "// unrelated line\n" * 3500
+      val line = large.linesIterator.indexWhere(_.contains("def value: Int = 4")) + 1
+      val provider = new Provider(Route.Local, (_, _) =>
+        Answer("completed", Vector(CompilerCauseRepair.Edit(_library, line, line, "value: Int = 4", "value: Int = 3"))))
+      _with_failure(Entry.DelegateTask, Some(provider), change = _.write(_library, large), retain = true) { episode =>
+        When("ordinary Advance runs the tests, repairs the failure and runs them again")
+        var decision = Option.empty[Json]
+        val (_, value) = episode.until(8) { (_, current) =>
+          decision = current.includedAi.flatMap(_.selection).orElse(decision)
+          _validated(current)
+        }
+        Then("the local model receives the failed case and the changed declaration, but no complete file")
+        val repairs = provider.prompts.toVector.filter(_.contains("failedTest"))
+        repairs.size shouldBe 1
+        repairs.head.getBytes("UTF-8").length should be < GoalPhaseBoundedContext.localInputBytes
+        Vector("keep the limit", "limits.Limits.value == 3", "def value: Int = 4").foreach(text => repairs.head should include (text))
+        repairs.head should not include _far_marker
+        And("the original checks accept the exact edit as one counted repair")
+        episode.text(_library) shouldBe large.replace("value: Int = 4", "value: Int = 3")
+        value.state.ordinaryCount shouldBe 1
+        decision.flatMap(_.hcursor.get[String]("cause").toOption) shouldBe Some("failed-test")
+      }
+    }
+
+    "leave the reason with its attempt when no request can be sent" in {
+      Given("a changed declaration that alone is larger than every route")
+      val large = _library_base.replace("def value: Int = 3", "def value: Int = 4 // " + "x" * 600000)
+      val provider = new Provider(Route.Local, _both)
+      _with_failure(Entry.DelegateTask, Some(provider), change = _.write(_library, large), retain = true) { episode =>
+        When("ordinary Advance reaches the failed test")
+        val (_, value) = episode.until(6)((view, current) => view.kind == "Request" && current.state.stage == "Repair")
+        Then("the failure becomes ordinary work, nothing is sent, and the attempt says why")
+        provider.prompts shouldBe empty
+        val decision = value.includedAi.flatMap(_.selection).getOrElse(fail("No decision was retained"))
+        decision.hcursor.get[String]("cause").toOption shouldBe Some("failed-test")
+        decision.hcursor.get[String]("status").toOption shouldBe Some("ordinary-input")
       }
     }
   }

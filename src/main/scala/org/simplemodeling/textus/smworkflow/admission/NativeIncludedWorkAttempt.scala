@@ -18,21 +18,88 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
     candidate: String, input: Json, decision: Option[WorkflowAiDispatch.Decision] = None,
-    requestSuffix: Option[String] = None)
+    requestSuffix: Option[String] = None, evidence: Option[Json] = None)
   private given io.circe.Encoder.AsObject[Binding] = io.circe.generic.semiauto.deriveEncoder[Binding]
-    .mapJsonObject(_.filter { case (key, value) => !Set("decision", "requestSuffix")(key) || !value.isNull })
+    .mapJsonObject(_.filter { case (key, value) => !Set("decision", "requestSuffix", "evidence")(key) || !value.isNull })
   private given io.circe.Decoder[Binding] = io.circe.generic.semiauto.deriveDecoder[Binding]
-  final case class Outcome(status: String, reason: String, evidence: Option[Json] = None, result: Option[Json] = None)
+  /** One send of a slot that did not give the outcome. `result` is its request for evidence. */
+  final case class EarlierSend(suffix: String, status: String, reason: String, evidence: Option[Json], result: Option[Json])
+  /** `answered` is the part that the answering send adds to the identity of the slot. `earlier` holds the sends before
+    * it. Both are absent when the first send gave the outcome. */
+  final case class Outcome(status: String, reason: String, evidence: Option[Json] = None, result: Option[Json] = None,
+    answered: Option[String] = None, earlier: Option[Vector[EarlierSend]] = None)
+  object Outcome {
+    /** The four parts of the result itself. The sends before it are read by name. */
+    def unapply(value: Outcome): Some[(String, String, Option[Json], Option[Json])] =
+      Some((value.status, value.reason, value.evidence, value.result))
+
+    given io.circe.Encoder[Outcome] = io.circe.generic.semiauto.deriveEncoder[Outcome].mapJson(_.mapObject(_.filter { case (key, value) =>
+      !Set("answered", "earlier")(key) || !value.isNull }))
+    given io.circe.Decoder[Outcome] = io.circe.generic.semiauto.deriveDecoder[Outcome]
+  }
+  val correctionSend = ":correction-1"
+  val evidenceSend = ":evidence-1"
   final case class Retained(record: InstanceRecord, binding: Binding, outcome: Option[Outcome])
   private final case class Attempt(binding: Binding, outcome: Option[Outcome])
 
   def identity(binding: Binding): String = _identity(binding.session, binding.kind, binding.continuation) +
     binding.requestSuffix.fold("")(":" + _)
+
+  /** The request identity of the send that gave this outcome. */
+  def answeringIdentity(binding: Binding, outcome: Outcome): String = identity(binding) + Option(outcome).flatMap(_.answered).getOrElse("")
+
+  private def _answered_by(suffix: String, earlier: Vector[(String, Outcome)], outcome: Outcome): Outcome =
+    if (earlier.isEmpty) outcome else outcome.copy(answered = Some(suffix), earlier = Some(earlier.map((id, value) =>
+      EarlierSend(id, value.status, value.reason, value.evidence, value.result))))
+
+  private def _sends_valid(binding: Binding, outcome: Outcome): Boolean = (outcome.answered, outcome.earlier) match {
+    case (None, None) => true
+    case (Some(suffix), Some(sends)) if sends != null && sends.nonEmpty && binding.kind == "phase-repair" =>
+      val order = sends.map(_.suffix) :+ suffix
+      order.head.isEmpty && order.distinct == order && order.tail == Vector(correctionSend, evidenceSend).filter(order.contains) &&
+        order.size == order.tail.size + 1 && sends.forall(send => send.status == "returned-unusable" && send.reason == "provider-context-incomplete" &&
+          send.evidence.forall(_.isObject) && send.result.forall(missingEvidence(binding, _).nonEmpty)) &&
+        // Evidence is only sent as the answer to a valid request.
+        (suffix != evidenceSend || sends.last.result.nonEmpty) && (!order.contains(correctionSend) || sends.head.result.isEmpty)
+    case _ => false
+  }
+
+  private def _unusable_request(outcome: Outcome): Boolean = outcome.status == "returned-unusable" &&
+    outcome.reason == "provider-context-incomplete" && outcome.result.isEmpty && responseIdentity(outcome).nonEmpty
+
+  /** Tells what a request needs. It names no evidence that the first input did not name. */
+  private def _request_correction(binding: Binding): Option[String] =
+    // A prepaid route can cost money, so it gets no second send.
+    Option.when(binding.kind == "phase-repair" && !_uses_prepaid(binding) && binding.input.hcursor.get[String]("promptForm").toOption.contains("bounded") &&
+      (binding.requestSuffix.isEmpty || binding.requestSuffix.exists(Set("followup-1", "repair-daily-1"))) &&
+      GoalPhaseNativeProgramRepair.groupCount(binding.input.hcursor.get[Option[Int]]("followupSlotsVersion").toOption.flatten).isEmpty) {
+      val offered = offeredEvidence(binding).keys.toVector.sorted
+      "\nYour last request for evidence could not be used. Return the repair, or return insufficient-context with missingEvidence that has exactly: " +
+        "candidate " + Json.fromString(binding.candidate).noSpaces + ", continuation " + Json.fromString(binding.continuation).noSpaces +
+        ", a reason, and ranges with 1 to 10 existing line ranges of candidatePaths, each of at most 200 lines and not yet supplied." +
+        (if (offered.isEmpty) "" else " missingEvidence may also have evidence with these ids: " + Json.fromValues(offered.map(Json.fromString)).noSpaces +
+          ". ranges is then an empty array when you need no other lines.")
+    }
+
+  /** Sends the task of one slot. An unusable request is returned once with the reason. When this slot owns a round of
+    * evidence, one valid request is answered. */
+  private[admission] def sendRounds(binding: Binding, evidence: Json => Option[String])(send: (String, String) => Outcome): Outcome = {
+    val first = send("", "")
+    val corrected = Option.when(_unusable_request(first))(_request_correction(binding)).flatten.map(send(correctionSend, _))
+    val sends = Vector("" -> first) ++ corrected.map(correctionSend -> _)
+    val last = sends.last._2
+    val addition = Option.when(last.status == "returned-unusable" && last.reason == "provider-context-incomplete")(last.result).flatten.flatMap(evidence)
+    // The request of this send was answered, so it was not refused.
+    val answered = if (addition.isEmpty) last else last.copy(evidence = last.evidence.map(_.mapObject(_.remove(_range_request_refusal)
+      .remove(WorkflowRejectedProviderRecord.referenceKey).remove(WorkflowRejectedProviderRecord.unavailableKey))))
+    val all = sends.init ++ Vector(sends.last._1 -> answered) ++ addition.map(text => evidenceSend -> send(evidenceSend, text))
+    _answered_by(all.last._1, all.init, all.last._2)
+  }
 
   def resultReference(binding: Binding): ContextReference = {
     val reference = if (binding.requestSuffix.contains("followup-1"))
@@ -68,7 +135,7 @@ private[admission] object NativeIncludedWorkAttempt {
   def interrupted(outcome: Outcome): Boolean = outcome.status == "uncertain"
 
   def timeout(retained: Retained, terminalOnly: Boolean = false): Option[String] = retained.outcome.filter(_.status == "timed-out")
-    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation,
+    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, answeringIdentity(retained.binding, retained.outcome.get), retained.binding.continuation,
       terminalOnly || _uses_prepaid(retained.binding)))
 
   def summary(retained: Retained): String = {
@@ -92,7 +159,8 @@ private[admission] object NativeIncludedWorkAttempt {
   def startC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity,
     configuration: Configuration, core: ActionCall.Core, original: InstanceRecord, binding: Binding,
     selected: Either[String, (AiRunner, BoundedRecordTask)],
-    onDispatch: InstanceRecord => Unit = _ => (), retainRejected: RejectionCapture = _skip_capture): Consequence[Retained] = for {
+    onDispatch: InstanceRecord => Unit = _ => (), retainRejected: RejectionCapture = _skip_capture,
+    evidence: Json => Option[String] = _ => None): Consequence[Retained] = for {
     _ <- if (_valid_binding(binding) && original.identity.value == binding.session &&
         original.revision.value == binding.sourceRevision && _valid_selection(binding, selected)) Consequence.unit
       else _conflict("dispatch crosses its source or task binding")
@@ -104,7 +172,7 @@ private[admission] object NativeIncludedWorkAttempt {
       case Left(reason) => Outcome("not-dispatched", reason)
       case Right((runner, task)) =>
         try onDispatch(intended) catch { case NonFatal(_) => () }
-        _invoke(core, runner, task.copy(includedOnly = true), binding, retainRejected)
+        _invoke_rounds(core, runner, task.copy(includedOnly = true), binding, retainRejected, evidence)
     }
     saved <- _save_c(adapter, configuration, core, intended, initial.copy(outcome = Some(outcome)), "result")
   } yield Retained(saved, binding, Some(outcome))
@@ -122,10 +190,14 @@ private[admission] object NativeIncludedWorkAttempt {
     initial = Attempt(binding, None)
     intended <- _save_c(adapter, configuration, core, original, initial, "intent")
     _ = try onDispatch(intended) catch { case NonFatal(_) => () }
-    outcome = try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
-      case Consequence.Success(value) => _generic_outcome(value, binding, retainRejected)
-      case Consequence.Failure(conclusion) => genericDispatchFailure(binding, conclusion)
-    } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
+    outcome = sendRounds(binding, _ => None) { (suffix, addition) =>
+      // The first request owns the continuation of the provider. A corrected request repeats the complete input.
+      val round = if (suffix.isEmpty) work else work.copy(scope = work.scope.copy(identity = identity(binding) + suffix), continuationExchange = None)
+      try WorkflowAiDispatch.dispatchRetainedC(runner, round, () => encode().map(_ + addition), core)(using core.executionContext) match {
+        case Consequence.Success(value) => _generic_outcome(value, binding, retainRejected, suffix)
+        case Consequence.Failure(conclusion) => genericDispatchFailure(binding, conclusion)
+      } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
+    }
     saved <- _save_c(adapter, configuration, core, intended, initial.copy(outcome = Some(outcome)), "result")
   } yield Retained(saved, binding, Some(outcome))
 
@@ -360,11 +432,12 @@ private[admission] object NativeIncludedWorkAttempt {
   private[admission] val repairTerraModel = "gpt-5.6-terra"
 
   private[admission] def invokeDailyRepairFollowup(core: ActionCall.Core, runner: AiRunner,
-    intent: RepairFollowup, prompt: String, retainRejected: RejectionCapture = _skip_capture): Outcome =
+    intent: RepairFollowup, prompt: String, retainRejected: RejectionCapture = _skip_capture,
+    evidence: Json => Option[String] = _ => None): Outcome =
     if (!validRepairFollowup(intent) || intent.phase != "intent" || !intent.verifiedDailyTerra.contains(true))
       Outcome("not-dispatched", "followup-evidence-unavailable")
-    else _invoke(core, runner, GoalPhaseNativeProgramRepair.task(intent.second, prompt).copy(
-      requestedModel = Some(repairTerraModel), verifiedDaily = true), intent.second, retainRejected)
+    else _invoke_rounds(core, runner, GoalPhaseNativeProgramRepair.task(intent.second, prompt).copy(
+      requestedModel = Some(repairTerraModel), verifiedDaily = true), intent.second, retainRejected, evidence)
 
   private def _daily_repair_receipt(value: RepairFollowup, outcome: Outcome): Boolean =
     !value.verifiedDailyTerra.contains(true) || !Set("returned", "caller-execution")(outcome.status) ||
@@ -375,8 +448,15 @@ private[admission] object NativeIncludedWorkAttempt {
           cursor.get[String]("ai.usage.reservation_basis").contains("verified-daily-reservation")
       })
 
-  private def _repairUsage(outcome: Outcome): Option[(Long, Long)] = for {
-    evidence <- outcome.evidence
+  /** The tokens of all sends of the slot. A send without usage makes the sum unknown. */
+  private def _repairUsage(outcome: Outcome): Option[(Long, Long)] =
+    (outcome.earlier.toVector.flatten.map(_.evidence) :+ outcome.evidence).foldLeft(Option(0L -> 0L)) { (sum, facts) => for {
+      (in, out) <- sum
+      (more, extra) <- _send_usage(facts)
+    } yield (in + more, out + extra) }
+
+  private def _send_usage(facts: Option[Json]): Option[(Long, Long)] = for {
+    evidence <- facts
     in <- evidence.hcursor.get[String]("ai.usage.input_tokens").toOption.flatMap(_.toLongOption).filter(_ >= 0)
     out <- evidence.hcursor.get[String]("ai.usage.output_tokens").toOption.flatMap(_.toLongOption).filter(_ >= 0)
     total <- scala.util.Try(Math.addExact(in, out)).toOption
@@ -652,7 +732,7 @@ private[admission] object NativeIncludedWorkAttempt {
           task.executionClass == d.executionClass)
   }
 
-  private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.forall(_.isObject) && (outcome.status match {
+  private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.forall(_.isObject) && _sends_valid(binding, outcome) && (outcome.status match {
     case "not-dispatched" if outcome.reason == _preparation_not_dispatched =>
       _repair_preparation_scope(binding) && _proved_preparation_no_send(outcome)
     case "not-dispatched" => (_skip_reasons(outcome.reason) || _refusal_reasons(outcome.reason)) && outcome.result.isEmpty
@@ -664,7 +744,7 @@ private[admission] object NativeIncludedWorkAttempt {
         outcome.result.exists(missingEvidence(binding, _).nonEmpty))) &&
       (outcome.reason == "provider-terminal-failure" || _included_receipt(outcome) || _phase_receipt(binding, outcome))
     case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty &&
-      outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, identity(binding), binding.continuation,
+      outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, answeringIdentity(binding, outcome), binding.continuation,
         terminalOnly = _uses_prepaid(binding)).nonEmpty)
     case "uncertain" => _uncertain_reasons(outcome.reason) && outcome.result.isEmpty
     case "configuration-error" => binding.kind == "phase-repair" && _configuration(outcome).nonEmpty
@@ -675,7 +755,7 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _generic_caller(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.exists { facts =>
     val cursor = facts.hcursor
     cursor.get[String]("ai.task.contract").contains("textus-ai.generic-dispatch.v1") &&
-      cursor.get[String]("ai.task.id").contains(identity(binding)) &&
+      cursor.get[String]("ai.task.id").contains(answeringIdentity(binding, outcome)) &&
       cursor.get[String]("ai.task.disposition").contains("caller-execution") &&
       cursor.get[String]("ai.task.reason").contains(outcome.reason) &&
       cursor.get[String]("ai.task.caller_model").toOption.exists(_text) &&
@@ -689,7 +769,7 @@ private[admission] object NativeIncludedWorkAttempt {
         io.circe.parser.parse(raw).toOption.exists { value =>
           val result = value.hcursor
           result.get[String]("schema_version").contains("textus-ai.api-observation.v1") &&
-            result.get[String]("request_id").contains(identity(binding)) &&
+            result.get[String]("request_id").contains(answeringIdentity(binding, outcome)) &&
             result.get[String]("work_identity").contains(binding.continuation) &&
             result.get[String]("result_identity").contains("GoalPhaseWorkResult") &&
             result.get[String]("disposition").contains(disposition) &&
@@ -700,7 +780,8 @@ private[admission] object NativeIncludedWorkAttempt {
   }
 
   private def _generic_outcome(value: WorkflowAiDispatch.GenericOutcome, binding: Binding,
-    retainRejected: RejectionCapture): Outcome = {
+    retainRejected: RejectionCapture, suffix: String = ""): Outcome = {
+    val requested = identity(binding) + suffix
     val facts = Json.obj(value.metadata.iterator.filterNot { case (key, _) =>
       key == "ai.provider.http.body" || key.startsWith("ai.provider.http.headers") ||
         key == WorkflowRejectedProviderRecord.referenceKey || key == WorkflowRejectedProviderRecord.unavailableKey
@@ -711,14 +792,14 @@ private[admission] object NativeIncludedWorkAttempt {
     val unresolved = WorkflowAiDispatch.unresolvedApi(value)
     if (prepaid && unresolved) return Outcome("uncertain", "provider-result-unconfirmed", evidence)
     if (binding.kind == "phase-repair" && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
-        WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation,
+        WorkflowAiDispatch.providerTimeout(facts, requested, binding.continuation,
           terminalOnly = prepaid || GoalPhaseNativeProgramRepair.verifiedFree(version)).nonEmpty)
       return Outcome("timed-out", "provider-timeout", evidence)
     if (binding.kind == "phase-repair" &&
         (GoalPhaseNativeProgramRepair.groupCount(version).nonEmpty || version.exists(Set(3, 5, 6, 7))) && unresolved)
       return Outcome("uncertain", "provider-result-unconfirmed", evidence)
     if (binding.kind == "phase-repair" && value.disposition == WorkflowAiDispatch.Disposition.Unavailable) {
-      val unavailable = if (prepaid) WorkflowAiDispatch.prepaidNoSend(value, identity(binding), binding.continuation)
+      val unavailable = if (prepaid) WorkflowAiDispatch.prepaidNoSend(value, requested, binding.continuation)
         else !GoalPhaseNativeProgramRepair.verifiedFree(version) ||
           value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire))
       if (!unavailable) return Outcome("uncertain", "provider-result-unconfirmed", evidence)
@@ -749,7 +830,7 @@ private[admission] object NativeIncludedWorkAttempt {
 
   private def _phase_receipt(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.exists { evidence =>
     val metadata = evidence.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) => value.asString.map(key -> _) }.toMap
-    WorkflowAiDispatch.phaseReceiptValid(metadata, identity(binding), binding.continuation, metadata.get("ai.execution.model"))
+    WorkflowAiDispatch.phaseReceiptValid(metadata, answeringIdentity(binding, outcome), binding.continuation, metadata.get("ai.execution.model"))
   }
 
   private def _verified_terra(outcome: Outcome): Boolean = _included_receipt(outcome) && outcome.evidence.exists { facts =>
@@ -764,6 +845,11 @@ private[admission] object NativeIncludedWorkAttempt {
       cursor.get[String]("ai.usage.reservation_basis").toOption.exists(Set("verified-daily-reservation",
         "verified-promotional-credit-reservation"))
   }
+
+  private def _invoke_rounds(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding,
+    retainRejected: RejectionCapture, evidence: Json => Option[String]): Outcome =
+    sendRounds(binding, evidence)((suffix, addition) => _invoke(core, runner, task.copy(attempt = task.attempt + suffix,
+      prompt = task.prompt + addition), binding, retainRejected))
 
   private def _invoke(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding,
     retainRejected: RejectionCapture): Outcome = try {
@@ -800,7 +886,29 @@ private[admission] object NativeIncludedWorkAttempt {
   }
 
   final case class MissingRange(path: String, firstLine: Int, lastLine: Int)
-  final case class MissingEvidence(reason: String, ranges: Vector[MissingRange])
+  /** `readOnly` lines are of files that the repair does not own. They give no permission to edit. */
+  final case class MissingEvidence(reason: String, ranges: Vector[MissingRange], readOnly: Vector[MissingRange] = Vector.empty)
+
+  /** The evidence that the issued request offered by id, each with its place in the candidate. */
+  private[admission] def offeredEvidence(binding: Binding): Map[String, Vector[MissingRange]] = (for {
+    prompt <- binding.input.hcursor.get[String]("issuedPrompt").toOption
+    packet <- prompt.linesIterator.toVector.lastOption.flatMap(io.circe.parser.parse(_).toOption)
+    check = packet.hcursor.downField("failedCheck")
+    rows = Vector(check.downField("testEvidence"), check.downField("compilerCause").downField("evidence"))
+      .flatMap(_.get[Vector[Json]]("available").toOption).flatten
+  } yield rows.flatMap(row => for {
+    id <- row.hcursor.get[String]("id").toOption
+    path <- row.hcursor.get[String]("path").toOption
+    lines <- row.hcursor.get[Vector[(Int, Int)]]("lines").toOption
+  } yield id -> lines.map((first, last) => MissingRange(path, first, last))).toMap).getOrElse(Map.empty)
+
+  /** Lines that are named twice are supplied once. */
+  private def _joined(ranges: Vector[MissingRange]): Vector[MissingRange] = ranges.sortBy(r => (r.path, r.firstLine, r.lastLine))
+    .foldLeft(Vector.empty[MissingRange]) { (kept, range) => kept.lastOption match {
+      case Some(last) if last.path == range.path && range.firstLine <= last.lastLine + 1 =>
+        kept.init :+ last.copy(lastLine = math.max(last.lastLine, range.lastLine))
+      case _ => kept :+ range
+    } }
 
   /** Validate against retained source, not a provider-supplied path inventory. */
   def missingEvidence(binding: Binding, result: Json): Option[MissingEvidence] = for {
@@ -810,7 +918,10 @@ private[admission] object NativeIncludedWorkAttempt {
     _ <- result.asObject.filter(obj => obj.keys.toSet.subsetOf(Set("outcome", "summary", "files", "issues", "acceptance", "missingEvidence")))
     if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context")
     request <- result.hcursor.downField("missingEvidence").focus
-    fields <- request.asObject.filter(_.keys.toSet == Set("candidate", "continuation", "reason", "ranges"))
+    fields <- request.asObject.filter(o => (o.keys.toSet - "evidence") == Set("candidate", "continuation", "reason", "ranges"))
+    ids <- fields("evidence").filterNot(_.isNull).fold(Option(Vector.empty[String]))(_.as[Vector[String]].toOption)
+    offered = offeredEvidence(binding)
+    if ids.distinct == ids && ids.size <= 20 && ids.forall(offered.contains)
     if fields("candidate").flatMap(_.asString).contains(binding.candidate)
     if fields("continuation").flatMap(_.asString).contains(binding.continuation)
     reason <- fields("reason").flatMap(_.asString).filter(s => _text(s) && s.length <= 1024)
@@ -821,7 +932,7 @@ private[admission] object NativeIncludedWorkAttempt {
       text <- file.hcursor.get[String]("text").toOption
       if !prior.contains(path)
     } yield prior.updated(path, text) }
-    values <- fields("ranges").flatMap(_.asArray).filter(v => v.nonEmpty && v.size <= 10)
+    values <- fields("ranges").flatMap(_.asArray).filter(v => (v.nonEmpty || ids.nonEmpty) && v.size <= 10)
     ranges <- values.foldLeft(Option(Vector.empty[MissingRange])) { (acc, value) => for {
       prior <- acc
       obj <- value.asObject.filter(_.keys.toSet == Set("path", "firstLine", "lastLine"))
@@ -831,8 +942,12 @@ private[admission] object NativeIncludedWorkAttempt {
       last <- obj("lastLine").flatMap(_.asNumber).flatMap(_.toInt)
       if first >= 1 && last >= first && last <= source.split("\\n", -1).length && last - first < 200
     } yield prior :+ MissingRange(path, first, last) }
-    if ranges.distinct == ranges && ranges.map(r => r.lastLine - r.firstLine + 1).sum <= 500
-  } yield MissingEvidence(reason, ranges)
+    (named, readonly) = ids.flatMap(offered).partition(r => sources.contains(r.path))
+    if named.forall(r => r.firstLine >= 1 && r.lastLine >= r.firstLine && r.lastLine <= sources(r.path).split("\\n", -1).length)
+    owned = if (named.isEmpty) ranges else _joined(ranges ++ named)
+    others = _joined(readonly)
+    if ranges.distinct == ranges && (owned ++ others).map(r => r.lastLine - r.firstLine + 1).sum <= 500
+  } yield MissingEvidence(reason, owned, others)
 
   private def _save_c(adapter: WorkflowManagedMechanicalTransition[Attempt], configuration: Configuration,
     core: ActionCall.Core, previous: InstanceRecord, attempt: Attempt, boundary: String): Consequence[InstanceRecord] = for {

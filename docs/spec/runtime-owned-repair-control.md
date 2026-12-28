@@ -166,6 +166,7 @@ attempt, counters, review and closure.
 | Order | One cause is issued at a time. A definition with several uses goes first. Other causes are counted, but the request contains neither their diagnostics nor their locations. |
 | Context | The request contains the definition and one representative use with up to 12 lines on each side, and only the reported line of each other use. |
 | More evidence | One `insufficient-context` reply can add up to 10 ranges of 200 lines from the candidate files. A repeated, foreign or unbounded range is refused. `sm-repository-sync` does not use this step. Its ordinary work already contains every complete candidate file, so `insufficient-context` becomes that work. |
+| Facts | When it is enabled, [selected evidence](bounded-ai-evidence.md#use-by-the-workflows) adds facts of the candidate beside the cause. They extend no range and permit no other edit. |
 | Edits | Each edit must match its exact text once within an issued range. Overlapping, ambiguous and stale edits are refused before any file changes. |
 | Revalidation | The changed candidate runs its original checks again. The next request comes only from the new diagnosis, so a cleared diagnostic creates no work. |
 
@@ -176,6 +177,11 @@ when it matches exactly. This uses no provider and counts no repair attempt.
 Otherwise the configured typed provider selects a local or included OpenAI route.
 If no route is available, the retained failure becomes ordinary caller work. This
 path never selects paid usage on its own.
+
+A missing import that Metals suggests is applied only when it is exact. If the
+Scala library has a public type with the simple name of a suggested `java` or
+`javax` type, such as `Future` or `WeakReference`, the suggestion is refused and the failure goes on to the
+AI repair with its original diagnostics.
 
 This compiler repair does not need independent review before it is sent, because
 the original checks verify it. Review that the Task itself requires still runs

@@ -122,6 +122,11 @@ settings can be compared.
    P36-04 and extend it to the remaining diagnostic families. P36-05 is
    **checkpoint 1**: a replay without sending shows whether inputs fit.
 2. **Use, P36-07 to P36-10.** Route, split, admit and recover the work.
+   Before P36-10, do the four pieces of added work: the
+   [BSP connection for Metals](#added-work-before-p36-10--a-working-bsp-connection-for-metals),
+   the [order of compile repairs](#added-work-before-p36-10--order-of-compile-repairs),
+   the [settings of the source tools](#added-work-before-p36-10--settings-of-the-source-tools) and
+   [braces instead of indentation](#added-work-before-p36-10--braces-instead-of-indentation).
    **Checkpoint 2** ends P36-10: each route has its first adopted result on
    the installed build.
 3. **Qualification, P36-11.** Obtain an adopted result for each kind of
@@ -291,6 +296,15 @@ where first-request acceptance improves or equivalent quality costs less.
 Retain the baseline for regressions or inconclusive samples. Supply measured
 limitations to Phase 28.3 and remaining Phase 25.5/25.6 work.
 
+**Result of December 28, 2026.** The [replay with real inputs](../spec/bounded-ai-evidence.md#replay-with-real-inputs)
+sent nothing. The free route takes 41 of 76 stopped Step reviews and 16 of 17
+repairs with failed tests. All 11 failed compilations fit the local model. No review and no failed
+test fits the local model, because the strategy and the plan of the whole Phase
+are part of every request. The checkpoint is therefore passed for the free route
+and open for the local route. P36-08 reduces the contract, P36-09 splits, and
+Checkpoint 2 replays the cases again. A limit of 768 KiB would take 61 of the
+reviews. 512 KiB without the reserve for a follow-up would take 60.
+
 ### P36-06 — Shared evidence form
 
 Define the form before P36-01. Name five provider roles: BuildProvider for
@@ -322,6 +336,15 @@ missing telemetry. Preserve the first actionable cause across fallback.
 Add the December 18–25 cohort frozen in P36-01:
 78 reviews and 27 repairs stopped by size, and 22 repairs that were sent
 without an adopted result. This cohort is the baseline for later comparison.
+
+The results are in [Joined records](../spec/bounded-ai-evidence.md#joined-records).
+P36-08 receives three points from them:
+
+1. Keep the reason "no finite candidate scope" in the log, and split an absent
+   scope from one that is too large.
+2. Name the failed stage of a reference of delegated work, and add the missing
+   case of a repair with an unavailable reference.
+3. Keep the reason of a refused proposal in the log.
 
 ### P36-08 — Separate route eligibility from payload construction
 
@@ -415,6 +438,72 @@ Replay the four incomplete Ollama repairs with P36-02 evidence. Trace
 which required fact was absent, trimmed or unavailable on follow-up. Test
 whether a compact first package or one targeted supplement resolves it.
 Verify the applied change against the original failure.
+
+### Added work before P36-10 — A working BSP connection for Metals
+
+Added on December 28, 2026. Metals and Scalafix run before any AI, and the local
+model gets the compiler errors that they leave. In the 11 recorded failures
+Metals repaired nothing. Ten stopped while the BSP connection was prepared,
+and one was refused before the start.
+
+- Repair the connection so that Metals can propose an edit in ordinary work.
+  The six latest refusals compare the registered command with `.bsp/sbt.json`.
+  That file names a Java version that is no longer installed.
+- Say in the refusal which part of the connection differs.
+- Run Metals on recorded failures that an added import should repair. Two of the
+  11 are clear cases, and a third has two possible types.
+- Measure the local model in P36-10 on failures that these tools leave.
+
+This work belongs to no Step of the running Session. Changes in CNCF go to the
+owner of CNCF.
+
+### Added work before P36-10 — Order of compile repairs
+
+Added on December 28, 2026. Each means of repair gets its own compilation, so
+its effect is known, and AI gets only the errors that the tools leave.
+
+1. After the implementation, run Scalafix and scalafmt, and compile.
+2. On an error, apply the fixed repair rules and compile.
+3. Then use Metals and compile.
+4. Then use the local model and compile.
+5. Then do the same with the free allowance, and after it with Codex.
+6. When the source compiles, run scalafmt once. The other checks and the
+   review follow on the formatted source.
+
+- Keep a repair that reduces the errors, also when some remain. After any other
+  repair, restore the source to its state right before it. This covers AI edits.
+- Scalafix has no stage of its own between Metals and the local model.
+- A Scalafix rule that needs compiled information runs after a compilation that succeeded.
+- A syntax error in one file does not stop Scalafix or scalafmt for this order.
+
+### Added work before P36-10 — Settings of the source tools
+
+Added on December 28, 2026.
+
+- sm-workflow has its own scalafmt settings. Merge them with the `.scalafmt.conf` of the
+  project and pass the result to the tool as a parameter. The project wins for each item.
+  The own settings keep the layout of doc comments.
+- Each tool can be switched off in `project.yaml`: `validation.metals.enabled`,
+  `validation.scalafix.enabled` and `validation.scalafmt.enabled`. Metals and Scalafix
+  are on by default. scalafmt is off by default, and no whole repository is
+  formatted.
+- When a tool is on and does not work, the command ends with an error that names the
+  tool and the reason. It is no such error when the tool finds nothing to change, when it
+  cannot read a source with a syntax error, or when it is off.
+
+### Added work before P36-10 — Braces instead of indentation
+
+Added on December 28, 2026. Scala source uses braces everywhere, because an accidental
+change of indentation can change the meaning of a program.
+
+- Keep the lint rule `NoStructuralIndentation`, which allows indentation in the leaves,
+  and switch it off by configuration.
+- Compile this repository with `-no-indent`. Five files need a conversion for it.
+  In other projects, convert only a file that a feature or a repair changes.
+- State the rule in the shared coding rules and in the instructions for repairs.
+
+The added work belongs to no Step of the running Session. It is done on the maintained
+main line together with the finished Steps, and P36-10 uses the build of that line.
 
 ### P36-10 — Diagnose and recover unusable responses
 

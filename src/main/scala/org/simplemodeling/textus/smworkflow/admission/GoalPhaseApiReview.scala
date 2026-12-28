@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 12, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -13,7 +13,7 @@ import org.goldenport.observation.{Cause, Descriptor, Taxonomy}
 import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.convert.ValueReader
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
-import org.goldenport.cncf.config.{ComponentParameterDecoder, ComponentParameterKey}
+import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.component.Component
 import org.goldenport.cncf.resource.{ResourceReadLimits, ResourceReference}
@@ -30,25 +30,81 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 /** Explicit one-attempt API transport. Submit and attempt retention stay with
   * their existing owners; this operation never retries or completes the work. */
 private[smworkflow] object GoalPhaseApiReview {
-  private val maximum = 512 * 1024
+  private val maximum = WorkflowAiDispatch.reviewMaximumBytes
+  /** The largest package that any route takes. The free route keeps `maximum`. */
+  private val packageCeiling = math.max(maximum, ClaudeCode.reviewCeiling)
   private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]}. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
     GoalPhaseReviewFollowup.instructions + "\n"
-  val maxBytes: ComponentParameterKey[Int] = ComponentParameterKey.optional(
+  /** The free-route input limit of one round. Preparation, dispatch, follow-up and splitting read this value.
+    * `None` is a value that cannot be used. The configuration would report a failed decoder without its reason,
+    * so `packageLimitOfC` refuses such a value. */
+  val maxBytes: ComponentParameterKey[Option[Int]] = ComponentParameterKey.optional(
     "sm-workflow.goal-phase.review-package-max-bytes", ComponentParameterDecoder {
       case ConfigurationValue.NumberValue(n) if n.isWhole && n.isValidInt && n.toInt > 0 && n.toInt <= maximum =>
-        Consequence.success(n.toInt)
+        Consequence.success(Some(n.toInt))
       case ConfigurationValue.StringValue(s) if Option(s).isDefined && s.matches("[1-9][0-9]*") &&
-          scala.util.Try(s.toInt).toOption.exists(_ <= maximum) => Consequence.success(s.toInt)
-      case _ => Consequence.configurationInvalid("review package limit must be 1..524288 bytes")
+          scala.util.Try(s.toInt).toOption.exists(_ <= maximum) => Consequence.success(Some(s.toInt))
+      case _ => Consequence.success(None)
     })
+  /** One setting for selected evidence in reviews and repairs. Without it they have the input that they had before
+    * evidence was selected. `None` is a value that cannot be used. */
+  val evidenceSelection: ComponentParameterKey[Option[Boolean]] = ComponentParameterKey.optional(
+    "sm-workflow.goal-phase.evidence-selection", ComponentParameterDecoder {
+      case ConfigurationValue.StringValue("enabled") => Consequence.success(Some(true))
+      case ConfigurationValue.StringValue("disabled") => Consequence.success(Some(false))
+      case _ => Consequence.success(None)
+    })
+  /** The most tokens that one divided review may use, counting every possible round. 0 turns the division off. */
+  val splitTokens: ComponentParameterKey[Option[Long]] = ComponentParameterKey.optional(
+    "sm-workflow.goal-phase.review-split-max-tokens", ComponentParameterDecoder {
+      case ConfigurationValue.NumberValue(n) if n.isWhole && n >= 0 && n <= maximumSplitTokens => Consequence.success(Some(n.toLong))
+      case ConfigurationValue.StringValue(s) if Option(s).exists(_.matches("0|[1-9][0-9]{0,8}")) && s.toLong <= maximumSplitTokens =>
+        Consequence.success(Some(s.toLong))
+      case _ => Consequence.success(None)
+    })
+  private[admission] val standardSplitTokens = 2500000L
+  private[admission] val maximumSplitTokens = 100000000L
   private val _bounded_contract = "textus-ai.bounded-task.v1"
   private val _included_bounded_contract = "textus-ai.bounded-included-task.v1"
   private val _package_schema = "sm-workflow.supplied-review.v1"
   private val _compact_package_schema = "sm-workflow.supplied-review.v2"
+  /** The package of a review whose files and diff are replaced by selected evidence. */
+  private val _selected_package_schema = "sm-workflow.supplied-review.v3"
+  private[admission] val evidenceFollowupSchema = "sm-workflow.review-evidence-followup.v1"
+  private[admission] def selectedPackage(packet: Json): Boolean = field(packet, "schema").asString.contains(_selected_package_schema)
+  private def _native_package(packet: Json): Boolean =
+    selectedPackage(packet) || field(packet, "schema").asString.contains(_compact_package_schema)
 
   private[admission] def packageLimitC(core: ActionCall.Core): Consequence[Int] =
-    core.component.map(_.initializationParameters.resolve(maxBytes).map(_.value.getOrElse(maximum)))
-      .getOrElse(Consequence.success(maximum))
+    core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(packageLimitOfC).getOrElse(Consequence.success(maximum))
+
+  private[admission] def evidenceSelectionC(core: ActionCall.Core): Consequence[Boolean] =
+    core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(evidenceSelectionOfC).getOrElse(Consequence.success(true))
+  private[admission] def evidenceSelectionOfC(parameters: ComponentInitializationParameters): Consequence[Boolean] =
+    parameters.resolve(evidenceSelection).flatMap(_.value match {
+      case Some(Some(enabled)) => Consequence.success(enabled)
+      case None => Consequence.success(true)
+      case Some(None) => Consequence.configurationInvalid(evidenceSelection.name + " must be enabled or disabled")
+    })
+
+  private[admission] def splitTokensC(core: ActionCall.Core): Consequence[Long] =
+    core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(splitTokensOfC).getOrElse(Consequence.success(standardSplitTokens))
+  private[admission] def splitTokensOfC(parameters: ComponentInitializationParameters): Consequence[Long] =
+    parameters.resolve(splitTokens).flatMap(_.value match {
+      case Some(Some(tokens)) => Consequence.success(tokens)
+      case None => Consequence.success(standardSplitTokens)
+      case Some(None) => Consequence.configurationInvalid(splitTokens.name + " must be 0 to " + maximumSplitTokens)
+    })
+
+  /** The one limit of the free route for preparation, dispatch, follow-up and splitting. A component that declares
+    * no parameters has the standard limit. */
+  private[admission] def packageLimitOfC(parameters: ComponentInitializationParameters): Consequence[Int] =
+    parameters.resolve(maxBytes).flatMap(_.value match {
+      case Some(Some(limit)) => Consequence.success(limit)
+      case None => Consequence.success(maximum)
+      case Some(None) => Consequence.configurationInvalid(maxBytes.name + " must be 1 to " + maximum +
+        " bytes, because textus-ai-core refuses a larger input for one round")
+    })
 
   private def exact(s: String): Boolean = Option(s).isDefined && s.nonEmpty && java.util.Objects.equals(s.trim, s) && !s.exists(_.isControl)
   private val string = Record.dataAuto("type" -> "string")
@@ -110,8 +166,14 @@ private[smworkflow] object GoalPhaseApiReview {
     "properties" -> Record.dataAuto("candidate" -> string, "continuation" -> string, "criterion" -> string,
       "checksReceipt" -> string, "checkIdentity" -> string, "stream" -> string, "path" -> string, "blob" -> string,
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
+  // Selected evidence is requested by the entries of its manifest, or as lines of a check output.
+  private val selectedEvidenceRequest = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("candidate", "continuation", "criterion", "checksReceipt"),
+    "properties" -> Record.dataAuto("candidate" -> string, "continuation" -> string, "criterion" -> string,
+      "checksReceipt" -> string, "evidence" -> strings, "checkIdentity" -> string, "stream" -> string,
+      "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
   private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false,
-    criteria: Vector[String] = Vector.empty): Record = {
+    criteria: Vector[String] = Vector.empty, selected: Boolean = false): Record = {
     val strict = criteria.nonEmpty
     val report = if (!strict) acceptance else {
       def choices(values: Vector[String]): Record = Record.dataAuto("type" -> "string", "enum" -> values)
@@ -132,7 +194,7 @@ private[smworkflow] object GoalPhaseApiReview {
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment,
       "reviewFollowup" -> Record.dataAuto("type" -> "object", "additionalProperties" -> false,
         "required" -> Vector("kind"), "properties" -> Record.dataAuto("kind" -> string, "suites" -> strings, "question" -> string)),
-      "missingEvidence" -> missingEvidenceRequest))
+      "missingEvidence" -> (if (selected) selectedEvidenceRequest else missingEvidenceRequest)))
     Record.dataAuto((fields ++ Option.when(strict)("additionalProperties" -> false))*)
   }
   private[admission] val schema = reviewSchema(requireAcceptance = false)
@@ -141,9 +203,13 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** Use the supported object schema for both verdicts and context requests.
     * A context request carries the empty acceptance envelope, never a verdict. */
-  private[admission] def nativeReviewSchema(criteria: Vector[String]): Record =
-    if (criteria.isEmpty) includedReviewSchema
-    else reviewSchema(requireAcceptance = true, includedOnly = true, criteria = criteria)
+  private[admission] def nativeReviewSchema(criteria: Vector[String], selected: Boolean = false): Record =
+    if (criteria.isEmpty && !selected) includedReviewSchema
+    else reviewSchema(requireAcceptance = criteria.nonEmpty, includedOnly = true, criteria = criteria, selected = selected)
+
+  /** The result form that belongs to one encoded package. */
+  private[admission] def packageReviewSchema(packet: String): Record =
+    nativeReviewSchema(coverageCriteria(packet).getOrElse(Vector.empty), io.circe.parser.parse(packet).toOption.exists(selectedPackage))
 
   private def normalized(s: String): Consequence[Json] =
     io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(s).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
@@ -410,7 +476,7 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private[admission] def coverageCriteria(packet: String): Option[Vector[String]] = for {
     json <- io.circe.parser.parse(packet).toOption
-    if field(json, "schema").asString.contains(_compact_package_schema)
+    if _native_package(json)
     groups <- field(field(json, "coverage"), "groups").asArray.filter(_.size == 1)
     criteria <- field(groups.head, "criteria").as[Vector[String]].toOption
     if criteria.distinct == criteria
@@ -420,7 +486,7 @@ private[smworkflow] object GoalPhaseApiReview {
   private[admission] def reviewMissingEvidence(packet: String, result: Json,
     continuation: String, candidate: String, checks: String): Option[GoalPhaseNativeReviewAttempt.CheckEvidenceRequest] = for {
     value <- io.circe.parser.parse(packet).toOption
-    if field(value, "schema").asString.contains(_compact_package_schema)
+    if _native_package(value)
     if field(value, "continuationId").asString.contains(continuation)
     if field(field(value, "candidate"), "tree").asString.contains(candidate)
     if field(value, "checksReceipt").asString.contains(checks)
@@ -445,6 +511,58 @@ private[smworkflow] object GoalPhaseApiReview {
     first <- field(request, "firstLine").asNumber.flatMap(_.toInt).filter(_ > 0)
     last <- field(request, "lastLine").asNumber.flatMap(_.toInt).filter(n => n >= first && n.toLong - first < 500)
   } yield GoalPhaseNativeReviewAttempt.CheckEvidenceRequest(candidate, continuation, criterion, checks, check, stream, first, last)
+
+  /** Parse a request for entries of the manifest only against the exact selected package. */
+  private[admission] def reviewMissingItems(packet: String, result: Json,
+    continuation: String, candidate: String, checks: String,
+    resolvable: String => Boolean = _ => false): Option[GoalPhaseNativeReviewAttempt.EvidenceItemsRequest] = for {
+    value <- io.circe.parser.parse(packet).toOption
+    if selectedPackage(value) && field(value, "continuationId").asString.contains(continuation) &&
+      field(field(value, "candidate"), "tree").asString.contains(candidate) &&
+      field(value, "checksReceipt").asString.contains(checks)
+    if contextResultShape(result, Vector("outcome", "summary", "findings", "missingEvidence")) &&
+      field(result, "outcome").asString.contains("insufficient-context") &&
+      field(result, "summary").asString.exists(s => s.trim.nonEmpty && s.length <= 4096) &&
+      field(result, "findings").asArray.exists(_.isEmpty)
+    request = field(result, "missingEvidence")
+    if exactKeys(request, Vector("candidate", "continuation", "criterion", "checksReceipt", "evidence")) &&
+      field(request, "candidate").asString.contains(candidate) && field(request, "continuation").asString.contains(continuation) &&
+      field(request, "checksReceipt").asString.contains(checks)
+    criterion <- field(request, "criterion").asString
+    conditions <- field(field(value, "evidence"), "conditions").asArray
+    step = field(field(value, "contract"), "stepIdentity").asString.filter(_.nonEmpty)
+    if conditions.exists(c => field(c, "id").asString.contains(criterion)) || step.contains(criterion)
+    ids <- field(request, "evidence").as[Vector[String]].toOption.filter(v => v.nonEmpty && v.distinct == v)
+    offered <- field(field(field(value, "evidence"), "manifest"), "available").asArray
+    if ids.forall(id => offered.exists(entry => field(entry, "id").asString.contains(id)) || resolvable(id))
+  } yield GoalPhaseNativeReviewAttempt.EvidenceItemsRequest(candidate, continuation, criterion, checks, ids)
+
+  /** The reviewer asked for more, but no admitted form of the request matched. */
+  private[admission] def unusableRequest(packet: String, result: Json): Boolean =
+    io.circe.parser.parse(packet).toOption.exists(selectedPackage) && field(result, "outcome").asString.contains("insufficient-context")
+
+  /** What the reviewer has to change in an unusable request. It names no new evidence. */
+  private[admission] def requestCorrection(packet: String, result: Json, resolvable: String => Boolean): String = {
+    val value = io.circe.parser.parse(packet).toOption.getOrElse(Json.obj())
+    val request = field(result, "missingEvidence")
+    val offered = field(field(field(value, "evidence"), "manifest"), "available").asArray.toVector.flatten.flatMap(e => field(e, "id").asString)
+    val asked = field(request, "evidence").as[Vector[String]].toOption.getOrElse(Vector.empty)
+    val unknown = asked.filterNot(id => offered.contains(id) || resolvable(id)).take(20)
+    val conditions = field(field(value, "evidence"), "conditions").asArray.toVector.flatten.flatMap(c => field(c, "id").asString)
+    val wrong = Vector("candidate" -> field(field(value, "candidate"), "tree"), "continuation" -> field(value, "continuationId"),
+      "checksReceipt" -> field(value, "checksReceipt")).filter((key, expected) => field(request, key) != expected)
+    val problems = Vector(
+      Option.when(!request.isObject)("missingEvidence is absent."),
+      Option.when(request.isObject && wrong.nonEmpty)("These fields must have exactly these values: " +
+        Json.obj(wrong*).noSpaces + "."),
+      Option.when(request.isObject && !field(request, "criterion").asString.exists(conditions.contains))(
+        "criterion must be one of " + Json.fromValues(conditions.map(Json.fromString)).noSpaces + "."),
+      Option.when(request.isObject && asked.isEmpty)("evidence must be a non-empty array of ids."),
+      Option.when(asked.distinct != asked)("evidence names an id twice."),
+      Option.when(unknown.nonEmpty)("These ids do not exist: " + Json.fromValues(unknown.map(Json.fromString)).noSpaces + ".")).flatten
+    "Your request for evidence could not be used. " + problems.mkString(" ") + " Every valid id is listed in evidence.manifest.available" +
+      (if (offered.isEmpty) ", which is empty for this review." else ". Request all ids that you need at once, or give a verdict from the supplied evidence.")
+  }
 
   private[admission] def reviewMissingSource(packet: String, result: Json,
     continuation: String, candidate: String, checks: String): Option[GoalPhaseNativeReviewAttempt.SourceEvidenceRequest] = for {
@@ -502,7 +620,7 @@ private[smworkflow] object GoalPhaseApiReview {
       case Consequence.Failure(_) => Consequence.success(false)
       // Public imports have no authority to attest candidate-tree blob bytes.
       // Native v2 material is admitted only by nativePackageC after typed tree reads.
-      case Consequence.Success(packet) if field(packet, "schema").asString.contains(_compact_package_schema) =>
+      case Consequence.Success(packet) if _native_package(packet) =>
         Consequence.success(false)
       case Consequence.Success(packet) => _issued_review_c(actual).map((issued, context) =>
         _package_matches(packet, issued, context, workResource, reviewIssueScope))
@@ -576,7 +694,7 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private def _native_base_bytes_c(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
     reviewIssueScope: Option[Set[String]]): Consequence[Option[Int]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
@@ -592,7 +710,37 @@ private[smworkflow] object GoalPhaseApiReview {
   }
 
   /** The preparation target is not an override of any model's own gate. */
-  private[admission] val localReviewPreparationTarget = 100000
+  private[admission] val localReviewPreparationTarget = GoalPhaseBoundedContext.localInputBytes
+
+  /** The complete package stays when it fits the local target. A larger one is replaced by selected evidence
+    * that decides every condition, first for the local target and then for the common limit. */
+  private[admission] def selectNativePackageC(commonLimit: Int, selected: (Int, Boolean) => Consequence[Option[String]])(
+    prepare: (Int, Boolean) => Consequence[NativePackagePreparation]
+  ): Consequence[NativePackagePreparation] = {
+    import NativePackagePreparation.*
+    val localLimit = math.min(commonLimit, localReviewPreparationTarget)
+    def _otherwise_(value: Consequence[Option[String]])(next: => Consequence[NativePackagePreparation]): Consequence[NativePackagePreparation] =
+      value.flatMap(_.fold(next)(text => Consequence.success(Ready(text))))
+    def _selected_(limit: Int, complete: Boolean): Consequence[Option[String]] =
+      selected(limit, complete).recoverWith(_ => Consequence.success(None))
+    if (localLimit <= 0) Consequence.success(Unavailable)
+    else _complete_local_c(localLimit)(prepare).flatMap {
+      case Some(text) => Consequence.success(Ready(text))
+      case None => _otherwise_(_selected_(localLimit, true))(_otherwise_(_selected_(commonLimit, true))(
+        prepare(commonLimit, false).flatMap {
+          case ready @ Ready(text) if nativeReviewPrompt(text, commonLimit, ceiling = packageCeiling).isRight => Consequence.success(ready)
+          case other => _otherwise_(_selected_(commonLimit, false))(Consequence.success(other))
+        }))
+    }
+  }
+
+  private def _complete_local_c(limit: Int)(
+    prepare: (Int, Boolean) => Consequence[NativePackagePreparation]): Consequence[Option[String]] = prepare(limit, true).map {
+    case NativePackagePreparation.Ready(text) if nativeReviewPrompt(text, limit).isRight &&
+        (!GoalPhaseNativeReviewPackage.hasSourceGaps(text) ||
+          GoalPhaseNativeReviewPackage.singleFollowupCompletable(text)) => Some(text)
+    case _ => None
+  }
 
   private[admission] def selectNativePackageC(commonLimit: Int)(
     prepare: (Int, Boolean) => Consequence[NativePackagePreparation]
@@ -600,12 +748,90 @@ private[smworkflow] object GoalPhaseApiReview {
     import NativePackagePreparation.*
     val localLimit = math.min(commonLimit, localReviewPreparationTarget)
     if (localLimit <= 0) Consequence.success(Unavailable)
-    else prepare(localLimit, true).flatMap {
-      case ready @ Ready(text) if nativeReviewPrompt(text, localLimit).isRight &&
-          (!GoalPhaseNativeReviewPackage.hasSourceGaps(text) ||
-            GoalPhaseNativeReviewPackage.singleFollowupCompletable(text)) => Consequence.success(ready)
-      case _ => prepare(commonLimit, false)
+    else _complete_local_c(localLimit)(prepare).flatMap(_.fold(prepare(commonLimit, false))(text => Consequence.success(Ready(text))))
+  }
+
+  /** The evidence of one issued review. It is collected at most once, and only the packages that this value
+    * built can be extended with more evidence. */
+  private[admission] final class SelectedReview(actual: V.GoalPhaseAdvanceResult, workResource: String,
+    reviewIssueScope: Option[Set[String]], followup: Boolean,
+    collectC: () => Consequence[Either[String, GoalPhaseBoundedContext.FirstRequest]]) {
+    private var _collected = Option.empty[Either[String, GoalPhaseBoundedContext.FirstRequest]]
+    private var _issued = Map.empty[String, ReviewEvidenceSelection.Prepared]
+    private def _request_c: Consequence[Either[String, GoalPhaseBoundedContext.FirstRequest]] =
+      _collected.map(Consequence.success).getOrElse(collectC().recoverWith(_ => Consequence.success(Left("candidate-sources-unavailable")))
+        .map { value => _collected = Some(value); value })
+
+    /** `complete` asks for a package that decides every condition without a follow-up. */
+    def packageC(limit: Int, complete: Boolean): Consequence[Option[String]] = if (!complete && !followup) Consequence.success(None)
+      else _request_c.flatMap {
+      case Left(_) => Consequence.success(None)
+      case Right(request) => _issued_review_c(actual).map { (work, context) =>
+        val budget = if (limit <= localReviewPreparationTarget) GoalPhaseBoundedContext.Budget.local.copy(inputBytes = limit)
+          else GoalPhaseBoundedContext.Budget.free(limit)
+        for {
+          base <- _selected_packet(work, context, workResource, reviewIssueScope)
+          (instructions, _) <- nativeReviewPrompt(base.noSpaces, limit, ceiling = packageCeiling).toOption
+          prepared <- ReviewEvidenceSelection.prepare(request, instructions, budget).toOption
+          if (if (complete) GoalPhaseBoundedContext.decidable(prepared.first)
+            else GoalPhaseBoundedContext.closable(prepared.first, prepared.request, instructions))
+          evidence <- io.circe.parser.parse(prepared.first.text).toOption
+          text = base.mapObject(_.add("evidence", evidence)).noSpaces
+          if nativeReviewPrompt(text, limit, ceiling = packageCeiling).isRight
+        } yield {
+          _issued += text -> prepared
+          text
+        }
+      }
     }
+
+    def prepared(packet: String): Option[ReviewEvidenceSelection.Prepared] = _issued.get(packet)
+
+    /** Divides the review for a route that its one package does not fit. Nothing is sent here. */
+    def splitC(limit: Int, tokens: Long): Consequence[Either[String, SplitReview]] = _request_c.flatMap {
+      case Left(reason) => Consequence.success(Left(reason))
+      case Right(request) => _issued_review_c(actual).map { (work, context) =>
+        val budget = if (limit <= localReviewPreparationTarget) GoalPhaseBoundedContext.Budget.local.copy(inputBytes = limit)
+          else GoalPhaseBoundedContext.Budget.free(limit)
+        for {
+          base <- _selected_packet(work, context, workResource, reviewIssueScope).toRight("complete-review-package-unavailable")
+          // The widest numbers stand for the group, so no real group is longer than its estimate.
+          instructions <- nativeReviewPrompt(_split_packet(base, "group", 99, 99).noSpaces, limit, ceiling = packageCeiling)
+            .map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
+          split <- WorkflowEvidenceSplit.split(request, instructions, budget, tokens).left.map(_.reason)
+        } yield new SplitReview(split, base, request, budget, limit)
+      }
+    }
+
+    /** The decision on the package that is used. A complete package that fits asks for no evidence. */
+    def decision(packet: Option[String]): Option[Json] = packet.flatMap(prepared).map(value =>
+      GoalPhaseBoundedContext.decision(value.first, "review")).orElse(_collected.map {
+        case Left(reason) => GoalPhaseBoundedContext.noDecision("review", reason)
+        case Right(_) => GoalPhaseBoundedContext.noDecision("review", "selected-evidence-insufficient-or-oversized")
+      })
+  }
+
+  /** The complete package of the same issued review without its files. The digest binds the diff that the
+    * evidence was selected from. */
+  private def _selected_packet(work: Json, context: Json, workresource: String,
+    reviewissuescope: Option[Set[String]]): Option[Json] = for {
+    packet <- _native_packet(work, context, workresource, Vector.empty, reviewissuescope)
+    if _package_inputs_match(packet, work, context, workresource, reviewissuescope)
+    review = field(packet, "review")
+    diff <- field(review, "diff").asString
+  } yield packet.mapObject(_.remove("files").add("schema", Json.fromString(_selected_package_schema))
+    .add("review", Json.obj("diffSha256" -> Json.fromString(diffDigest(diff)), "changedPaths" -> field(review, "changedPaths"),
+      "checks" -> field(review, "checks")))
+    .add("contract", GoalPhaseBoundedContext.stepContract(field(packet, "contract"))).add("evidence", Json.Null))
+
+  private[admission] def diffDigest(diff: String): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(diff.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+
+  /** The package was made from exactly this diff. */
+  private[admission] def packageDiffMatches(packet: Json, diff: String): Boolean = {
+    val review = field(packet, "review")
+    if (selectedPackage(packet)) field(review, "diffSha256").asString.contains(diffDigest(diff))
+    else field(review, "diff").asString.contains(diff)
   }
 
   def measuredNativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
@@ -631,7 +857,7 @@ private[smworkflow] object GoalPhaseApiReview {
   def nativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String,
     files: Vector[(String, String)], limit: Int, requiredPaths: Vector[String] = Vector.empty,
     reviewIssueScope: Option[Set[String]] = None): Consequence[Option[String]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
@@ -847,7 +1073,7 @@ private[smworkflow] object GoalPhaseApiReview {
             case Right(value) => value
           }
           val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation,
-            nativeReviewSchema(coverageCriteria(packet).getOrElse(Vector.empty)), None,
+            packageReviewSchema(packet), None,
             "standard-work", 86400000L, 0L, 65536, limit,
             phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
             workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
@@ -1168,8 +1394,8 @@ private[smworkflow] object GoalPhaseApiReview {
     observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
     val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
       Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
-    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly, selectedModel,
-      selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection))
+    packageLimitC(core).flatMap(limit => ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly,
+      selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)))
   }
 
   /** An exact native work binding and one closed structured-output task. */
@@ -1410,6 +1636,17 @@ private[smworkflow] object GoalPhaseApiReview {
     "Review the whole Phase against its issued purpose and applicable Phase conditions. Assess the integrated candidate across all completed Steps, including cross-Step interactions, regressions and the retained candidate-bound validation. Examine prior findings and dispositions where supplied; do not assume an earlier result applies to a changed candidate. Identify missing evidence rather than inferring success. " +
       _retained_review_context
 
+  private val _selected_instructions = "The package holds selected evidence of the candidate instead of complete files. evidence.evidence has the " +
+    "changed declarations, what they use, who uses them and the check results. evidence.gaps names what is missing. evidence.manifest.available " +
+    "lists evidence that you can request once by its id. Do not assume that omitted evidence is absent from the candidate. " +
+    "A condition with decidable false cannot be decided before the evidence that its gap names is supplied. " +
+    "When contract.selectedPlan.otherSteps is present, the plan and the strategy show only the assigned Step in full. " +
+    "Never accept while such a condition remains. With a repair verdict report it as not-evaluated. " +
+    "If you need more, return outcome insufficient-context, a brief summary, an empty findings array and missingEvidence with candidate, " +
+    "continuation, criterion, checksReceipt and evidence, an array of all ids that you need. For the output of a check use checkIdentity, stream, " +
+    "firstLine and lastLine instead of evidence. candidate is the candidate tree and continuation is continuationId. Use a condition id of the " +
+    "evidence as criterion. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
+
   private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
     val packet = normalized(packagejson).toOption
     val noApplicableCriteria = includedonly && coverageCriteria(packagejson).exists(_.isEmpty)
@@ -1429,7 +1666,7 @@ private[smworkflow] object GoalPhaseApiReview {
         " acceptance with conditions and advisories arrays even when no conditions apply to this review.\n"
       val scope = applicableconditions.fold("") { identities =>
         if (identities.isEmpty) "For this issued review, acceptance.conditions must be an empty array.\n"
-        else (if (packet.exists(value => field(value, "schema").asString.contains(_compact_package_schema)))
+        else (if (packet.exists(_native_package))
           "Every one of these condition identities must appear in acceptance.conditions for this issued review, and no others: "
         else "Only these condition identities may appear in acceptance.conditions for this issued review: ") +
           Json.fromValues(identities.map(Json.fromString)).noSpaces + ".\n"
@@ -1438,11 +1675,17 @@ private[smworkflow] object GoalPhaseApiReview {
     } else if (noApplicableCriteria)
       "No acceptance conditions apply to this issued review. Omit acceptance or return it with an empty conditions array.\n"
     else ""
-    val contextinstructions = if (includedonly) "If you need material beyond the supplied package to judge this work independently, return outcome insufficient-context, a brief summary and an empty findings array. For an omitted check capture, missingEvidence identifies candidate, continuation, criterion, checksReceipt, checkIdentity, stream, firstLine and lastLine. For candidate source use candidate, continuation, criterion, checksReceipt, path, firstLine, lastLine and blob (empty if unknown). Choose exactly one shape. Use the issued stepIdentity as criterion when no criterion applies. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
+    val contextinstructions = if (includedonly && packet.exists(selectedPackage)) _selected_instructions
+      else if (includedonly) "If you need material beyond the supplied package to judge this work independently, return outcome insufficient-context, a brief summary and an empty findings array. For an omitted check capture, missingEvidence identifies candidate, continuation, criterion, checksReceipt, checkIdentity, stream, firstLine and lastLine. For candidate source use candidate, continuation, criterion, checksReceipt, path, firstLine, lastLine and blob (empty if unknown). Choose exactly one shape. Use the issued stepIdentity as criterion when no criterion applies. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
       else ""
     val groupinstructions = if (packet.exists(value => field(value, "group").isObject))
       "Review the assigned group paths against every applicable condition, considering the complete issued diff and interactions. All owned source files are included in each group. If additional source is needed, return insufficient-context; do not infer it. This is a group verdict, not a verdict on the complete review.\n"
       else ""
+    val splitinstructions = packet.flatMap(value => field(field(value, "split"), "role").asString) match {
+      case Some("group") => _group_instructions
+      case Some("joining") => _joining_instructions
+      case _ => ""
+    }
     val purposeinstructions = packet.filter(value => field(value, "kind").asString.contains("ReviewStep"))
       .map { value =>
         val compact = field(field(value, "reviewContext"), "priorReviews")
@@ -1453,22 +1696,22 @@ private[smworkflow] object GoalPhaseApiReview {
       field(field(value, "contract"), "instructions").asString.exists(_.contains(_retained_review_context)))
     val purpose = if (retainedcontextsupplied) purposeinstructions.stripSuffix(_retained_review_context) else purposeinstructions
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      purpose + contextinstructions + groupinstructions + GoalPhaseStepStrategy.safeguards +
+      purpose + contextinstructions + groupinstructions + splitinstructions + GoalPhaseStepStrategy.safeguards +
       "\nWhen contract.strategyApplication is present, apply every captured instruction within the issued scope. " +
       "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
     (prompt, requireacceptance)
   }
 
   private[admission] def includedReviewPrompt(packageJson: String, limit: Int,
-    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    priorCorrection: Option[String] = None, ceiling: Int = maximum): Either[Long, (String, Boolean)] = {
     val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
     val prompt = _corrected_prompt(base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
-    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
   }
 
   private[admission] def nativeReviewPrompt(packageJson: String, limit: Int,
-    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    priorCorrection: Option[String] = None, ceiling: Int = maximum): Either[Long, (String, Boolean)] = {
     val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
     val criteria = coverageCriteria(packageJson).getOrElse(Vector.empty)
     val prefix = if (criteria.isEmpty) "" else {
@@ -1482,7 +1725,7 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     val prompt = _corrected_prompt(prefix + base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
-    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
   }
 
   private def _corrected_prompt(base: String, correction: Option[String]): String =
@@ -1492,20 +1735,21 @@ private[smworkflow] object GoalPhaseApiReview {
     input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
     includedOnly: Boolean = false, selectedModel: Option[String] = None,
     selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
-    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None,
+    limit: Int = maximum)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
     val (base, requireacceptance) = _review_prompt(packageJson, includedOnly)
-    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, maximum, priorCorrection) match {
+    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, limit, priorCorrection) match {
       case Left(_) => return Consequence.success(_result_("BLOCKED",
-        "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
+        s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
       case Right((text, _)) => text
     } else _corrected_prompt(base, priorCorrection)
-    val selectedschema = if (includedOnly) nativeReviewSchema(coverageCriteria(packageJson).getOrElse(Vector.empty))
+    val selectedschema = if (includedOnly) packageReviewSchema(packageJson)
       else if (requireacceptance) acceptanceSchema else schema
     if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
-    if (prompt.getBytes(UTF_8).length > maximum)
-      return Consequence.success(_result_("BLOCKED", "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
+    if (prompt.getBytes(UTF_8).length > math.min(limit, maximum))
+      return Consequence.success(_result_("BLOCKED", s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
     val usebounded = bounded || includedOnly
     val runner = socket.flatMap(value => if (usebounded) boundedRunner(value, includedOnly) else value.aiRunner().toOption)
     val result = runner match {
@@ -1555,16 +1799,51 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     Consequence.success(result)
   }
+  private def _split_packet(base: Json, role: String, ordinal: Int, groups: Int): Json = base.mapObject(_.add("split",
+    Json.obj("role" -> Json.fromString(role), "ordinal" -> Json.fromInt(ordinal), "groups" -> Json.fromInt(groups))))
+
+  /** The packages of a divided review: one for each group, and one that joins their results. */
+  private[admission] final class SplitReview(val split: WorkflowEvidenceSplit.Split, base: Json,
+    request: GoalPhaseBoundedContext.FirstRequest, budget: GoalPhaseBoundedContext.Budget, limit: Int) {
+    private def _text(packet: Json, prepared: ReviewEvidenceSelection.Prepared): Option[String] = for {
+      evidence <- io.circe.parser.parse(prepared.first.text).toOption
+      text = packet.mapObject(_.add("evidence", evidence)).noSpaces
+      if nativeReviewPrompt(text, limit, ceiling = packageCeiling).isRight
+    } yield text
+
+    def group(value: WorkflowEvidenceSplit.Group): Option[String] =
+      _text(_split_packet(base, "group", value.ordinal, split.groups.size), value.prepared)
+
+    def joining(results: Vector[WorkflowEvidenceSplit.Result]): Either[String, (String, ReviewEvidenceSelection.Prepared)] = {
+      val packet = _split_packet(base, "joining", split.groups.size + 1, split.groups.size)
+      for {
+        instructions <- nativeReviewPrompt(packet.noSpaces, limit, ceiling = packageCeiling).map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
+        prepared <- WorkflowEvidenceSplit.joining(request, split, results, instructions, budget).left.map(_.reason)
+        text <- _text(packet, prepared).toRight("encoded-limit-exceeded")
+      } yield (text, prepared)
+    }
+  }
+
+  private val _group_instructions = "This review is one of several that together cover the change. evidence shows the part of the change that you judge. " +
+    "Gaps name the parts that other reviews judge; do not report those parts as missing. Report a condition as satisfied when nothing in your part " +
+    "contradicts it, and use its detail to name what your part assumes about the others. Report every defect that you find. " +
+    "A later review joins all results and decides the whole change.\n"
+  private val _joining_instructions = "The change was too large for one review. evidence items whose id starts with group: are the results of the reviews " +
+    "of its parts. Items whose id starts with link: show where one part uses a declaration that another part changes. Decide the complete change. " +
+    "Check each link and each assumption that a group names: signatures, order of calls, states, stored forms and error handling on both sides. " +
+    "The changed text of the groups is listed in evidence.manifest.available, and you can request it once. Do not accept when a group reports a " +
+    "finding or when two groups contradict each other; report the finding.\n"
+
   private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
     selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false, observeReturned: Record => Unit = _ => (),
-    priorCorrection: Option[String] = None)
+    priorCorrection: Option[String] = None, limit: Int = maximum)
       extends ProviderCall[V.GoalPhaseApiReviewResult] {
     override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
     protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
       given ExecutionContext = executionContext
       reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson,
-        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection)
+        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)
     }
   }
 }

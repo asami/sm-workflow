@@ -1,11 +1,11 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 15, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
-import org.goldenport.Consequence
+import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.cli.RunMode
 import org.goldenport.cncf.component.{ComponentCreate, ComponentDescriptor, ComponentOrigin}
@@ -705,6 +705,68 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       causes.hcursor.get[Vector[io.circe.Json]]("conclusionCauses").toOption.get
         .map(_.hcursor.get[String]("code").toOption.get) shouldBe Vector("ai.task.encoder", "ai.dispatch.adapter")
       causes.noSpaces should not include "private source text"
+      unknownCause(causes) shouldBe None
+      causes.asObject.get.keys.toVector shouldBe Vector("conclusionCauses")
+    }
+    "keep the stage, a stable code and a diagnostic reference of an unknown cause" in {
+      def _failure_(message: String): Conclusion = Consequence.operationIllegal("fixture.unlisted", message) match {
+        case Consequence.Failure(conclusion) => conclusion
+        case _ => fail("Expected a failure")
+      }
+      def _reported_(message: String): Conclusion = {
+        val runner = new AiRunner {
+          def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("unexpected generate")
+          def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("unexpected chat")
+          def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+            Consequence.Failure(_failure_(message))
+        }
+        val task = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), None, "high",
+          60000L, 0L, 4096, reviewMaximumBytes)
+        dispatchRetainedC(runner, task, () => Consequence.success("body"))(using ExecutionContext.create()) match {
+          case Consequence.Failure(conclusion) => conclusion
+          case _ => fail("Expected the producer failure")
+        }
+      }
+
+      Given("a producer failure that no known code describes")
+      val evidence = conclusionEvidence(_reported_("private source text"))
+
+      When("the kept evidence is written and read again")
+      val read = io.circe.parser.parse(evidence.noSpaces).toOption.get
+      val cause = unknownCause(read).get
+
+      Then("the reporting operation, the kind of failure and a reference remain, and the message does not")
+      cause.stage shouldBe "ai.dispatch.adapter"
+      cause.code should fullyMatch regex "[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){2}"
+      cause.reference should fullyMatch regex "diagnostic:[0-9a-f]{16}"
+      evidence.noSpaces should not include "private"
+      evidence.noSpaces should not include "fixture.unlisted"
+
+      And("readers of the ordered codes find them unchanged")
+      read.hcursor.get[Vector[io.circe.Json]]("conclusionCauses").toOption.get shouldBe
+        Vector("unclassified", "ai.dispatch.adapter").map(code => io.circe.Json.obj("code" -> io.circe.Json.fromString(code)))
+
+      And("the same failure has the same reference, and another message has another one")
+      unknownCause(conclusionEvidence(_reported_("private source text"))) shouldBe Some(cause)
+      val other = unknownCause(conclusionEvidence(_reported_("another text"))).get
+      other.code shouldBe cause.code
+      other.reference should not be cause.reference
+
+      And("a cause that nobody reported has no stage, and changed evidence is not trusted")
+      unknownCause(conclusionEvidence(_failure_("alone"))).map(_.stage) shouldBe Some("unclassified")
+      unknownCause(evidence.mapObject(_.add("causeKind", io.circe.Json.fromString("private stage")))) shouldBe None
+
+      And("a retained review attempt keeps it when it is stored and read again")
+      val binding = GoalPhaseNativeReviewAttempt.Binding("session", 10, "ReviewStep", Some("step"), org.goldenport.cncf.workflow.ContextReference("plan", "2"),
+        "36", "repository", 1, GoalPhaseOrderedProgression.Snapshot("head", "tree"), "retained-checks",
+        "session:native-review-api:10", "session:ordered-review:12", 13, Some("issuing-context"), None)
+      val attempt = GoalPhaseNativeReviewAttempt.Attempt(binding,
+        Some(GoalPhaseNativeReviewAttempt.dispatchFailure(_reported_("private source text"))))
+      val stored = GoalPhaseNativeReviewAttempt.codec.encode(attempt)
+      val retained = GoalPhaseNativeReviewAttempt.codec.decode(stored).toOption.get
+      retained.outcome.flatMap(_.receipt).flatMap(receipt => unknownCause(receipt.facts)) shouldBe Some(cause)
     }
     "bind the standard role to a concrete retained decision without claiming availability" in {
       val decision = standardDecision(capture).get
@@ -808,6 +870,17 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       val large = work.copy(content = Vector("x" * reviewMaximumBytes))
       encode(large, Route("api", "model", "high"), reviewMaximumBytes, _ => true).isLeft shouldBe true
       encode(large, Route("codex", "model", "high"), 1, _ => true).isRight shouldBe true
+    }
+
+    "bound an API review by the configured limit" in {
+      Given("an API review that is smaller than the standard limit")
+      val route = Route("api", "model", "high")
+      val bytes = encode(work, route, reviewMaximumBytes, _ => true).map(_.bytes).getOrElse(fail("no packet"))
+      bytes should be < reviewMaximumBytes
+      When("the configured limit is its size, and one byte less")
+      Then("only the smaller limit refuses it")
+      encode(work, route, bytes, _ => true).map(_.bytes) shouldBe Right(bytes)
+      encode(work, route, bytes - 1, _ => true).isLeft shouldBe true
     }
   }
 }
