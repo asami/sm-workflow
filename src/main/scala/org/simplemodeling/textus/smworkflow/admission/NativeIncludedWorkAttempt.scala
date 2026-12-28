@@ -18,7 +18,7 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -431,6 +431,15 @@ private[admission] object NativeIncludedWorkAttempt {
   private[admission] def localRepairNeedsContext(first: Retained): Boolean =
     first.outcome.exists(_local_repair_needs_context(first.binding, _))
 
+  /** The local model answered. Whether the answer is an admissible proposal is not judged here. */
+  private[admission] def localRepairAnswered(first: Retained): Boolean =
+    first.outcome.exists(_local_repair_answered(first.binding, _))
+
+  private def _local_repair_answered(binding: Binding, outcome: Outcome): Boolean =
+    _local_repair_needs_context(binding, outcome) || (outcome.status == "returned" &&
+      outcome.evidence.exists(_.hcursor.get[String]("ai.execution.provider").contains("ollama")) &&
+      _phase_receipt(binding, outcome) && responseIdentity(outcome).nonEmpty)
+
   private def _local_repair_needs_context(binding: Binding, outcome: Outcome): Boolean =
     outcome.status == "returned-unusable" && outcome.reason == "provider-context-incomplete" &&
       outcome.evidence.exists(_.hcursor.get[String]("ai.execution.provider").contains("ollama")) &&
@@ -540,8 +549,7 @@ private[admission] object NativeIncludedWorkAttempt {
       value.first.kind == "phase-repair" && value.first.requestSuffix.isEmpty && _valid_binding(value.first) &&
       _valid_outcome(value.first, value.firstOutcome) && value.second == value.first.copy(requestSuffix = Some("followup-1")) &&
       _valid_binding(value.second) && value.verifiedDailyTerra != null && value.verifiedDailyTerra.forall(enabled =>
-        enabled && !_uses_prepaid(value.first) && value.editEvidenceSha256.isEmpty &&
-          _local_repair_needs_context(value.first, value.firstOutcome)) &&
+        enabled && value.editEvidenceSha256.isEmpty && _local_repair_answered(value.first, value.firstOutcome)) &&
       ((value.phase == "intent" && value.result.isEmpty) ||
         (value.phase == "result" && value.result.exists(result =>
           _valid_outcome(value.second, result) && _daily_repair_receipt(value, result))))

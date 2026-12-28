@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -73,7 +73,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case MissingConditions extends CanonicalRejection("missing-condition-ids",
       "Include every applicable acceptance condition ID listed in the supplied contract.")
     case ExtraConditions extends CanonicalRejection("unexpected-condition-ids",
-      "Use only IDs listed for this issued review. If none are listed, omit acceptance or use an empty conditions array.")
+      "Use only IDs listed for this issued review. If none are listed, omit acceptance.")
+    case UnexpectedReport extends CanonicalRejection("unexpected-acceptance-report",
+      "No acceptance condition is issued for this review. Omit acceptance.")
     case CrossedConditions extends CanonicalRejection("missing-and-unexpected-condition-ids",
       "Replace the acceptance conditions with exactly the condition IDs listed for this issued review.")
   }
@@ -316,6 +318,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val freeCorrectionSend = ":free:1:correction:1"
   val followupSend = ":followup:1"
   private val _later_sends = Vector(correctionSend, freeSend, freeCorrectionSend, followupSend)
+
+  /** The local model gave a verdict, but the verdict was refused. */
+  private[admission] def refusedLocalAnswer(outcome: Outcome): Boolean =
+    outcome.reason == _result_not_admitted && outcome.receipt.flatMap(_.provider).contains("ollama")
+
+  /** The binding of a send that may only use the verified free allowance. */
+  private[admission] def freeBinding(binding: Binding): Binding =
+    if (binding.verifiedFree) binding else binding.copy(prepaidRouting = None, verifiedFreePolicy = Some(true))
 
   /** The binding of the send that gave this outcome. */
   private[admission] def answering(binding: Binding, outcome: Outcome): Binding =
@@ -1109,7 +1119,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         else if (public.status == "COMPLETED") _public_result(public) match {
           case Some(result) if selected.exists(!_decided(_, retainedSource, result)) =>
             Outcome("terminated-failure", "review-context-incomplete", receipt)
-          case Some(result) => _answer_rejection(result, expectedCriteria) match {
+          case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)) match {
             case None => Outcome("completed", "included-provider-result", receipt, Some(result))
             case reason => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, reason.map(_.wire), retainRejected)
           }
@@ -1185,7 +1195,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       if (public.status != "COMPLETED") Left("public-result")
       else _public_result(public) match {
         case None => Left(_conversion_rejection(public).fold("typed-conversion")(_.wire))
-        case Some(value) => _answer_rejection(value, Some(criteria)) match {
+        case Some(value) => _answer_rejection(value, Some(criteria), unreported = criteria.isEmpty) match {
           case Some(reason) => Left(reason.wire)
           case None => Right(value)
         }
@@ -1363,7 +1373,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           _public_result(value) match {
             case Some(result) if packet.exists(text => io.circe.parser.parse(text).toOption.exists(GoalPhaseApiReview.selectedPackage) &&
               !_decided(text, None, result)) => Outcome("terminated-failure", "review-context-incomplete", receipt)
-            case Some(result) => _answer_rejection(result, expectedCriteria) match {
+            case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)) match {
               case None => Outcome("completed", "included-provider-result", receipt, Some(result))
               case detail => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, detail.map(_.wire), retainRejected)
             }
@@ -1837,14 +1847,20 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private val _condition_statuses = Set("satisfied", "unsatisfied", "not-evaluated")
 
-  /** Judges a new answer. A retained result was admitted without the two rules about repeated conditions and
-    * their status, so they do not apply when it is read. */
-  private def _answer_rejection(result: S.Result, expectedCriteria: Option[Vector[String]]): Option[CanonicalRejection] = {
+  /** Judges a new answer of every route. A retained result was admitted without the rules about repeated conditions,
+    * their status and a report that nobody asked for, so they do not apply when it is read. */
+  private def _answer_rejection(result: S.Result, expectedCriteria: Option[Vector[String]],
+    unreported: Boolean): Option[CanonicalRejection] = {
     val conditions = result.acceptance.toVector.flatMap(_.conditions)
     if (conditions.map(_.identity).distinct.size != conditions.size) Some(CanonicalRejection.RepeatedConditions)
     else _canonical_rejection(result, expectedCriteria).orElse(
-      Option.when(conditions.exists(c => !_condition_statuses(c.status)))(CanonicalRejection.ConditionStatus))
+      Option.when(conditions.exists(c => !_condition_statuses(c.status)))(CanonicalRejection.ConditionStatus)).orElse(
+      Option.when(unreported && result.acceptance.nonEmpty)(CanonicalRejection.UnexpectedReport))
   }
+
+  /** The package was issued without a condition. Its answer has no report, not even an empty one. */
+  private def _unreported(packet: Option[String]): Boolean =
+    packet.flatMap(GoalPhaseApiReview.coverageCriteria).exists(_.isEmpty)
 
   private def _valid_result(result: S.Result): Boolean = _canonical_rejection(result, None).isEmpty
 

@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
+import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.ContextReference
 import org.scalacheck.{Gen, Prop, Test}
 import org.scalatest.GivenWhenThen
@@ -35,14 +36,18 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
     "ai.execution.provider" -> "openai", "ai.execution.model" -> "model",
     "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_native_test",
     "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> _routes)
+  private def _packet(criteria: Vector[String]): String = Json.obj("schema" -> "sm-workflow.supplied-review.v3".asJson, "kind" -> "ReviewStep".asJson,
+    "continuationId" -> "work".asJson, "candidate" -> Json.obj("tree" -> "tree".asJson), "checksReceipt" -> "checks".asJson,
+    "coverage" -> Json.obj("groups" -> Json.arr(Json.obj("criteria" -> criteria.asJson, "paths" -> Vector("a.scala").asJson))),
+    "evidence" -> Json.obj("conditions" -> criteria.map(id => Json.obj("id" -> id.asJson, "decidable" -> true.asJson)).asJson)).noSpaces
   private val _finding = "A rejected start is reported as unknown"
 
   private def _json(text: String): Json = io.circe.parser.parse(text).fold(error => fail(error.toString), identity)
   private def _judge(record: Json, criteria: Vector[String] = Vector.empty,
-    disposition: WorkflowAiDispatch.Disposition = WorkflowAiDispatch.Disposition.ApiCompleted,
+    disposition: WorkflowAiDispatch.Disposition = WorkflowAiDispatch.Disposition.ApiCompleted, packet: Option[String] = None,
     retain: (String, Json) => Option[String] = (_, _) => None): A.Outcome =
     A.genericObservation(_binding, WorkflowAiDispatch.GenericOutcome(disposition, None, None, None,
-      GoalPhaseNativeMetadata.record(record), None, _facts), requireAcceptance = true, expectedCriteria = Some(criteria), retainRejected = retain)
+      GoalPhaseNativeMetadata.record(record), None, _facts), requireAcceptance = true, expectedCriteria = Some(criteria), packet = packet, retainRejected = retain)
   private def _reason(outcome: A.Outcome): Option[String] =
     outcome.receipt.flatMap(_.facts.hcursor.get[String]("review.result.rejection-reason").toOption)
   private def _saved(outcome: A.Outcome): A.Attempt =
@@ -127,6 +132,39 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
       _reason(status) should not be empty
     }
 
+    "have no report on conditions when none was issued" in {
+      Given("answers to a review without an issued condition")
+      val statuses = Vector("satisfied", "unsatisfied", "not-evaluated")
+      When("they report a condition with any status")
+      Then("each verdict is refused by name, and the correction asks for no report")
+      for (verdict <- Vector(_accept, _repair("HYGIENE")); status <- statuses) {
+        val judged = _judge(_with(verdict, "acceptance" -> _report(_condition("AC-01", status))), packet = Some(_packet(Vector.empty)))
+        judged.result shouldBe None
+        _reason(judged) shouldBe Some("unexpected-condition-ids")
+        _correction(judged) should include ("omit acceptance")
+      }
+      And("an empty report is refused by its own name")
+      val empty = _judge(_with(_accept, "acceptance" -> _report()), packet = Some(_packet(Vector.empty)))
+      empty.result shouldBe None
+      _reason(empty) shouldBe Some("unexpected-acceptance-report")
+      _correction(empty) should include ("Omit acceptance")
+      And("every other route judges it in the same way")
+      def _direct_(record: Json): A.Outcome =
+        A.observation(_binding, "resource", Consequence.success(GoalPhaseApiReview.providerResult(_binding.attempt, _binding.continuation,
+          GoalPhaseNativeMetadata.record(record), Some("model"), _facts, includedOnly = true)
+          .copy(provider = Some("openai"), metadata = Some(GoalPhaseNativeMetadata.record(_facts.asJson)))), Some(Vector.empty),
+          packet = Some(_packet(Vector.empty)))
+      def _claude_(record: Json): Either[String, GoalPhaseNativeWork.Result] = A.claudeReviewResult(record, "attempt", "work", Vector.empty)
+      val reported = _with(_accept, "acceptance" -> _report())
+      _claude_(reported) shouldBe Left("unexpected-acceptance-report")
+      _claude_(_accept).map(_.outcome) shouldBe Right("accept")
+      _direct_(reported).result shouldBe None
+      _reason(_direct_(reported)) shouldBe Some("unexpected-acceptance-report")
+      _direct_(_accept).result.map(_.outcome) shouldBe Some("accept")
+      And("the same verdict without a report is admitted")
+      _judge(_accept, packet = Some(_packet(Vector.empty))).result.map(_.outcome) shouldBe Some("accept")
+    }
+
     "leave older admitted results readable that a new answer could not have" in {
       Given("an admitted result, and the same result with a repeated condition or an undeclared status")
       val admitted = _judge(_with(_accept, "acceptance" -> _report(_condition("AC-01"))), Vector("AC-01"))
@@ -194,15 +232,12 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
   }
 
   "The request for a review" should {
-    def _packet_(criteria: Vector[String]): String = Json.obj("schema" -> "sm-workflow.supplied-review.v3".asJson, "kind" -> "ReviewStep".asJson,
-      "continuationId" -> "work".asJson, "candidate" -> Json.obj("tree" -> "tree".asJson), "checksReceipt" -> "checks".asJson,
-      "coverage" -> Json.obj("groups" -> Json.arr(Json.obj("criteria" -> criteria.asJson, "paths" -> Vector("a.scala").asJson)))).noSpaces
     def _schema_(packet: String): io.circe.HCursor = _json(GoalPhaseApiReview.packageReviewSchema(packet).toJsonStringC.toOption.get).hcursor
     def _prompt_(packet: String): String = GoalPhaseApiReview.nativeReviewPrompt(packet, WorkflowAiDispatch.reviewMaximumBytes).toOption.get._1
 
     "tell the only two observation categories" in {
       Given("a package")
-      val packet = _packet_(Vector("AC-01"))
+      val packet = _packet(Vector("AC-01"))
       When("its schema and text are built")
       Then("both name the categories that the conversion accepts")
       _schema_(packet).downField("properties").downField("reviewObservations").downField("properties").downField("items").downField("items")
@@ -214,12 +249,13 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
       Given("one package with a condition, and one that lists none")
       When("their schemas and texts are built")
       Then("the first requires the report, and the second does not offer it")
-      _schema_(_packet_(Vector("AC-01"))).get[Vector[String]]("required").toOption.get should contain ("acceptance")
-      val none = _schema_(_packet_(Vector.empty))
+      _schema_(_packet(Vector("AC-01"))).get[Vector[String]]("required").toOption.get should contain ("acceptance")
+      val none = _schema_(_packet(Vector.empty))
       none.get[Vector[String]]("required").toOption.get should not contain "acceptance"
       none.downField("properties").downField("acceptance").focus shouldBe None
-      _prompt_(_packet_(Vector.empty)) should include ("Omit acceptance.")
-      _prompt_(_packet_(Vector("AC-01"))) should not include "Omit acceptance."
+      none.get[Boolean]("additionalProperties") shouldBe Right(false)
+      _prompt_(_packet(Vector.empty)) should include ("Omit acceptance.")
+      _prompt_(_packet(Vector("AC-01"))) should not include "Omit acceptance."
     }
   }
 

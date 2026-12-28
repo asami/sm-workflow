@@ -197,7 +197,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val fields = Vector[(String, Any)]("type" -> "object",
       "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance)("acceptance")),
       "properties" -> Record.dataAuto(properties.filter((name, _) => reports || name != "acceptance")*))
-    Record.dataAuto((fields ++ Option.when(strict)("additionalProperties" -> false))*)
+    Record.dataAuto((fields ++ Option.when(strict || !reports)("additionalProperties" -> false))*)
   }
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
@@ -1697,7 +1697,7 @@ private[smworkflow] object GoalPhaseApiReview {
       }
       report + scope
     } else if (noApplicableCriteria)
-      "No acceptance conditions apply to this issued review. Omit acceptance or return it with an empty conditions array.\n"
+      "No acceptance conditions apply to this issued review. Omit acceptance.\n"
     else ""
     val contextinstructions = if (includedonly && packet.exists(selectedPackage)) _selected_instructions
       else if (includedonly) "If you need material beyond the supplied package to judge this work independently, return outcome insufficient-context, a brief summary and an empty findings array. For an omitted check capture, missingEvidence identifies candidate, continuation, criterion, checksReceipt, checkIdentity, stream, firstLine and lastLine. For candidate source use candidate, continuation, criterion, checksReceipt, path, firstLine, lastLine and blob (empty if unknown). Choose exactly one shape. Use the issued stepIdentity as criterion when no criterion applies. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"

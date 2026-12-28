@@ -558,6 +558,11 @@ An answer passes four points. Only the last one makes it an adopted result.
 - A refused review gets one correction on the free route, with the name of the field and
   its rule. A refused repair proposal gets none. Its reason goes to the next worker. A
   prepaid route gets no correction.
+- An answer of the local model can be unusable: its proposal or verdict is refused, or it
+  asks for evidence that cannot be supplied. The same input then goes once to the verified
+  free allowance, before the work goes to its caller. This send cannot use a paid route, so
+  it also happens when a prepaid route is configured. If the allowance cannot be used, the
+  reason of the local answer is reported. Repairs that are divided keep their own order.
 
 **Reasons of a review.** Before P36-10 every failed conversion had the one reason
 `typed-conversion`, and its correction named no field.
@@ -565,13 +570,16 @@ An answer passes four points. Only the last one makes it an adopted result.
 | Point | Reasons |
 | --- | --- |
 | Conversion | `invalid-review-observations`, `-fix-assessment`, `-issue-report`, `-plan-revision`, `-dependency-proposal`, `-completion-conditions`, `-finding-sources`, `-dependency-validation`, `-diagnostic-repair`, `-context-assessment`, `-review-followup` |
-| Conditions | `missing-condition-ids`, `unexpected-condition-ids`, `missing-and-unexpected-condition-ids`, `repeated-condition-ids`, `invalid-condition-status` |
+| Conditions | `missing-condition-ids`, `unexpected-condition-ids`, `missing-and-unexpected-condition-ids`, `repeated-condition-ids`, `invalid-condition-status`, `unexpected-acceptance-report` |
 | Verdict and evidence | `invalid-public-outcome`, `unexpected-missing-evidence`, `insufficient-context-without-request`, `unusable-evidence-request` |
 
 - The schema and the text now name the two categories of an observation. An unknown
   category had refused four of eight answers, and nothing had told the rule to the provider.
-- A review without an issued condition gets a schema without the report on conditions. Claude
-  gets the general schema, in which the report is optional.
+- A review without an issued condition gets a schema without the report on conditions, and
+  the schema allows no other field. Claude gets the general schema, in which the report is
+  optional. On every route a reported condition that was not issued refuses the
+  answer with `unexpected-condition-ids`. An empty report
+  refuses it too, with `unexpected-acceptance-report`. The request no longer offers the empty form.
 - The reasons `insufficient-context-without-request` and `unusable-evidence-request` belong to
   a review with complete files. A review with selected evidence ends as `review-context-incomplete`
   after its own correction.
@@ -965,6 +973,39 @@ that the candidate does not have.
   reviews needs the diff of the whole Phase.
 - Outside the scope are also ten repairs without a place in a source. The output of nine names the failed suite
   and no test, and no report of these runs was kept. One failed in generated source.
+
+### One real case on the installed command
+
+On December 28 and 29, 2026, ordinary work supplied no case for the local and the free
+repair. A retained real case was therefore repeated in a disposable clone: the
+first candidate of P17-16 in Phase 17, with error `E161` for a name that is defined twice in a spec.
+Every repetition used a new Session, the installed command and the ordinary configuration, which has a
+prepaid route. The local deadline was 30 seconds, and the request had 30,872 bytes in runs 3 to 6.
+
+| Run | Local model | Free route | Result |
+| --- | --- | --- | --- |
+| 1 | No answer was requested | Not sent | BSP discovery in the fresh clone stayed unknown. The Session stopped. |
+| 2 | 14 s, refused: `lines-are-outside-the-issued-ranges` | Not sent | The caller got the repair. |
+| 3 | Timeout after 30 s | 5 s, adopted | Compile and test-admission passed. |
+| 4 | 11 s, refused: `original-text-is-not-in-the-lines` | Not sent | The caller got the repair. |
+| 5 | 24 s, refused: `evidence-request-in-completed-result` | Not sent | The caller got the repair. |
+| 6 | 9 s, adopted | Not needed | Compile and test-admission passed. |
+
+- An adopted answer was admitted by the route, admitted as a proposal and applied by the
+  File effect. Both checks then ran on the new candidate.
+- Both adopted repairs are the same edit. It renames the value, but not its one later use.
+  The spec still compiles, because the use now names the method. Its suite is
+  not part of test-admission, and the review did not report it.
+- The three refused local answers were wrong or contradictory. They were not refused for their form only.
+- The free route is not asked after a refused local proposal. Only a timeout, a failure or
+  a request for evidence leads there. The caller gets the repair instead.
+- The review of run 3 was 1,947,683 bytes as one package and went to the caller. It
+  was not divided, because a prepaid route was configured. That is corrected.
+- The review of run 6 was divided into groups of 389,861 and 193,328 bytes and a
+  joining review of 160,320 bytes. All three went to the verified free route and took 40
+  seconds together. The verdict `repair` with one finding was admitted.
+- Making the whole enclosing test editable was measured with five requests for each form and
+  not adopted. The answers took longer and named more wrong lines.
 
 ### Decisions
 
