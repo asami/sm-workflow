@@ -37,6 +37,28 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case TypedConversion extends ResultRejection("typed-conversion")
     case CanonicalResult extends ResultRejection("canonical-result")
   }
+  /** The part of a typed review result that cannot be converted. The stage stays `typed-conversion`. */
+  private enum ConversionRejection(val wire: String, val correction: String) {
+    case ReviewObservations extends ConversionRejection("invalid-review-observations",
+      "Omit reviewObservations, or give each item a unique identity of letters, digits and _ . : -, the category HYGIENE or " +
+        "DEVELOPMENT_CANDIDATE, a summary and a rationale. An evidence gap is no observation.")
+    case FixAssessment extends ConversionRejection("invalid-fix-assessment", "Omit fixAssessment.")
+    case IssueReport extends ConversionRejection("invalid-issue-report",
+      "Give each issue of issueReport one disposition and a rationale. Only RECURRING has a findingOrdinal.")
+    case PlanRevision extends ConversionRejection("invalid-plan-revision", "Omit planRevision, or return its complete typed form.")
+    case DependencyProposal extends ConversionRejection("invalid-dependency-proposal",
+      "Omit dependencyProposal, or return its complete typed form.")
+    case CompletionConditions extends ConversionRejection("invalid-completion-conditions",
+      "Omit completionConditions, or return kind terminal-lf with one owned path for each finding.")
+    case FindingSources extends ConversionRejection("invalid-finding-sources",
+      "repairFindingSources needs exactly one source for each finding, with a kind and only the fields that this kind permits.")
+    case DependencyValidation extends ConversionRejection("invalid-dependency-validation", "Omit dependencyValidation.")
+    case DiagnosticRepair extends ConversionRejection("invalid-diagnostic-repair", "Omit diagnosticRepair.")
+    case ContextAssessment extends ConversionRejection("invalid-context-assessment",
+      "Omit contextAssessment, or return it with all its fields and exactly the issued candidate.")
+    case ReviewFollowup extends ConversionRejection("invalid-review-followup",
+      "Omit reviewFollowup, or return the exact fields of its kind.")
+  }
   private enum CanonicalRejection(val wire: String, val correction: String) {
     case InvalidOutcome extends CanonicalRejection("invalid-outcome",
       "Use exactly one of accept, repair or decision-needed.")
@@ -44,6 +66,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       "Omit callerRouteObservation. Runtime evidence is attached by the workflow.")
     case Codec extends CanonicalRejection("native-result-codec",
       "Use only the declared result fields and combinations for the selected verdict. Omit inapplicable optional fields.")
+    case RepeatedConditions extends CanonicalRejection("repeated-condition-ids",
+      "Report each issued acceptance condition ID exactly once.")
+    case ConditionStatus extends CanonicalRejection("invalid-condition-status",
+      "Use exactly satisfied, unsatisfied or not-evaluated as the status of a condition.")
     case MissingConditions extends CanonicalRejection("missing-condition-ids",
       "Include every applicable acceptance condition ID listed in the supplied contract.")
     case ExtraConditions extends CanonicalRejection("unexpected-condition-ids",
@@ -67,7 +93,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           .flatMap(wire => GoalPhaseApiReview.PublicRejection.values.find(_.wire == wire))
           .getOrElse(GoalPhaseApiReview.PublicRejection.InvalidRecord).correction
       case ResultRejection.TypedConversion =>
-        "Keep the verdict and its typed fields consistent. Include only the optional fields allowed by the supplied review schema."
+        "Keep the verdict and its typed fields consistent. Include only the optional fields allowed by the supplied review schema." +
+          prior.value.outcome.flatMap(_rejection_detail).flatMap(wire => ConversionRejection.values.find(_.wire == wire))
+            .fold("")(" " + _.correction)
       case ResultRejection.CanonicalResult =>
         prior.value.outcome.flatMap(_rejection_detail).flatMap(wire => CanonicalRejection.values.find(_.wire == wire))
           .map(_.correction).getOrElse(
@@ -1081,11 +1109,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         else if (public.status == "COMPLETED") _public_result(public) match {
           case Some(result) if selected.exists(!_decided(_, retainedSource, result)) =>
             Outcome("terminated-failure", "review-context-incomplete", receipt)
-          case Some(result) => _canonical_rejection(result, expectedCriteria) match {
+          case Some(result) => _answer_rejection(result, expectedCriteria) match {
             case None => Outcome("completed", "included-provider-result", receipt, Some(result))
             case reason => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, reason.map(_.wire), retainRejected)
           }
-          case None => _rejected_result(receipt, rawRecord, ResultRejection.TypedConversion, None, retainRejected)
+          case None => _rejected_result(receipt, rawRecord, ResultRejection.TypedConversion, _conversion_rejection(public).map(_.wire),
+            (_, raw) => retainRejected(ResultRejection.TypedConversion.wire, raw))
         }
         else if (public.status == "CONTEXT_INCOMPLETE" && public.result.isEmpty &&
           receipt.exists(_completed_receipt(binding, _, None)))
@@ -1116,6 +1145,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     Outcome("uncertain", _result_not_admitted, observed)
   }
 
+  private def _conversion_rejection(value: V.GoalPhaseApiReviewResult): Option[ConversionRejection] = value.result.flatMap { result =>
+    Vector[(ConversionRejection, () => Consequence[Any])](
+      ConversionRejection.ReviewObservations -> (() => GoalPhaseFindingRecording.internalObservationsC(result.reviewObservations)),
+      ConversionRejection.FixAssessment -> (() => GoalPhaseFixAssessment.internalReportC(result.fixAssessment)),
+      ConversionRejection.IssueReport -> (() => GoalPhaseFixIssues.internalReportC(result.issueReport)),
+      ConversionRejection.PlanRevision -> (() => GoalPhasePlanRevision.fromPublicProposalC(result.planRevision)),
+      ConversionRejection.DependencyProposal -> (() => GoalPhaseDependencyScope.fromPublicProposalC(result.dependencyProposal)),
+      ConversionRejection.CompletionConditions -> (() =>
+        GoalPhaseNativeReviewCompletion.fromPublicConditionsC(result.completionConditions)),
+      ConversionRejection.FindingSources -> (() => GoalPhasePurposeRepair.internalSourcesC(result.repairFindingSources)),
+      ConversionRejection.DependencyValidation -> (() => GoalPhaseDependencyValidation.fromPublicC(result.dependencyValidation)),
+      ConversionRejection.DiagnosticRepair -> (() => IncrementalSbtDiagnosisRepair.fromPublicC(result.diagnosticRepair)),
+      ConversionRejection.ContextAssessment -> (() => GoalPhaseWorkClassification.assessmentFromPublicC(result.contextAssessment)),
+      ConversionRejection.ReviewFollowup -> (() => value.providerRecord.fold[Consequence[Any]](Consequence.unit)(
+        GoalPhaseReviewFollowup.fromResultC)))
+      .collectFirst { case (reason, convert) if convert().toOption.isEmpty => reason }
+  }
+
   private def _public_result(value: V.GoalPhaseApiReviewResult): Option[S.Result] =
     value.result.flatMap { result =>
       value.providerRecord.fold(Consequence.success(Option.empty[GoalPhaseReviewFollowup.Request]))(
@@ -1137,8 +1184,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         requireAcceptance = criteria.nonEmpty, includedOnly = true)
       if (public.status != "COMPLETED") Left("public-result")
       else _public_result(public) match {
-        case None => Left("typed-conversion")
-        case Some(value) => _canonical_rejection(value, Some(criteria)) match {
+        case None => Left(_conversion_rejection(public).fold("typed-conversion")(_.wire))
+        case Some(value) => _answer_rejection(value, Some(criteria)) match {
           case Some(reason) => Left(reason.wire)
           case None => Right(value)
         }
@@ -1316,11 +1363,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           _public_result(value) match {
             case Some(result) if packet.exists(text => io.circe.parser.parse(text).toOption.exists(GoalPhaseApiReview.selectedPackage) &&
               !_decided(text, None, result)) => Outcome("terminated-failure", "review-context-incomplete", receipt)
-            case Some(result) => _canonical_rejection(result, expectedCriteria) match {
+            case Some(result) => _answer_rejection(result, expectedCriteria) match {
               case None => Outcome("completed", "included-provider-result", receipt, Some(result))
               case detail => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, detail.map(_.wire), retainRejected)
             }
-            case None => _rejected_result(receipt, rawRecord, ResultRejection.TypedConversion, None, retainRejected)
+            case None => _rejected_result(receipt, rawRecord, ResultRejection.TypedConversion, _conversion_rejection(value).map(_.wire),
+              (_, raw) => retainRejected(ResultRejection.TypedConversion.wire, raw))
           }
         case "COMPLETED" => Outcome("uncertain", "provider-result-unbound", receipt)
         case "CONTEXT_INCOMPLETE" if value.result.isEmpty && receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
@@ -1616,7 +1664,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case (key, fact) if key == _rejection_stage && fact.asString.exists(stage => ResultRejection.values.exists(_.wire == stage)) =>
       Some(key -> fact)
     case (key, fact) if key == _rejection_reason && fact.asString.exists(reason =>
-        CanonicalRejection.values.exists(_.wire == reason) || GoalPhaseApiReview.PublicRejection.values.exists(_.wire == reason)) =>
+        CanonicalRejection.values.exists(_.wire == reason) || ConversionRejection.values.exists(_.wire == reason) ||
+        GoalPhaseApiReview.PublicRejection.values.exists(_.wire == reason)) =>
       Some(key -> fact)
     case (key, fact) if key == WorkflowRejectedProviderRecord.referenceKey && fact.asString.exists(CommonEvidence.validIdentity) =>
       Some(key -> fact)
@@ -1780,6 +1829,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         case _ => None
       }
     }
+
+  private val _condition_statuses = Set("satisfied", "unsatisfied", "not-evaluated")
+
+  /** Judges a new answer. A retained result was admitted without the two rules about repeated conditions and
+    * their status, so they do not apply when it is read. */
+  private def _answer_rejection(result: S.Result, expectedCriteria: Option[Vector[String]]): Option[CanonicalRejection] = {
+    val conditions = result.acceptance.toVector.flatMap(_.conditions)
+    if (conditions.map(_.identity).distinct.size != conditions.size) Some(CanonicalRejection.RepeatedConditions)
+    else _canonical_rejection(result, expectedCriteria).orElse(
+      Option.when(conditions.exists(c => !_condition_statuses(c.status)))(CanonicalRejection.ConditionStatus))
+  }
 
   private def _valid_result(result: S.Result): Boolean = _canonical_rejection(result, None).isEmpty
 

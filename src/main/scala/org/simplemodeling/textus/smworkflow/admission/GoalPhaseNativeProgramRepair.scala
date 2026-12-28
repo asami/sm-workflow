@@ -55,10 +55,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
     def completedClaude: Vector[A.RetainedClaude] =
       (claude.toVector ++ groupedClaude.toVector.sortBy(_._1).map(_._2))
         .filter(_.value.outcome.exists(_.status == "completed"))
-    def notice(step: String): String = {
+    def notice(step: String, input: Option[S.Request] = None): String = {
       val saved = A.summary(attempt)
-      if (attempt.outcome.exists(_.status == "returned"))
-        s"Phase Repair $step: API result not admitted at repair proposal. $saved"
+      if (attempt.outcome.exists(_.status == "returned")) {
+        val reason = input.flatMap(proposalRefusal(this, _)).fold("")(" (" + _ + ")")
+        s"Phase Repair $step: API result not admitted at repair proposal$reason. $saved"
+      }
       else s"Phase Repair $step: $saved"
     }
   }
@@ -829,68 +831,93 @@ private[admission] object GoalPhaseNativeProgramRepair {
   }
 
   private def _decode_proposal(material: Material, candidate: String, input: S.Request,
-    scopedRanges: Vector[GoalPhaseBoundedContext.Range], requireAssigned: Boolean, json: Json): Option[Proposal] = for {
-    _ <- Option.when(json != null)(())
+    scopedRanges: Vector[GoalPhaseBoundedContext.Range], requireAssigned: Boolean, json: Json): Option[Proposal] =
+    _proposed(material, candidate, input, scopedRanges, requireAssigned, json).toOption
+
+  /** The reason why a returned answer is no proposal. It names the rule and holds no text of the answer. */
+  private[admission] def proposalRefusal(progress: Progress, input: S.Request): Option[String] = for {
+    outcome <- progress.attempt.outcome.filter(_.status == "returned")
+    json <- outcome.result
+    ranges = _initial_ranges(input, progress.material).getOrElse(Vector.empty) ++ followupEditRanges(progress)
+    reason <- _proposed(progress.material, progress.attempt.binding.candidate, input, ranges, requireAssigned = false, json).left.toOption
+  } yield reason
+
+  private def _proposed(material: Material, candidate: String, input: S.Request,
+    scopedRanges: Vector[GoalPhaseBoundedContext.Range], requireAssigned: Boolean, json: Json): Either[String, Proposal] = {
     // Without a condition for a repair there is nothing to report. A report is then optional, and it is not used.
-    reporting = input.selectedPlan.effectiveAcceptance.exists(GoalPhaseAcceptanceBoundary.applicable(_, "RepairStep").nonEmpty)
-    expected = Set("outcome", "summary", "files", "issues") ++ Option.when(reporting)("acceptance")
-    fields <- json.asObject.map(all => if (!reporting && input.selectedPlan.effectiveAcceptance.nonEmpty) all.remove("acceptance") else all)
-      .map(all => if (all("missingEvidence").exists(requestsNothing)) all.remove("missingEvidence") else all)
-      .filter(_.keys.toSet == expected)
-    if json.hcursor.get[String]("outcome").toOption.contains("completed")
-    summary <- fields("summary").flatMap(_.asString)
-    acceptance <- fields("acceptance") match {
-      case None => Some(Option.empty[GoalPhaseAcceptanceBoundary.Report])
-      case Some(report) => report.as[GoalPhaseAcceptanceBoundary.Report].toOption.map(Some(_))
-    }
-    rows <- fields("files").flatMap(_.asArray).filter(_.nonEmpty)
-    parsed <- rows.foldLeft(Option(Vector.empty[ParsedEdit])) { (prior, row) => for {
-      values <- prior
-      edit <- parseEdit(row, material, scopedRanges)
-    } yield values :+ edit }
-    files <- if (parsed.forall(_.expected.isEmpty) && parsed.map(_.path).distinct.size == parsed.size) {
-      val replacements = parsed.flatMap { edit => material.files.find(_.path == edit.path)
-        .filter(_.text != edit.replacement).map(original => P.File(edit.path, Some(original.text), edit.replacement)) }
-      Option.when(replacements.size == parsed.size)(replacements)
-    } else if (parsed.forall(_.expected.nonEmpty)) {
-      val source = material.files.map(file => file.path -> file.text)
-      GoalPhaseBoundedContext.applyEdits(material.tree, candidate, source,
-        parsed.map(edit => GoalPhaseBoundedContext.Edit(edit.path, edit.expected.get, edit.replacement, edit.lines)))
-        .toOption.map(_.map((path, text) => P.File(path, Some(source.toMap.apply(path)), text)))
-    } else None
-    named <- json.hcursor.get[Vector[GoalPhaseFixIssues.Disposition]]("issues").toOption
-    issues = if (requireAssigned) named else withEarlierFixes(GoalPhaseFixIssues.assigned(input), named)
-    if issues.forall(value => value.findingOrdinal.isEmpty && value.disposition == "FIXED")
-    if !requireAssigned ||
-      issues.map(_.issueIdentity) == GoalPhaseFixIssues.assigned(input).map(_.identity)
-    result = S.Result("completed", summary, Vector.empty, acceptance = acceptance, issueReport =
-      Option.when(issues.nonEmpty || GoalPhaseFixIssues.assigned(input).nonEmpty)(GoalPhaseFixIssues.Report(issues)))
-    if S.admitSemanticResultC(input, result).isSuccess
-  } yield Proposal(result, files)
+    val reporting = input.selectedPlan.effectiveAcceptance.exists(GoalPhaseAcceptanceBoundary.applicable(_, "RepairStep").nonEmpty)
+    val expected = Set("outcome", "summary", "files", "issues") ++ Option.when(reporting)("acceptance")
+    for {
+      all <- Option(json).flatMap(_.asObject).toRight("result-is-no-object")
+      reported = if (!reporting && input.selectedPlan.effectiveAcceptance.nonEmpty) all.remove("acceptance") else all
+      fields = if (reported("missingEvidence").exists(requestsNothing)) reported.remove("missingEvidence") else reported
+      _ <- Either.cond(fields("outcome").flatMap(_.asString).contains("completed"), (), "outcome-is-not-completed")
+      _ <- Either.cond(expected.forall(fields.contains), (), "missing-fields:" + expected.filterNot(fields.contains).toVector.sorted.mkString("+"))
+      _ <- Either.cond(fields.keys.toSet == expected, (),
+        if (fields.contains("missingEvidence")) "evidence-request-in-completed-result" else "unexpected-fields")
+      summary <- fields("summary").flatMap(_.asString).toRight("summary-is-no-text")
+      acceptance <- fields("acceptance") match {
+        case None => Right(Option.empty[GoalPhaseAcceptanceBoundary.Report])
+        case Some(report) => report.as[GoalPhaseAcceptanceBoundary.Report].toOption.map(Some(_)).toRight("invalid-acceptance-report")
+      }
+      rows <- fields("files").flatMap(_.asArray).filter(_.nonEmpty).toRight("no-edit")
+      parsed <- rows.zipWithIndex.foldLeft[Either[String, Vector[ParsedEdit]]](Right(Vector.empty)) { case (prior, (row, index)) => for {
+        values <- prior
+        edit <- _parsed_edit(row, material, scopedRanges).left.map(reason => s"edit-${index + 1}:$reason")
+      } yield values :+ edit }
+      files <- if (parsed.forall(_.expected.isEmpty) && parsed.map(_.path).distinct.size == parsed.size) {
+        val replacements = parsed.flatMap { edit => material.files.find(_.path == edit.path)
+          .filter(_.text != edit.replacement).map(original => P.File(edit.path, Some(original.text), edit.replacement)) }
+        Either.cond(replacements.size == parsed.size, replacements, "file-is-unchanged")
+      } else if (parsed.forall(_.expected.nonEmpty)) {
+        val source = material.files.map(file => file.path -> file.text)
+        GoalPhaseBoundedContext.applyEdits(material.tree, candidate, source,
+          parsed.map(edit => GoalPhaseBoundedContext.Edit(edit.path, edit.expected.get, edit.replacement, edit.lines)))
+          .map(_.map((path, text) => P.File(path, Some(source.toMap.apply(path)), text)))
+      } else Left("mixed-edit-forms")
+      named <- json.hcursor.get[Vector[GoalPhaseFixIssues.Disposition]]("issues").left.map(_ => "invalid-issue-report")
+      issues = if (requireAssigned) named else withEarlierFixes(GoalPhaseFixIssues.assigned(input), named)
+      _ <- Either.cond(issues.forall(value => value.findingOrdinal.isEmpty && value.disposition == "FIXED"), (), "issue-is-not-reported-fixed")
+      _ <- Either.cond(!requireAssigned || issues.map(_.issueIdentity) == GoalPhaseFixIssues.assigned(input).map(_.identity), (),
+        "issues-differ-from-the-assignment")
+      result = S.Result("completed", summary, Vector.empty, acceptance = acceptance, issueReport =
+        Option.when(issues.nonEmpty || GoalPhaseFixIssues.assigned(input).nonEmpty)(GoalPhaseFixIssues.Report(issues)))
+      _ <- Either.cond(S.admitSemanticResultC(input, result).isSuccess, (),
+        if (GoalPhaseFixIssues.assigned(input).map(_.identity).toSet == issues.map(_.issueIdentity).toSet) "result-is-not-admitted"
+        else "issues-differ-from-the-assignment")
+    } yield Proposal(result, files)
+  }
 
   /** One edit of a result. `lines` are the lines that a bounded edit names. */
   private[admission] final case class ParsedEdit(path: String, expected: Option[String], replacement: String, lines: Option[(Int, Int)])
 
   /** A bounded edit must stay inside one issued range. Its lines can be a part of that range. */
   private[admission] def parseEdit(row: Json, material: Material, scopedRanges: Vector[GoalPhaseBoundedContext.Range]):
-    Option[ParsedEdit] = {
+    Option[ParsedEdit] = _parsed_edit(row, material, scopedRanges).toOption
+
+  private def _parsed_edit(row: Json, material: Material, scopedRanges: Vector[GoalPhaseBoundedContext.Range]):
+    Either[String, ParsedEdit] = {
     val bounded = material.promptForm.contains("bounded")
     for {
-    keys <- row.asObject.filter(value => value.keys.toSet == Set("path", "replacement") ||
-      (!bounded && value.keys.toSet == Set("path", "expected", "replacement")) ||
-      value.keys.toSet == Set("path", "blob", "firstLine", "lastLine", "expected", "replacement"))
-    path <- keys("path").flatMap(_.asString)
-    source <- material.files.find(_.path == path)
-    text <- keys("replacement").flatMap(_.asString).filter(t => !t.contains('\u0000') && UTF_8.newEncoder().canEncode(t))
-    expected <- if (keys.contains("expected")) keys("expected").flatMap(_.asString).map(Some(_)) else Some(None)
-    lines <- if (!bounded && !keys.contains("blob")) Some(None) else if (expected.isEmpty) None else for {
-      blob <- keys("blob").flatMap(_.asString)
-      first <- keys("firstLine").flatMap(_.asNumber).flatMap(_.toInt)
-      last <- keys("lastLine").flatMap(_.asNumber).flatMap(_.toInt)
-      _ <- Option.when(GoalPhaseBoundedContext.blobId(material.tree, source.text).contains(blob) &&
-        first <= last && scopedRanges.exists(r => r.path == path && r.firstLine <= first && last <= r.lastLine &&
-          r.text.split("\n", -1).slice(first - r.firstLine, last - r.firstLine + 1).mkString("\n").contains(expected.get)))(())
-    } yield Some(first -> last)
+      keys <- row.asObject.filter(value => value.keys.toSet == Set("path", "replacement") ||
+        (!bounded && value.keys.toSet == Set("path", "expected", "replacement")) ||
+        value.keys.toSet == Set("path", "blob", "firstLine", "lastLine", "expected", "replacement")).toRight("fields-differ")
+      path <- keys("path").flatMap(_.asString).toRight("path-is-no-text")
+      source <- material.files.find(_.path == path).toRight("path-is-not-owned")
+      text <- keys("replacement").flatMap(_.asString).filter(t => !t.contains('\u0000') && UTF_8.newEncoder().canEncode(t))
+        .toRight("replacement-is-no-text")
+      expected <- if (keys.contains("expected")) keys("expected").flatMap(_.asString).map(Some(_)).toRight("expected-is-no-text") else Right(None)
+      lines <- if (!bounded && !keys.contains("blob")) Right(None) else for {
+        original <- expected.toRight("lines-and-original-text-missing")
+        blob <- keys("blob").flatMap(_.asString).toRight("blob-is-no-text")
+        first <- keys("firstLine").flatMap(_.asNumber).flatMap(_.toInt).toRight("lines-are-no-numbers")
+        last <- keys("lastLine").flatMap(_.asNumber).flatMap(_.toInt).toRight("lines-are-no-numbers")
+        _ <- Either.cond(GoalPhaseBoundedContext.blobId(material.tree, source.text).contains(blob), (), "blob-differs")
+        issued = scopedRanges.filter(r => r.path == path && r.firstLine <= first && last <= r.lastLine)
+        _ <- Either.cond(first <= last && issued.nonEmpty, (), "lines-are-outside-the-issued-ranges")
+        _ <- Either.cond(issued.exists(r => r.text.split("\n", -1).slice(first - r.firstLine, last - r.firstLine + 1).mkString("\n")
+          .contains(original)), (), "original-text-is-not-in-the-lines")
+      } yield Some(first -> last)
     } yield ParsedEdit(path, expected, text, lines)
   }
 

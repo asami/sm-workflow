@@ -6838,7 +6838,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           captured <- ProgramRepair.workC(progress.material)
           input <- NativeWorkflowOperationOutput.workInputC(captured)
           result <- ProgramRepair.proposal(progress, input, d.target.root) match {
-            case None => fallback(Some(progress.notice(step)))
+            case None => fallback(Some(progress.notice(step, Some(input))))
             case Some(proposed) => ProgramRepair.currentC(d, core, progress.material, Vector.empty) match {
               case Consequence.Failure(_) =>
                 _wait_cursor_c(cursor, "The candidate changed after the provider returned. No File effect or alternate repair was started.")
@@ -7550,8 +7550,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
           outcome.reason, Some(evidence), None, facts)
       else
+        // A review that asks for evidence has the same reason in the log as a repair that does.
         GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
-          outcome.status, outcome.reason, evidence, facts)
+          outcome.status, if (outcome.status == "context-request") "provider-context-incomplete" else outcome.reason, evidence, facts)
       if (outcome.status == "configuration-error")
         GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
           "not-evaluated", outcome.reason, Some(evidence), outcome.receipt.map(_.facts))
