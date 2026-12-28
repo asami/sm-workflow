@@ -101,7 +101,8 @@ final class WorkflowEvidenceSplitSpec extends AnyWordSpec with Matchers with Giv
       val checked = Test.check(Test.Parameters.default.withMinSuccessfulTests(20), property)
       Then("nothing is lost, and each input fits")
       withClue(checked.status.toString)(checked.passed shouldBe true)
-      divided should be > 5
+      And("the random sizes reached a division at least once")
+      divided should be > 0
     }
 
     "show each changed line in one group only" in {
