@@ -819,12 +819,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   /** The forms in which this result can have been recorded. Older records name only the issues of the answer, and
     * they hold the acceptance report of the answer even when no condition applies to the repair. */
-  private[admission] def recordedForms(result: S.Result, answer: Option[Json]): Vector[S.Result] = {
+  private[admission] def recordedForms(result: S.Result, answers: Vector[Json]): Vector[S.Result] = {
     val named = result.copy(issueReport = result.issueReport.map(report =>
       report.copy(dispositions = report.dispositions.filterNot(_.rationale == _kept_fix))))
-    val reported = answer.flatMap(_.hcursor.get[GoalPhaseAcceptanceBoundary.Report]("acceptance").toOption)
+    val reported = answers.flatMap(_.hcursor.get[GoalPhaseAcceptanceBoundary.Report]("acceptance").toOption).distinct
     val forms = Vector(result, named).distinct
-    forms ++ reported.filter(_ => result.acceptance.isEmpty).toVector.flatMap(report =>
+    forms ++ reported.filter(_ => result.acceptance.isEmpty).flatMap(report =>
       forms.map(_.copy(acceptance = Some(report))))
   }
 

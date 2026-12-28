@@ -8715,7 +8715,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _bound_program_repair_c(plan: Prepared, submitted: ContinuationResult[S.Result]) = for {
       progress <- _owned_program_repair(plan).map(Consequence.success).getOrElse(F.invalid("Native completion has no retained program repair"))
       expected <- _program_repair_completion_c(plan, progress)
-      recorded = ProgramRepair.recordedForms(expected.result.value, progress.attempt.outcome.flatMap(_.result))
+      answers = progress.completedClaude.flatMap(_.value.outcome.flatMap(_.result)) ++
+        (progress.attempt +: progress.units).flatMap(_.outcome.flatMap(_.result))
+      recorded = ProgramRepair.recordedForms(expected.result.value, answers)
       _ <- if (recorded.exists(value => java.util.Objects.equals(
           expected.copy(result = expected.result.copy(value = value)), submitted))) Consequence.unit
         else F.invalid("Program repair completion differs from the retained provider result and File effect")
