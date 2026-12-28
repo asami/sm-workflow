@@ -86,8 +86,10 @@ continues from it.
 A failure other than a compile error keeps the existing rollback.
 
 The Scala cleanup, with Scalafmt when it is on, runs for every candidate and so
-also before the compilation of a repair. The accepted source is the same as with
-one formatting run after the last successful compilation.
+also before the compilation of a repair. The checks therefore run on the formatted
+source, and formatting needs no compilation of its own. The next repair receives the
+formatted source, and the lines of a compile error refer to it. A file with a syntax
+error is left as written, and it is formatted in the run after its correction.
 
 A workspace bind refusal before BSP discovery retains the cause and records
 that the tool was unavailable before launch. Version 3 Metals records can carry
