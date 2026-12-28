@@ -283,6 +283,25 @@ private[smworkflow] object ReviewEvidenceSelection {
       Gap(condition, None, GapReason.Absent, "contract text " + location.source + " is not in the candidate") })
   }
 
+  /** The first input of one review with what a follow-up needs. */
+  final case class Prepared(first: GoalPhaseBoundedContext.FirstInput, request: GoalPhaseBoundedContext.FirstRequest)
+
+  private val _limits = LookupLimits(20000, 60000)
+
+  /** Selects the evidence once for one candidate. Each budget then reduces the same selection. */
+  def request(input: Input, index: Index): Either[String, GoalPhaseBoundedContext.FirstRequest] = for {
+    changed <- changes(input.diff)
+    lookups = new Lookups[Found](input.candidate, _limits, () => System.nanoTime / 1000000)
+    selection <- select(input, lookups, index).left.map(_.toString)
+  } yield GoalPhaseBoundedContext.FirstRequest(selection.collection, changed, index, "")
+
+  /** `instructions` is everything else that the request sends. */
+  def prepare(request: GoalPhaseBoundedContext.FirstRequest, instructions: String,
+    budget: GoalPhaseBoundedContext.Budget): Either[GoalPhaseBoundedContext.Unfit, Prepared] = {
+    val complete = request.copy(instructions = instructions)
+    GoalPhaseBoundedContext.prepareFirst(complete, budget).map(Prepared(_, complete))
+  }
+
   private def _relation(item: Item): String = item.identity.takeWhile(_ != ':')
 
   private def _trace(collection: Collection): Vector[Trace] = collection.request.requirements.map { requirement =>

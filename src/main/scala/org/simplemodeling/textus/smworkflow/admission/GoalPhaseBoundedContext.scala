@@ -567,6 +567,76 @@ private[admission] object GoalPhaseBoundedContext {
     }
   }
 
+  /** The entries of the manifest that a condition names. */
+  def namedEntries(first: FirstInput, request: FirstRequest): Vector[String] = {
+    val known = _known(request.collection)
+    first.manifest.available.filter(_.items.flatMap(known.get).exists(_named_by(request.collection.request.requirements, _))).map(_.id)
+  }
+
+  /** Every condition can be decided from the first input, or after one request for the entries that they name. */
+  def decidable(first: FirstInput): Boolean = first.manifest.conditions.forall(_._2 == Sufficiency.Sufficient)
+  def closable(first: FirstInput, request: FirstRequest, instructions: String): Boolean = decidable(first) || {
+    val ids = namedEntries(first, request)
+    followupById(first, request, first.candidate, ids, instructions).exists(followup => undecided(followup.encoded).exists(_.isEmpty))
+  }
+
+  /** Selected evidence beside the source ranges of a repair. Only the ranges may be edited. */
+  final case class RepairEvidence(ranges: Vector[(String, Int, Int)], packet: io.circe.Json, decision: io.circe.Json)
+
+  private val _repair_use = "Facts of the candidate for context. Edit only inside sourceRanges. Request other lines of the candidate files by their line numbers."
+
+  /** `owned` are the files whose excerpts become source ranges, so that their text is sent once. `stated` tells
+    * which evidence the rest of the request already states. */
+  def repairEvidence(first: FirstInput, request: FirstRequest, owned: Set[String], cause: String,
+    stated: String => Boolean = _ => false): RepairEvidence = {
+    val known = _known(request.collection)
+    val ranges = first.supplied.flatMap(known.get).flatMap(item => item.fact match {
+      case Fact.Excerpt(WorkflowEvidenceForm.Location(path, Some(range)), _) if owned(path) => Some(item.identity -> (path, range.firstLine, range.lastLine))
+      case _ => None
+    }).toMap
+    val source = io.circe.parser.parse(first.text).toOption.map(_.hcursor)
+    def _rows_(name: String): Vector[io.circe.Json] = source.flatMap(_.get[Vector[io.circe.Json]](name).toOption).getOrElse(Vector.empty)
+    val evidence = _rows_("evidence").filterNot(_.hcursor.get[String]("evidence").exists(stated)).map { row =>
+      row.hcursor.get[String]("evidence").toOption.flatMap(ranges.get).fold(row)((path, start, end) =>
+        row.mapObject(_.remove("fact").add("sourceRange", _text(path + ":" + start + "-" + end))))
+    }
+    RepairEvidence(first.supplied.flatMap(ranges.get), io.circe.Json.obj("use" -> _text(_repair_use), "conditions" -> io.circe.Json.fromValues(_rows_("conditions")),
+      "evidence" -> io.circe.Json.fromValues(evidence), "gaps" -> io.circe.Json.fromValues(_rows_("gaps"))), decision(first, cause))
+  }
+
+  /** Facts beside a request never move it from the local model to a larger route. */
+  def prepareAddition(request: FirstRequest, limit: Int): Either[Unfit, FirstInput] =
+    prepareFirst(request, if (request.instructions.getBytes(UTF_8).length > localInputBytes) Budget.free(limit)
+      else Budget.local.copy(inputBytes = math.min(limit, localInputBytes)))
+
+  /** The smaller budget is tried first, so that the local model can take the input. */
+  def prepareRepair(request: FirstRequest, limit: Int): Either[Unfit, FirstInput] = {
+    val local = Budget.local.copy(inputBytes = math.min(limit, localInputBytes))
+    prepareFirst(request, local).orElse(prepareFirst(request, Budget.free(limit)))
+  }
+
+  /** What was decided about the evidence of one input. It is kept with the attempt and holds no source text. */
+  def decision(first: FirstInput, cause: String): io.circe.Json = io.circe.Json.obj("status" -> _text("selected"),
+    "cause" -> _text(cause), "candidate" -> _text(first.candidate.revision), "limitBytes" -> io.circe.Json.fromInt(first.budget.inputBytes),
+    "inputBytes" -> io.circe.Json.fromInt(first.bytes), "supplied" -> io.circe.Json.fromInt(first.supplied.size),
+    "available" -> io.circe.Json.fromInt(first.manifest.available.size),
+    "reductions" -> io.circe.Json.fromValues(first.reductions.map(r => _text(r.toString))),
+    "undecided" -> io.circe.Json.fromValues(first.manifest.conditions.filterNot(_._2 == Sufficiency.Sufficient).map(c => _text(c._1))))
+  /** Ordinary input is used, because no evidence could be selected. */
+  def noDecision(cause: String, reason: String): io.circe.Json =
+    io.circe.Json.obj("status" -> _text("ordinary-input"), "cause" -> _text(cause), "reason" -> _text(reason))
+
+  /** The conditions that an encoded first input or follow-up marks as not decidable. */
+  def undecided(encoded: String): Option[Vector[String]] = io.circe.parser.parse(encoded).toOption.flatMap(undecided)
+  def undecided(encoded: io.circe.Json): Option[Vector[String]] = for {
+    rows <- encoded.hcursor.get[Vector[io.circe.Json]]("conditions").toOption
+    states = rows.flatMap(row => for {
+      id <- row.hcursor.get[String]("id").toOption
+      state <- row.hcursor.get[Boolean]("decidable").toOption
+    } yield id -> state)
+    if states.size == rows.size
+  } yield states.filterNot(_._2).map(_._1)
+
   def applyEdits(candidate: String, actual: String, files: Vector[(String, String)],
     edits: Vector[Edit]): Either[String, Vector[(String, String)]] = {
     if (candidate == null || candidate.isEmpty || candidate != actual)

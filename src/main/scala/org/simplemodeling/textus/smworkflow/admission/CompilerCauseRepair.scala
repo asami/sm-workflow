@@ -10,7 +10,7 @@ import scala.util.Try
   * It reads a retained diagnosis and exact candidate text. It owns no storage,
   * provider call, authority, attempt counter, review or closure.
   * @since   Dec. 23, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object CompilerCauseRepair {
@@ -23,8 +23,21 @@ private[smworkflow] object CompilerCauseRepair {
     def downstream: Vector[Finding] = findings.tail
   }
   final case class Selection(cause: Cause, deferred: Vector[Cause])
+  /** `evidence` holds facts about the cause. It gives no permission to edit. */
   final case class Context(candidate: String, cause: Cause, ranges: Vector[GoalPhaseBoundedContext.Range],
-    paths: Vector[String])
+    paths: Vector[String], evidence: Option[Json] = None)
+  /** The request of one cause with the facts of `sources`, or the ordinary request when they do not fit beside it.
+    * `text` writes a request for a context, and `encode` refuses a request that is too large for the route. */
+  def request(context: Context, diff: String, sources: Option[Either[String, WorkflowEvidenceSelection.Index]], limit: Int,
+    text: Context => String, encode: String => Either[String, String]): Either[String, (String, Option[Json])] = {
+    val plain = text(context)
+    val enriched = sources.map(enrich(context, diff, _, plain, limit))
+    enriched.flatMap(value => encode(text(value.context)).toOption.map(_ -> Some(value.decision))).map(Right(_))
+      .getOrElse(encode(plain).map(_ -> enriched.map(_ => GoalPhaseBoundedContext.noDecision("compiler-error", "package-size-limit"))))
+  }
+
+  /** `decision` records what was selected, or why the ordinary input is used. */
+  final case class Enriched(context: Context, decision: Json)
   final case class Edit(path: String, firstLine: Int, lastLine: Int, expected: String, replacement: String)
 
   private final case class DiffState(path: Option[String], line: Int, values: Vector[(String, Int, String)])
@@ -150,9 +163,53 @@ private[smworkflow] object CompilerCauseRepair {
     material <- context(candidate, files, selected.cause)
   } yield material -> selected.deferred
 
+  /** The one optional step between a prepared cause and its request, for every owner. It adds the facts that the
+    * diagnostics of this cause lead to. The cause, its source ranges and the permission to edit stay as they are.
+    * When nothing can be collected, the original diagnostics go on with the reason as an explicit gap.
+    * `request` is everything else that is sent. */
+  def enrich(context: Context, diff: String, sources: Either[String, WorkflowEvidenceSelection.Index],
+    request: String, limit: Int): Enriched = {
+    val selected = for {
+      index <- sources
+      candidate = WorkflowEvidenceForm.Candidate("sm-workflow", context.candidate)
+      lookups = new WorkflowEvidenceSelection.Lookups[WorkflowEvidenceSelection.Found](candidate, _lookups, () => System.nanoTime / 1000000)
+      selection <- CompilerEvidence.select(CompilerEvidence.Input(candidate, context.cause.findings, diff), lookups, index)
+        .left.map(failure => "evidence-refused: " + failure)
+      first = GoalPhaseBoundedContext.FirstRequest(selection.collection,
+        WorkflowEvidenceSelection.changes(diff).getOrElse(Vector.empty), index, request)
+      input <- GoalPhaseBoundedContext.prepareAddition(first, limit).left.map(_.reason)
+    } yield GoalPhaseBoundedContext.repairEvidence(input, first, Set.empty, "compiler-error",
+      // The cause itself has the diagnostics.
+      _.startsWith("diagnostic:"))
+    selected match {
+      case Right(value) => Enriched(context.copy(evidence = Some(value.packet)), value.decision)
+      case Left(reason) => Enriched(context.copy(evidence = Some(Json.obj("evidence" -> Json.arr(),
+        "gaps" -> Json.arr(Json.obj("gap" -> "Unavailable".asJson, "detail" -> reason.asJson))))),
+        GoalPhaseBoundedContext.noDecision("compiler-error", reason))
+    }
+  }
+  private val _lookups = WorkflowEvidenceSelection.LookupLimits(200, 20000)
+
+  /** A failed test as the one cause of a repair. The ranges are the excerpts that its evidence selected. */
+  def failedTest(candidate: String, files: Vector[(String, String)], failures: Vector[IncrementalSbtFailureDiagnosis.FailedTest],
+    evidence: GoalPhaseBoundedContext.RepairEvidence): Option[Context] = {
+    val content = files.toMap
+    val ranges = evidence.ranges.filter((path, _, _) => content.contains(path))
+    ranges.headOption.map { (path, line, _) =>
+      val message = failures.map(f => f.suite + ": " + f.test + ": " + f.message).mkString("\n")
+      Context(candidate, Cause(Vector("failed-test"), None, Vector(Finding(path, line, None, None, None, message))),
+        _ranges(content, ranges), ranges.map(_._1).distinct, Some(evidence.packet))
+    }
+  }
+
   /** Repository, provider and tool identities remain with the caller. Deferred
     * causes are counted only, because they are not part of this repair. */
   def packet(context: Context, deferred: Vector[Cause]): Json = {
+    val packet = _packet(context, deferred)
+    context.evidence.fold(packet)(value => packet.mapObject(_.add("evidence", value)))
+  }
+
+  private def _packet(context: Context, deferred: Vector[Cause]): Json = {
     val cause = context.cause
     Json.obj("candidate" -> context.candidate.asJson,
       "definition" -> cause.definition.map(d => Json.obj("path" -> d.path.asJson, "line" -> d.line.asJson,
@@ -217,6 +274,9 @@ private[smworkflow] object CompilerCauseRepair {
       })
     }
   }
+
+  private[admission] def ranges(files: Vector[(String, String)],
+    values: Vector[(String, Int, Int)]): Vector[GoalPhaseBoundedContext.Range] = _ranges(files.toMap, values)
 
   private def _ranges(content: Map[String, String],
     values: Vector[(String, Int, Int)]): Vector[GoalPhaseBoundedContext.Range] =

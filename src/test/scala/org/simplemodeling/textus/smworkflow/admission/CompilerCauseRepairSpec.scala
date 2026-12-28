@@ -9,7 +9,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Executable specification of the compiler repair shared by every entry point.
   * @since   Dec. 23, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -355,6 +355,51 @@ final class CompilerCauseRepairSpec extends AnyWordSpec with Matchers with Given
       applyEdits(material, files, Vector(_edit_(62, "r"))) shouldBe Left("ambiguous-edit")
       applyEdits(material, files, Vector(_edit_(1, "unrelated"))) shouldBe Left("edit-outside-issued-range")
       applyEdits(material, files, Vector(_edit_(62, "original"), _edit_(62, "original(1)"))) shouldBe Left("overlapping-edits")
+    }
+  }
+
+  "Facts beside a cause" should {
+    /** A prepared cause with this number of uses, and the sources of its candidate. */
+    def _prepared_(count: Int): (Context, Vector[(String, String)], WorkflowEvidenceSelection.Index) = {
+      val files = (_library -> _library_text) +: Vector.tabulate(count)(i => _use(i) -> _use_text(i))
+      val cause = causes(files, Vector.tabulate(count)(i => _missing(i))).head
+      (context("tree", files, cause).toOption.get, files, WorkflowEvidenceSelection.Index.of(files.map((path, text) =>
+        WorkflowEvidenceSelection.SourceFile(path, "blob:" + path, text))))
+    }
+
+    "leave the cause, its ranges and its candidate as they are" in {
+      _for_counts { count =>
+        Given("a cause with several uses")
+        val (original, files, index) = _prepared_(count)
+        When("facts are added")
+        val result = enrich(original, "", Right(index), "request", 524288)
+        Then("only the evidence is new, and without it the request is the former one")
+        result.context.copy(evidence = None) shouldBe original
+        result.context.evidence should not be empty
+        packet(original, Vector.empty).hcursor.downField("evidence").focus shouldBe None
+        packet(result.context, Vector.empty).mapObject(_.remove("evidence")) shouldBe packet(original, Vector.empty)
+        result.context.evidence.get.noSpaces should not include "is not a member of"
+        result.decision.hcursor.get[String]("candidate").toOption shouldBe Some("tree")
+        And("an interrupted collection can be repeated with the same result")
+        enrich(original, "", Right(index), "request", 524288) shouldBe result
+        And("the facts permit no edit outside the ranges")
+        applyEdits(result.context, files, Vector(Edit(_library, 1, 1, "// line 1", "changed"))) shouldBe Left("edit-outside-issued-range")
+      }
+    }
+
+    "send the original diagnostics once with the reason when nothing can be collected" in {
+      Given("sources that cannot be read, and a request that already fills the limit")
+      val (original, _, index) = _prepared_(2)
+      When("facts are requested")
+      val unread = enrich(original, "", Left("candidate-sources-unavailable"), "request", 524288)
+      val full = enrich(original, "", Right(index), "x" * 524288, 524288)
+      Then("the complete cause goes on with one explicit gap")
+      Vector(unread -> "candidate-sources-unavailable", full -> "input-byte-limit-exceeded").foreach { (result, reason) =>
+        val sent = packet(result.context, Vector.empty)
+        sent.mapObject(_.remove("evidence")) shouldBe packet(original, Vector.empty)
+        sent.hcursor.downField("evidence").downField("gaps").downN(0).get[String]("detail").toOption shouldBe Some(reason)
+        result.decision.hcursor.get[String]("status").toOption shouldBe Some("ordinary-input")
+      }
     }
   }
 }

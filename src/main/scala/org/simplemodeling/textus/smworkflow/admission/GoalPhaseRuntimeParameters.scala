@@ -47,7 +47,7 @@ private[smworkflow] object GoalPhaseRuntimeParameters {
   val declarations: Vector[ComponentParameterKey[?]] =
     Vector(storeName, storeIdentity, migrationPolicy, retentionPolicy, leasePolicy, instances, continuations,
       WorkflowMechanicalReceiptParameters.maxBytes, WorkflowArtifactBudget.maxBytes, WorkflowPreparedImport.maxWriteBytes,
-      GoalPhaseApiReview.maxBytes)
+      GoalPhaseApiReview.maxBytes, GoalPhaseApiReview.evidenceSelection)
 
   final case class Persistence(configuration: Configuration, instances: DataStore.CollectionId,
     continuations: DataStore.CollectionId)

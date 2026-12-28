@@ -18,14 +18,14 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
     candidate: String, input: Json, decision: Option[WorkflowAiDispatch.Decision] = None,
-    requestSuffix: Option[String] = None)
+    requestSuffix: Option[String] = None, evidence: Option[Json] = None)
   private given io.circe.Encoder.AsObject[Binding] = io.circe.generic.semiauto.deriveEncoder[Binding]
-    .mapJsonObject(_.filter { case (key, value) => !Set("decision", "requestSuffix")(key) || !value.isNull })
+    .mapJsonObject(_.filter { case (key, value) => !Set("decision", "requestSuffix", "evidence")(key) || !value.isNull })
   private given io.circe.Decoder[Binding] = io.circe.generic.semiauto.deriveDecoder[Binding]
   final case class Outcome(status: String, reason: String, evidence: Option[Json] = None, result: Option[Json] = None)
   final case class Retained(record: InstanceRecord, binding: Binding, outcome: Option[Outcome])

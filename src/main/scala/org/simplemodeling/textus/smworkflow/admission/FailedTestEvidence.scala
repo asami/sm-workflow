@@ -58,6 +58,21 @@ private[smworkflow] object FailedTestEvidence {
         }
     }
 
+  /** The evidence of the failed tests of one check, or the reason for the ordinary input. Evidence that cannot
+    * decide the failure is not used, because the ordinary input holds the complete files. */
+  def prepare(input: Input, sources: Either[String, Index], owned: Set[String], request: String,
+    limit: Int): Either[Json, GoalPhaseBoundedContext.RepairEvidence] = (for {
+    index <- sources
+    lookups = new Lookups[Found](input.candidate, LookupLimits(20000, 60000), () => System.nanoTime / 1000000)
+    selection <- select(input, lookups, index).left.map(failure => "evidence-refused: " + failure)
+    changed <- changes(input.diff)
+    first = GoalPhaseBoundedContext.FirstRequest(selection.collection, changed, index, request)
+    prepared <- GoalPhaseBoundedContext.prepareRepair(first, limit).left.map(_.reason)
+    _ <- Either.cond(GoalPhaseBoundedContext.decidable(prepared), (), "evidence-insufficient")
+    evidence = GoalPhaseBoundedContext.repairEvidence(prepared, first, owned, "failed-test")
+    _ <- Either.cond(evidence.ranges.nonEmpty, (), "no-repairable-source")
+  } yield evidence).left.map(GoalPhaseBoundedContext.noDecision("failed-test", _))
+
   private final case class Part(items: Vector[Item], gaps: Vector[Gap], pieces: Vector[Piece])
   private final case class Piece(source: Source, declaration: Declaration) {
     def key: (String, Int) = (source.file.path, declaration.firstLine)

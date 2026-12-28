@@ -3,9 +3,9 @@
 This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
 the shared form (P36-06), the baselines (P36-01), the selection of evidence
-(P36-02), and its sufficiency and size limits (P36-03). The connection to the
-workflows follows in later Steps. The reviews and repairs already use the
-configured limit of the free route. No workflow uses the form yet.
+(P36-02), its sufficiency and size limits (P36-03), and its use by the
+workflows (P36-04). Routing, splitting and the adoption of answers follow in
+later Steps.
 
 ## Shared form
 
@@ -242,6 +242,8 @@ These uses are not found, because the text does not show the name:
   that stand for a member of a parent type
 - new members of a local class, and unchanged members of a subtype when only its
   parent gets another parent
+- a changed field of a case class, if its class body or companion object declares
+  the same name
 
 Members of a class that holds tests are not searched, because other files do not
 use them. Other test code is searched like production code.
@@ -296,6 +298,47 @@ judgement, and their text counts as carried context if it is sent again.
 An unknown or already answered ID, another candidate, an item or an earlier
 follow-up of another candidate or first input, and an excerpt, file, signature, outline or removed line that differs
 from the candidate or its change are refused.
+
+## Use by the workflows
+
+The selected evidence replaces or joins the input of an existing request. The
+workflow that owns the request keeps its scope, checks, independent review,
+attempt counts, recovery and closure.
+
+| Request | Ordinary input | With selected evidence |
+| --- | --- | --- |
+| Review of a Goal Phase | Complete files, or a bounded package | The first input, if the complete package is larger than the local target |
+| Compiler repair of every entry point | The shared cause and its ranges | The same request with facts of the candidate beside the cause |
+| Failed-test repair of a Goal Phase, `sm-test-fix`, `sm-goal-task` and `sm-delegate-task` | Complete files | Ranges and facts for the failed cases, if the complete files are larger than the local target |
+
+- `sm-repository-sync` uses the evidence for compiler errors only. A failed
+  test there, and a failed test of `sm-review-fix`, keep the ordinary input.
+- Facts never move a repair from the local model to the free route. They are
+  reduced until the request still fits the smaller limit.
+- If the evidence cannot be collected, is not sufficient or does not fit, the
+  ordinary request goes on. A compiler repair then also names the gap once. A
+  failed collection never stops a repair.
+- A verdict on selected evidence is admitted only for the conditions that it
+  decides. For the others, the reviewer requests IDs of the manifest once. The
+  runtime answers from the candidate of the same review.
+- An edit is admitted only inside an issued range and on its exact text.
+- The attempt keeps the decision: the reason, the sizes, the conditions and the
+  requested IDs. It also keeps it when no request is sent. Earlier attempts and
+  packages without a decision keep their meaning.
+- Every Scala source of the candidate can supply facts, also one that the work
+  may not change. The ownership of the work limits its edits only.
+
+`sm-workflow.goal-phase.evidence-selection` is `enabled` by default. The value
+`disabled` gives exactly the input that was sent before this evidence existed.
+
+### Interruption
+
+Collection reads the frozen candidate only: one Git listing, the worktree files
+that equal the candidate, and at most 64 other files through Git. It writes
+nothing and has no charge. If the runtime stops before the intent of a request is saved,
+ordinary Advance collects again and gets the same input. After the intent, the
+retained input is used, and an uncertain request or write is reconciled as
+before. Neither case adds a repair count or a second charge.
 
 ## Limits
 
@@ -429,7 +472,8 @@ The form is exercised with a synthetic adapter in
 
 | Language | State |
 | --- | --- |
-| Scala | Selection, sufficiency and first input for reviews, failed tests and compiler errors. The existing repair and review paths do not use them yet. |
+| Scala | Selection, sufficiency and first input for reviews, failed tests and compiler errors. The workflows use them as described above. |
 | TypeScript, Python, Java | Deferred. See [deferred language support](../phase/phase-36.md#deferred-language-support). |
 
-No non-Scala route is operational. No AI route is qualified with this form yet.
+No non-Scala route is operational. No AI route is qualified with this form yet: no
+answer to a selected input has been adopted in real work.

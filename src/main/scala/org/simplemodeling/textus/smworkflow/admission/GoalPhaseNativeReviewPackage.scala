@@ -5,14 +5,19 @@ import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.processexecution.{GitBlobContent, GitObjectId, GitOperation, GitPath, GitSelectionId, GitSelectionParameters}
+import org.goldenport.cncf.resource.ResourceReadLimits
+import org.goldenport.cncf.workspace.{FileReadPolicy, FileTarget, WorkspaceFilePath, WorkspaceId}
 
 /** Supply a complete issued patch with text observed from its frozen candidate tree.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object GoalPhaseNativeReviewPackage {
   private val _regular_modes = Set("100644", "100755")
+  private val _source_bytes = 16 * 1024 * 1024
+  /** Each one is a Git process. */
+  private val _git_reads = 64
   private val _index = "index ([0-9a-f]{4,64})\\.\\.([0-9a-f]{4,64})(?: (100644|100755))?".r
   private val _hunk = "@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@(?: .*)?".r
   private val _no_line_end = "\\ No newline at end of file\n"
@@ -70,9 +75,42 @@ private[admission] object GoalPhaseNativeReviewPackage {
     } yield GoalPhaseBoundedContext.EvidenceRange(path, first, last)))
   } yield ranges
 
-  private[admission] def hasSourceGaps(packet: String): Boolean =
-    io.circe.parser.parse(packet).toOption.flatMap(_.hcursor.get[Vector[Json]]("files").toOption)
+  private[admission] def hasSourceGaps(packet: String): Boolean = io.circe.parser.parse(packet).toOption.exists { json =>
+    if (GoalPhaseApiReview.selectedPackage(json)) !undecidedConditions(packet).exists(_.isEmpty)
+    else json.hcursor.get[Vector[Json]]("files").toOption
       .exists(_.exists(file => file.hcursor.get[String]("content").toOption.exists(selectedRanges(_).nonEmpty)))
+  }
+
+  /** The conditions that a selected package cannot decide, with the retained answer to its one request.
+    * `None` is a package or an answer that does not belong to this review. */
+  private[admission] def undecidedConditions(packet: String, followup: Option[String] = None): Option[Vector[String]] = for {
+    json <- io.circe.parser.parse(packet).toOption
+    first <- json.hcursor.downField("evidence").focus.flatMap(GoalPhaseBoundedContext.undecided)
+    rest <- followup.filterNot(_check_answer).fold(Some(first))(_undecided_after(json, _))
+  } yield rest
+
+  /** Lines of a check output leave the conditions as they were. */
+  private def _check_answer(followup: String): Boolean = io.circe.parser.parse(followup).toOption
+    .exists(_.hcursor.get[String]("schema").toOption.contains("sm-workflow.review-check-followup.v1"))
+
+  private def _undecided_after(packet: Json, followup: String): Option[Vector[String]] = for {
+    addition <- io.circe.parser.parse(followup).toOption
+    if addition.hcursor.get[String]("schema").toOption.contains(GoalPhaseApiReview.evidenceFollowupSchema)
+    candidate <- packet.hcursor.downField("candidate").get[String]("tree").toOption
+    work <- packet.hcursor.get[String]("continuationId").toOption
+    checks <- packet.hcursor.get[String]("checksReceipt").toOption
+    request <- addition.hcursor.downField("request").focus
+    envelope = Json.obj("outcome" -> Json.fromString("insufficient-context"),
+      "summary" -> Json.fromString("retained evidence"), "findings" -> Json.arr(), "missingEvidence" -> request)
+    admitted <- GoalPhaseApiReview.reviewMissingItems(packet.noSpaces, envelope, work, candidate, checks)
+    evidence <- addition.hcursor.downField("evidence").focus
+    if evidence.hcursor.get[String]("candidate").toOption.contains(candidate) &&
+      evidence.hcursor.get[Vector[String]]("requested").toOption.contains(admitted.evidence)
+    before <- packet.hcursor.downField("evidence").get[Vector[Json]]("conditions").toOption
+    after <- evidence.hcursor.get[Vector[Json]]("conditions").toOption
+    if before.map(_.hcursor.get[String]("id").toOption) == after.map(_.hcursor.get[String]("id").toOption)
+    rest <- GoalPhaseBoundedContext.undecided(evidence)
+  } yield rest
 
   /** A single allowed source request must be able to fill every omitted line. */
   private[admission] def singleFollowupCompletable(packet: String): Boolean = {
@@ -97,7 +135,11 @@ private[admission] object GoalPhaseNativeReviewPackage {
   }
 
   /** Only the exact retained follow-up may fill omitted lines of the same tree blob. */
-  private[admission] def sourceGapsClosed(packet: String, followup: String): Boolean = {
+  private[admission] def sourceGapsClosed(packet: String, followup: String): Boolean =
+    io.circe.parser.parse(packet).toOption.filter(GoalPhaseApiReview.selectedPackage)
+      .fold(_source_gaps_closed(packet, followup))(_ => undecidedConditions(packet, Some(followup)).exists(_.isEmpty))
+
+  private def _source_gaps_closed(packet: String, followup: String): Boolean = {
     val checked = for {
       original <- io.circe.parser.parse(packet).toOption
       addition <- io.circe.parser.parse(followup).toOption
@@ -235,6 +277,51 @@ private[admission] object GoalPhaseNativeReviewPackage {
   } yield paths.zip(observed).flatMap { (path, entry) =>
     _whole_source(path, entry).map(value => value.name -> value.content)
   }
+
+  private val _empty_trees = Map(40 -> "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    64 -> "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321")
+
+  /** A tree never changes, so one operation reads the sources of a candidate once. */
+  private val _candidate_index = new java.util.concurrent.atomic.AtomicReference(
+    Option.empty[((String, Vector[String]), WorkflowEvidenceSelection.Index)])
+
+  private[admission] def candidateIndexC(core: ActionCall.Core, tree: String,
+    named: Vector[String]): Consequence[WorkflowEvidenceSelection.Index] = {
+    val key = tree -> named.filterNot(_.endsWith(".scala")).distinct.sorted
+    _candidate_index.get.collect { case (known, index) if known == key => index }.map(Consequence.success).getOrElse(
+      candidateSourcesC(core, tree, named).map { files =>
+        val index = WorkflowEvidenceSelection.Index.of(files)
+        _candidate_index.set(Some(key -> index))
+        index
+      })
+  }
+
+  /** Every Scala source of the candidate and the other named files. One listing names the blobs. The worktree
+    * supplies a text only when it is exactly the listed blob. Git supplies a small number of other texts. */
+  private[admission] def candidateSourcesC(core: ActionCall.Core, tree: String,
+    named: Vector[String]): Consequence[Vector[WorkflowEvidenceSelection.SourceFile]] = for {
+    objectid <- GitObjectId.parseC(tree)
+    empty <- _empty_trees.get(tree.length).map(GitObjectId.parseC)
+      .getOrElse(Consequence.stateConflict("The candidate tree has an unknown object format"))
+    rows <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeChanges(empty, objectid)).flatMap(_.valueC)
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+    limits <- ResourceReadLimits.createC(_source_bytes)
+    selected = rows.filter(row => _regular_modes(row.newMode) && (row.path.value.endsWith(".scala") || named.contains(row.path.value)))
+    sources <- selected.foldLeft(Consequence.success(Vector.empty[WorkflowEvidenceSelection.SourceFile] -> 0)) { (prior, row) =>
+      prior.flatMap { (found, read) =>
+        val blob = row.newBlob.map(_.value).getOrElse("")
+        val worktree = WorkspaceFilePath.parseC(row.path.value).flatMap(path =>
+          WorkflowFileExecution.readTextC(core, FileTarget(workspace), path, FileReadPolicy(limits)))
+          .map(_.text).recoverWith(_ => Consequence.success(None))
+        worktree.flatMap(_.filter(text => GoalPhaseBoundedContext.blobId(tree, text).contains(blob)) match {
+          case Some(text) => Consequence.success(Some(text) -> read)
+          case None if read >= _git_reads => Consequence.stateConflict("The worktree differs from the candidate in too many files")
+          case None => row.newBlob.map(id => WorkflowManagedProcessExecution.executeGitC(core, GitOperation.BlobContent(id))
+            .flatMap(_.valueC).map(_source_text)).getOrElse(Consequence.success(None)).map(_ -> (read + 1))
+        }).map((text, count) => (found ++ text.map(WorkflowEvidenceSelection.SourceFile(row.path.value, blob, _))) -> count)
+      }
+    }.map(_._1)
+  } yield sources
 
   private[admission] def assembleC(changedPaths: Vector[String], diff: String, limit: Int,
     readC: Vector[GitPath] => Consequence[Vector[Option[(String, String, GitBlobContent)]]],
