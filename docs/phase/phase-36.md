@@ -122,8 +122,11 @@ settings can be compared.
    P36-04 and extend it to the remaining diagnostic families. P36-05 is
    **checkpoint 1**: a replay without sending shows whether inputs fit.
 2. **Use, P36-07 to P36-10.** Route, split, admit and recover the work.
-   Repair the [BSP connection for Metals](#added-work-before-p36-10--a-working-bsp-connection-for-metals)
-   before P36-10.
+   Before P36-10, do the four pieces of added work: the
+   [BSP connection for Metals](#added-work-before-p36-10--a-working-bsp-connection-for-metals),
+   the [order of compile repairs](#added-work-before-p36-10--order-of-compile-repairs),
+   the [settings of the source tools](#added-work-before-p36-10--settings-of-the-source-tools) and
+   [braces instead of indentation](#added-work-before-p36-10--braces-instead-of-indentation).
    **Checkpoint 2** ends P36-10: each route has its first adopted result on
    the installed build.
 3. **Qualification, P36-11.** Obtain an adopted result for each kind of
@@ -453,6 +456,54 @@ and one was refused before the start.
 
 This work belongs to no Step of the running Session. Changes in CNCF go to the
 owner of CNCF.
+
+### Added work before P36-10 — Order of compile repairs
+
+Added on December 28, 2026. Each means of repair gets its own compilation, so
+its effect is known, and AI gets only the errors that the tools leave.
+
+1. After the implementation, run Scalafix and scalafmt, and compile.
+2. On an error, apply the fixed repair rules and compile.
+3. Then use Metals and compile.
+4. Then use the local model and compile.
+5. Then do the same with the free allowance, and after it with Codex.
+6. When the source compiles, run scalafmt once. The other checks and the
+   review follow on the formatted source.
+
+- Keep a repair that reduces the errors, also when some remain. After any other
+  repair, restore the source to its state right before it. This covers AI edits.
+- Scalafix has no stage of its own between Metals and the local model.
+- A Scalafix rule that needs compiled information runs after a compilation that succeeded.
+- A syntax error in one file does not stop Scalafix or scalafmt for this order.
+
+### Added work before P36-10 — Settings of the source tools
+
+Added on December 28, 2026.
+
+- sm-workflow has its own scalafmt settings. Merge them with the `.scalafmt.conf` of the
+  project and pass the result to the tool as a parameter. The project wins for each item.
+  The own settings keep the layout of doc comments.
+- Each tool can be switched off in `project.yaml`: `validation.metals.enabled`,
+  `validation.scalafix.enabled` and `validation.scalafmt.enabled`. Metals and Scalafix
+  are on by default. scalafmt is off by default, and no whole repository is
+  formatted.
+- When a tool is on and does not work, the command ends with an error that names the
+  tool and the reason. It is no such error when the tool finds nothing to change, when it
+  cannot read a source with a syntax error, or when it is off.
+
+### Added work before P36-10 — Braces instead of indentation
+
+Added on December 28, 2026. Scala source uses braces everywhere, because an accidental
+change of indentation can change the meaning of a program.
+
+- Keep the lint rule `NoStructuralIndentation`, which allows indentation in the leaves,
+  and switch it off by configuration.
+- Compile this repository with `-no-indent`. Five files need a conversion for it.
+  In other projects, convert only a file that a feature or a repair changes.
+- State the rule in the shared coding rules and in the instructions for repairs.
+
+The added work belongs to no Step of the running Session. It is done on the maintained
+main line together with the finished Steps, and P36-10 uses the build of that line.
 
 ### P36-10 — Diagnose and recover unusable responses
 
