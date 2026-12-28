@@ -878,7 +878,7 @@ private[admission] object NativeIncludedWorkAttempt {
     val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, task.schema, None,
       task.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536, WorkflowAiDispatch.reviewMaximumBytes,
       phaseRoutingCapability = Some(WorkflowAiDispatch.phaseRoutingCapability),
-      workKind = Some(WorkflowAiDispatch.freeWireKind(WorkflowAiThinkingPolicy.WorkKind.ProgramRepair)), verifiedFreeOnly = true)
+      workKind = Some(WorkflowAiDispatch.freeWireKind), verifiedFreeOnly = true)
     WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), core)(using core.executionContext) match {
       case Consequence.Success(value) => _free_outcome(value, task.attempt, binding, retainRejected)
       case Consequence.Failure(conclusion) =>

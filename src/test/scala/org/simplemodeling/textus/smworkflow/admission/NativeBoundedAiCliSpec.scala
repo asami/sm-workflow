@@ -117,7 +117,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
             "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
         else if (!_served_locally_(wire)) {
           free :+= prompt
-          if (contract || !wire.get[String]("routingPolicy").contains("verified-free-v1")) unexpected :+= raw
+          if (contract || !_served_daily_(wire)) unexpected :+= raw
           Consequence.success(if (mode == Mode.Exhausted) AiRecordResponse(Record.empty, None, metadata ++ Map(
             "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "known-exhausted"))
             else _routed_(_answer_(packet, if (mode == Mode.BothRefused) None else Some("42")), metadata, id, wire, "openai-daily",
@@ -137,9 +137,14 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       private def _served_locally_(wire: io.circe.HCursor): Boolean = wire.get[String]("workKind").toOption.exists(
         Set("review", "independent-review", "repair", "program-repair", "compiler-repair"))
 
+      /** The daily route has an output limit for these kinds only. Without one it has no candidate. */
+      private def _served_daily_(wire: io.circe.HCursor): Boolean = wire.get[String]("routingPolicy").contains("verified-free-v1") &&
+        !_served_locally_(wire) && wire.get[String]("workKind").toOption.exists(Set("review", "independent-review", "strategic-design",
+          "compiler-repair", "program-repair", "classification", "extraction", "scoped-analysis", "task-instruction-generation"))
+
       /** The local verdict has an outcome that does not exist, so it is refused. */
       private def _review_(prompt: String, id: String, wire: io.circe.HCursor, metadata: Map[String, String]): Consequence[AiRecordResponse] = {
-        val verified = wire.get[String]("routingPolicy").contains("verified-free-v1") && !_served_locally_(wire)
+        val verified = _served_daily_(wire)
         val verdict = Record.dataAuto("outcome" -> (if (local.isEmpty) "accepted" else "accept"),
           "summary" -> "The value is a number", "findings" -> Vector.empty[String])
         if (local.isEmpty) {

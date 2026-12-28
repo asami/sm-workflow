@@ -388,9 +388,9 @@ private[smworkflow] object WorkflowAiDispatch {
 
   /** The work kind on the wire for a send that must pass the local model. The verified-free policy excludes only the paid
     * route, and a typed request cannot name a model. The local model is registered for reviews and repairs, so it
-    * declines these kinds before it reads the input. The scope keeps the real kind, which selects the thinking model. */
-  private[admission] def freeWireKind(kind: WorkKind): WorkKind =
-    if (kind.isReview) WorkKind.ScopedAnalysis else WorkKind.Implementation
+    * declines this kind before it reads the input. The daily route has an output limit for it, but none for
+    * `implementation`. The scope keeps the real kind, which selects the thinking model. */
+  private[admission] val freeWireKind: WorkKind = WorkKind.ScopedAnalysis
 
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])

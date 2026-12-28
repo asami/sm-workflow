@@ -566,9 +566,10 @@ An answer passes four points. Only the last one makes it an adopted result.
   reason of the local answer is reported. Repairs that are divided keep their own order.
 - The verified-free policy of textus-ai-core 0.2.3 excludes only the prepaid route, and a typed
   request cannot name a model. A send that must pass the local model therefore states the work
-  kind `implementation` for a repair and `scoped-analysis` for a review. The local model is
-  not registered for them and declines. The issued work and its thinking model stay the
-  same. Any model of the verified allowance may answer.
+  kind `scoped-analysis`. The local model is not registered for it and declines. The daily route
+  has an output limit for it, but none for `implementation`, for which it therefore has no
+  candidate. The issued work and its thinking model stay the same. Any model of the verified
+  allowance may answer.
 - An answer of the free allowance can ask for evidence, but the provider does not keep that
   answer. The second send then has the complete input and the evidence, and again only the
   verified free allowance may serve it.

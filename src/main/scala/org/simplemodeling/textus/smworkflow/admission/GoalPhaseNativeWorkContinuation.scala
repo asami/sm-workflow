@@ -8197,7 +8197,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               binding.profile.flatMap(_.dispatchDecision).flatMap(decision =>
                 if (usingPhaseRunner && !freeonly) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model)),
               phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
-              workKind = Option.when(usingPhaseRunner)(if (freeonly) WorkflowAiDispatch.freeWireKind(kind)
+              workKind = Option.when(usingPhaseRunner)(if (freeonly) WorkflowAiDispatch.freeWireKind
                 else WorkflowAiThinkingPolicy.WorkKind.IndependentReview), continuationExchange = exchange,
               verifiedFreeOnly = binding.verifiedFree)
             WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core)(using core.executionContext)
