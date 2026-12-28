@@ -365,7 +365,10 @@ private[smworkflow] object CompilerEvidence {
 
   /** Imports decide whether a name or a given is in scope. */
   private def _imports(input: Input, identity: String, stated: Option[Stated], finding: C.Finding, index: Index): Vector[Item] =
-    if (!stated.exists(s => s.family == Family.UnresolvedSymbol || s.family == Family.Implicit)) Vector.empty
+    // A missing member can be an extension that needs an import. An ambiguous name has no family, and its message
+    // names the imports that bring it.
+    if (!stated.exists(s => Set(Family.UnresolvedSymbol, Family.Implicit, Family.MissingMember)(s.family)) &&
+      !finding.message.replaceAll("\\s+", " ").contains(" is ambiguous. It is both ")) Vector.empty
     else index.source(finding.path).toVector.flatMap { source =>
       val lines = source.code.indices.toVector.filter(i => source.code(i).trim.startsWith("import ")).map(_ + 1)
         .filter(n => n <= finding.line && around(source.scan.all, n).forall(_.contains(finding.line)))

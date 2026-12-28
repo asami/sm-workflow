@@ -446,13 +446,17 @@ private[smworkflow] object WorkflowEvidenceSelection {
       range.firstLine >= 1 && range.lastLine <= s.lines.size && s.lines.slice(range.firstLine - 1, range.lastLine).mkString("\n") == content.text)
     case Fact.Excerpt(_, _) => true
     case Fact.File(path, content) => !index.source(path).exists(_.file.text == content.text)
-    case Fact.Removed(path, content) => !changed.exists(c => c.path == path && c.kind == ChangeKind.Deleted && _removed_text(c) == content)
+    case Fact.Removed(path, content) => !changed.exists(c => c.path == path && c.kind == ChangeKind.Deleted && _holds(_removed_text(c), content))
     // The other signatures come from a tool. They have their basis.
     case Fact.Symbol(_, signature, Some(Location(path, range))) if item.origin == Origin.Inference || item.identity.startsWith("definition:") =>
       !index.source(path).exists(s => range.fold(ReviewEvidenceSelection.outline(s) == signature.text)(r =>
         s.scan.all.exists(d => d.line == r.firstLine && d.signature == signature.text)))
     case _ => false
   }
+
+  /** A long deleted file is given in parts of whole lines. */
+  private def _holds(whole: LanguageText, part: LanguageText): Boolean = whole.language == part.language &&
+    ("\n" + whole.text + "\n").contains("\n" + part.text + "\n")
 
   /** The removed lines that an item carries, each with the candidate line that follows it. */
   def removedLines(item: Item): Vector[(Int, String)] =
@@ -993,6 +997,8 @@ private[smworkflow] object WorkflowEvidenceSelection {
     private lazy val _defined: Map[String, Vector[Definition]] = sources.filter(_.scala).flatMap(source =>
       source.scan.all.filter(d => d.kind != DeclarationKind.Test && d.kind != DeclarationKind.Namespace && !d.local)
         .map(d => Definition(source.file.path, d))).groupBy(_.declaration.name)
+    /** All declarations with this simple name. */
+    def named(name: String): Vector[Definition] = _defined.getOrElse(name, Vector.empty)
     /** Files that name a word but cannot be scanned, so a definition there would be missed. */
     private lazy val _unparsable: Vector[Source] = sources.filter(s => s.scala && (s.scan match {
       case Scan.Unparsable(_) => true

@@ -5,8 +5,9 @@ AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
 the shared form (P36-06), the baselines (P36-01), the selection of evidence
 (P36-02), its sufficiency and size limits (P36-03), its use by the workflows
 (P36-04), the replay without sending (P36-05), the joined records of
-earlier requests (P36-07), and the routes with the reduced contract (P36-08).
-Splitting and the adoption of answers follow in later Steps.
+earlier requests (P36-07), the routes with the reduced contract (P36-08), and
+the splitting of reviews with the evidence requests and results of repairs
+(P36-09). The use in real work follows in later Steps.
 
 ## Shared form
 
@@ -152,13 +153,14 @@ missing. Diagnostics with one cause share their evidence.
 | Family | From the message | From the candidate or a tool |
 | --- | --- | --- |
 | Type mismatch | Expected and actual type | Nothing |
-| Missing member | Name and receiver type | The receiver and its members with their signatures, closest name first |
+| Missing member | Name and receiver type | Imports in scope, and the receiver and its members with their signatures, closest name first |
 | Unresolved symbol | Name | Imports in scope and definitions of the name |
 | Overload | Argument types or expected type, and alternatives | Nothing |
 | Implicit or given | Required type and reported candidates | Imports in scope and matching givens |
 
 The families cover the messages of Scala 2.12 and Scala 3. A message of another
-kind stays complete and leaves an `Unknown` gap. Every error has its enclosing
+kind stays complete and leaves an `Unknown` gap. An ambiguous name belongs to no
+family. It has the imports in scope beside its message. Every error has its enclosing
 declaration with the lines that the change removed there. Proposed actions of
 an earlier tool run are suggestions.
 
@@ -330,7 +332,8 @@ attempt counts, recovery and closure.
 - A verdict on selected evidence is admitted only for the conditions that it
   decides. For the others, the reviewer requests IDs of the manifest once. The
   runtime answers from the candidate of the same review.
-- An edit is admitted only inside an issued range and on its exact text.
+- An edit is admitted only inside an issued range and on its exact text. See
+  [Results of a repair](#results-of-a-repair).
 - The attempt keeps the decision: the reason, the sizes, the conditions and the
   requested IDs. The bounded entries (`sm-goal-task`, `sm-delegate-task` and
   `sm-test-fix`) also keep it when no request is sent. A Goal Phase repair that
@@ -370,6 +373,86 @@ before. Neither case adds a repair count or a second charge.
 - textus-ai-core refuses more than 524,288 bytes for one round. A larger value
   is therefore refused with this reason. Raising the limit needs a change of
   textus-ai-core first.
+
+## Splitting a review
+
+A review that is too large for the free route is divided into groups.
+`WorkflowEvidenceSplit` builds the plan, and the review owner sends it. Splitting
+changes the size of an input only. The candidate, the independence of the
+reviewer, the scope and the verdict rules stay the same.
+
+1. Each changed hunk with its evidence is one part. Parts are packed into groups
+   that fit the first input of the route. Every hunk and every condition is in at
+   least one group. A file, and one long hunk, can be divided between groups.
+2. A link joins two groups when the change in one concerns the evidence of the other, for
+   example a changed member and its use. The plan keeps each link.
+3. The tokens of all groups, their possible evidence rounds and the joining review are
+   estimated before the first send.
+4. Each group is reviewed on its own. Its result is saved.
+5. The joining review gets the results of all groups, the links and the changes
+   that they join. It decides on interactions, and it alone gives the verdict.
+
+| Case | Result |
+| --- | --- |
+| More than 12 groups, or a group that is not smaller than the complete input | No split. Nothing is sent. |
+| The estimate is above the token limit | No split. Nothing is sent. |
+| The answer of a group arrived, but was not admitted | No joining review, and nothing is sent again. The next route gets the undivided review. |
+| The answer of a group may be lost | The review stops as unknown. |
+| A group reports a finding, or a condition with another status than `satisfied` | An accepting verdict of the joining review is refused, also when the group itself accepts. |
+| The host does not declare the `common_evidence` collection | No split, because a group result could not be saved. |
+
+- `sm-workflow.goal-phase.review-split-max-tokens` is the limit of the estimate.
+  It is 2,500,000 by default, and `0` turns the split off. The estimate counts
+  every possible round. The remaining allowance of a day cannot be read here.
+  textus-ai-core reserves each round before it is sent and refuses it otherwise.
+- A result is saved under its content: the review, the group and its evidence. If
+  the answer of a group is lost, the review stops as unknown. Advance sends nothing
+  again. After a reissue, only the groups without a result are sent.
+- The attempt keeps the plan, the sends, the tokens of each round and the reused results.
+- A prepaid route can cost money. It gets no split, no correction and no
+  additional round.
+
+## Evidence requests
+
+An answer can ask for evidence once on each route.
+
+- A request names IDs of the manifest or of the list `available`, and a repair can also
+  name lines of its files. Several IDs can be in one request.
+- Every candidate file can be read. Text of a file that the work does not own is
+  marked as read-only, and an edit of it is refused.
+- A request with an unknown or repeated ID, lines that do not exist, another candidate or
+  another form is refused as a whole. The same route then gets one correction. It names
+  the valid IDs and contains no evidence, and it does not count as the evidence round.
+- If the request of the local model stays unusable, the free route gets the original input. It
+  can correct and request on its own.
+- Every send has its own identity, tokens and outcome in the attempt. A resume
+  repeats no send. Earlier attempts stay readable.
+
+There is one evidence round, not two. In the retained work no route used a valid
+first round and then named further evidence that would have been enough. A
+second round costs one more complete input: about 6,000 tokens for a compiler
+error on the local model, and up to 175,000 tokens on the free route. P36-10
+counts the cases that stay incomplete after a valid round, and the decision is
+made again if there are any.
+
+## Results of a repair
+
+| Rule | Before P36-09 |
+| --- | --- |
+| The lines of an edit are inside one issued range, and `expected` is inside these lines. | The lines had to be the first and last line of the range. |
+| `expected` can occur several times in the file if it occurs once in the named lines. | It had to be unique in the file. |
+| The schema requires every field that the admission reads. | The schema required the path and the new text only. |
+| A report on acceptance conditions is needed only if a condition applies to a repair. | It was needed even without a condition. |
+| An open issue that an earlier repair reported `FIXED` can be left out. It keeps that report, with the note that it was not judged again. | Every assigned issue had to be named. |
+| The empty form of an evidence request in a completed result is ignored. | It refused the result. |
+
+- An issue that a review or a check has judged since must be named. This includes a reopened,
+  an unresolved and a not reviewed issue.
+- Compiler errors for a missing name, a missing member, an implicit value and an
+  ambiguous name can start in the imports. The imports of the failing file are therefore an
+  issued range, if the request still fits.
+- The path, the blob, the exact text and the ownership are checked as before.
+  Compilation, tests and the independent review follow every edit.
 
 ## Routes
 
@@ -686,6 +769,83 @@ Every request fits the local model in both forms.
 | Largest | 61,818 | 66,731 |
 
 No answer was requested, so nothing shows yet whether the facts help.
+
+### Splits, repairs and local times
+
+These values are of December 28, 2026 (P36-09). Only the local model received a
+request. The free route received none.
+
+**Splits, calculated.** 78 retained reviews were divided for the free route:
+
+| Result at 524,288 bytes | Reviews |
+| --- | ---: |
+| Fits without a split | 54 |
+| 2 groups | 19 |
+| 3 groups | 2 |
+| 4 groups | 1 |
+| Phase review, no request | 2 |
+
+- Each joining review fits, with 102 to 384 KB. The largest review had 933,613 bytes. Its
+  groups have 389, 391, 389 and 225 KB, with 268 links. The estimate is 632,532
+  tokens, and one input for the same review would have 333,205. A split
+  therefore costs about twice the tokens.
+- For the local model, 4 of the 78 can be divided. The contract of the other
+  reviews leaves no room, or they need more than 12 groups.
+- The local model skipped six earlier Phase 34 reviews for their size. They are four different inputs of 145 to
+  196 KB. All four can be divided for it, into 4 to 8 groups, and each joining review fits.
+
+**Repairs that the local model did not get or did not finish.**
+
+| Earlier result | Requests | Now |
+| --- | ---: | --- |
+| Incomplete after the first answer | 4 | All fit the local model, with 10 to 26 KB. |
+| Skipped for the size, compiler error | 5 | All fit, with 27 to 50 KB. |
+| Skipped for the size, review finding | 2 | Both fit, with 38 and 49 KB. |
+| Skipped for the size, failed test | 1 | Fits the free route only, with 245 KB. |
+| Skipped for the size, no diagnostic | 2 | No request. The build stopped before the compilation. |
+
+**Recorded answers.** Twelve recorded answers of the free route had an edit and were
+not admitted. They were judged again. Now eight are. Five of the eight correct a compiler
+error, and four of these five compile at their candidate without an error.
+
+**Answers of the local model.** The four incomplete repairs and the eleven failed
+compilations were built with the present code and sent to the local model outside
+the workflow. The edits were applied to a copy of their candidate, and the changed file
+was compiled with the sources that it needs. No Session changed, and no test ran.
+
+| | Requests | `insufficient-context` | Admitted | Compiled without an error |
+| --- | ---: | ---: | ---: | ---: |
+| Without the rules above | 15 | 15 | 0 | 0 |
+| With them, first run | 15 | 2 | 8 | 1 |
+| With them, second run | 17 | 5 | 5 | 2 |
+
+- The second run adds the two repairs of a review finding, and its request explains the rule for
+  issues that were already reported `FIXED`.
+- `454e-3461` renamed a value that was declared twice. It compiled in both runs.
+  `6ee0-278` corrected an import in the second run. Both had one error
+  before the edit.
+- The other admitted edits left errors or added some. The local model mostly guessed
+  names and types there. Compilation has to follow each edit, and an edit that does not
+  help must be removed again.
+
+**Local times.** One request each, `gpt-oss:20b` on an Apple M5 Pro with 48 GB,
+with the form of textus-ai-core 0.2.3 and a deadline of 180 s for the measurement:
+
+| Input bytes | Requests | Seconds |
+| --- | ---: | --- |
+| 10,000 to 30,000 | 18 | 8.1 to 24.1 |
+| 30,000 to 50,500 | 17 | 8.2 to 32.1 |
+| 50,500 to 78,000 | 4 | 14.6 to 27.8 |
+| 78,000 to 90,000 | 3 | 15.2 to 30.9 |
+| 93,515 | 1 | 42.4 |
+
+- The delivered deadline is 30 s. The output takes most of the time of a small
+  request, and the largest permitted output of 2,048 tokens needs about 35 to 50 s.
+- An input of 100,000 bytes with the largest output needs about 75 s, with the
+  loading of the model. This is calculated. The proposal to the owner of
+  textus-ai-core is therefore a local deadline of 90 s. Until it is delivered,
+  requests above about 80,000 bytes and long answers can end with a timeout, and the
+  next route takes them.
 
 ### Decisions
 

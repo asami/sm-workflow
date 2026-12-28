@@ -4,6 +4,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.protocol.Property
+import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.Consequence
@@ -30,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /**
   * @since   Dec.  5, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -325,6 +326,117 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 0L, Outcome.Unverified)) shouldBe true
       R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 1L, Outcome.Succeeded)) shouldBe false
       R.missingCandidateSuite(_suite, Vector("outside.scala"), Vector.empty) shouldBe false
+    }
+
+    Vector(false, true).foreach { refused =>
+    val title = if (refused) "divide a review that is too large, and leave it to the next route after an unusable answer of a group"
+      else "divide a review that is too large, keep each group result and decide only in the joining review"
+    title in {
+      Given("a candidate that is larger than the free input limit, and a provider that " +
+        (if (refused) "gives one group an unknown verdict" else "first loses one answer"))
+      val root = freshRecoveryRoot(if (refused) "divided-review-refused" else "divided-review")
+      val path = "src/main/scala/example/Large.scala"
+      _candidate_suite_scope = Some(path)
+      var sends = Vector.empty[(String, Int)]
+      var lost = false
+      def _answer_(attempt: String, wire: io.circe.HCursor, packet: String): Consequence[AiRecordResponse] = {
+        val outcome = if (refused && sends.size == 2) "perhaps" else "accept"
+        val result = Record.dataAuto("outcome" -> outcome, "summary" -> "The supplied part is correct", "findings" -> Vector.empty[String])
+        val receipt = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+          "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13",
+          "openai.response_id" -> s"resp_divided_${sends.size}")
+        val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> attempt.asJson,
+          "work_identity" -> wire.get[String]("workIdentity").toOption.asJson, "active_attempt_id" -> (attempt + ":daily").asJson,
+          "attempts" -> Vector(Json.obj("attempt_id" -> (attempt + ":daily").asJson, "route" -> "openai-daily".asJson,
+            "disposition" -> "completed".asJson, "receipt" -> receipt.asJson)).asJson)
+        Consequence.success(AiRecordResponse(result, Some("gpt-6-astra"), Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+          "ai.task.id" -> attempt, "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
+          "ai.task.route_attempts" -> routes.noSpaces) ++ receipt ++
+          wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
+      }
+      def _install_runner_(episode: RecoveryEpisode): Unit = {
+        val socket = new WorkflowAiDispatch.ProviderRoutingSocket
+        val provider = ComponentId("org.example.DividedReviewFixture")
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            val wire = request.metadata.get("ai.task.generic").flatMap(value => io.circe.parser.parse(value).toOption).map(_.hcursor)
+            wire.flatMap(_.get[String]("id").toOption).filter(_.contains(":native-review-api:")).fold(
+              Consequence.operationInvalid[AiRecordResponse]("This fixture only handles native review attempts")) { attempt =>
+              request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+                .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get().flatMap { text =>
+                  sends :+= attempt -> text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                  if (sends.size == 2 && !refused) {
+                    lost = true
+                    Consequence.operationInvalid("The result of the second group is unconfirmed")
+                  } else _answer_(attempt, wire.get, text.linesIterator.toVector.last)
+                }
+            }
+          }
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.generic-dispatch.v1", WorkflowAiDispatch.phaseRoutingCapability), isDefault = true))))
+        episode.component.withPort(Component.Port.input(socket).orElse(episode.component.port))
+      }
+      val limit = 60000
+      val grant = Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson, "storeName" -> "workflow".asJson,
+        "collection" -> ThreeWorkflowNormalHostFixture.collection("common_evidence").asJson)
+      val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields =>
+        fields.add("records", Json.fromValues(fields("records").flatMap(_.asArray).get :+ grant)))
+      val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
+        GoalPhaseApiReview.maxBytes.name -> limit.toString, "textus.subsystem.storage.plan" -> storage.noSpaces)
+      try withRecoveryEpisode(root, initialize = true, additionalParameters = parameters) { episode =>
+        _install_runner_(episode)
+        val id = episode.start().sessionId
+        episode.advance(id).work.map(_.kind) shouldBe Some("ImplementStep")
+        val file = root.resolve("repository").resolve(path)
+        Files.createDirectories(file.getParent)
+        Files.writeString(file, "package example\n\nobject Large {\n" + (1 to 1500).map(n =>
+          s"  def total$n(value: Int): Int = value * $n + ${n % 7} // the total of line $n\n").mkString + "}\n")
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        _submit_profiled_(episode, id, "completed", "profiled-fixture-implementation")
+
+        val part = ".*:group:(\\d+)$".r
+        def _group_(attempt: String): Option[Int] = part.findFirstMatchIn(attempt).map(_.group(1).toInt)
+        if (refused) {
+        When("the second group returns a verdict that does not exist")
+        val passed = episode.advance(id)
+        Then("the review is issued to the next route, and nothing is sent again")
+        passed.message should include ("complete-review-package-too-large")
+        passed.work.map(_.kind) shouldBe Some("ReviewStep")
+        sends.map(send => _group_(send._1)) shouldBe Vector(Some(1), Some(2))
+        episode.advance(id)
+        sends should have size 2
+        } else {
+        When("the first Advance loses the answer of the second group")
+        val stopped = episode.advance(id)
+        lost shouldBe true
+        stopped.message should include ("provider-result-unconfirmed")
+        val before = sends
+        episode.advance(id)
+        Then("a repeated Advance sends nothing again")
+        sends shouldBe before
+
+        When("the caller reissues the unknown review")
+        val attempt = before.head._1.replaceAll(":group:.*$", "")
+        val finished = episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id) :+
+          Property("reissueUnknownReview", attempt, None))
+        Then("the stored group is not sent again, every input fits, and the joining review comes last")
+        before.map(send => _group_(send._1)) shouldBe Vector(Some(1), Some(2))
+        val rest = sends.drop(before.size)
+        val groups = rest.init.flatMap(send => _group_(send._1))
+        groups shouldBe (2 to groups.last).toVector
+        groups.size should be > 2
+        _group_(rest.last._1) shouldBe None
+        sends.foreach(send => send._2 should be <= limit)
+        finished.message should include ("included-provider-result")
+        }
+      } finally _candidate_suite_scope = None
+    }
     }
 
     Vector(false, true).foreach { returned =>

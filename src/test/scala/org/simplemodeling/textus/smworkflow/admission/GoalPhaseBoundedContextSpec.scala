@@ -373,10 +373,9 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
         ranges <- Vector(Vector.empty[Range], diagnostic)
       } {
         val parsed = GoalPhaseNativeProgramRepair.parseEdit(row, legacy.copy(promptForm = form), ranges)
-        assert(parsed.contains(("a.scala", Some("source"), "fixed")))
-        val (path, expected, replacement) = parsed.get
+        assert(parsed.contains(GoalPhaseNativeProgramRepair.ParsedEdit("a.scala", Some("source"), "fixed", None)))
         assert(applyEdits("tree", "tree", Vector("a.scala" -> "source"),
-          Vector(Edit(path, expected.get, replacement))) == Right(Vector("a.scala" -> "fixed")))
+          Vector(Edit(parsed.get.path, parsed.get.expected.get, parsed.get.replacement))) == Right(Vector("a.scala" -> "fixed")))
       }
       assert(GoalPhaseNativeProgramRepair.parseEdit(row, legacy.copy(promptForm = Some("bounded")), diagnostic).isEmpty)
       assert(GoalPhaseNativeProgramRepair.parseEdit(row.deepMerge(Json.obj("path" -> "other".asJson)), legacy, diagnostic).isEmpty)
@@ -390,6 +389,46 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
       assert(GoalPhaseNativeProgramRepair.parseEdit(row, material, Vector.empty).isEmpty)
       assert(GoalPhaseNativeProgramRepair.parseEdit(row.deepMerge(Json.obj("blob" -> "other".asJson)),
         material, Vector(Range("a.scala", 1, 1, "source"))).isEmpty)
+    }
+    "admit an edit of a part of an issued range, and none that leaves it" in {
+      val line = org.scalacheck.Gen.oneOf("same", "same", "one", "two", "three")
+      val cases = for {
+        lines <- org.scalacheck.Gen.listOfN(12, line)
+        first <- org.scalacheck.Gen.choose(1, 12)
+        last <- org.scalacheck.Gen.choose(first, 12)
+        from <- org.scalacheck.Gen.choose(1, 12)
+        until <- org.scalacheck.Gen.choose(from, 12)
+      } yield (lines.toVector, first, last, from, until)
+      // Given a file, one issued range and an edit of any lines
+      val outcome = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(300),
+        org.scalacheck.Prop.forAll(cases) { (lines, first, last, from, until) =>
+          val text = lines.mkString("\n")
+          val material = legacy.copy(tree = "a" * 40, promptForm = Some("bounded"), files = Vector(SourceFile("a.scala", text)))
+          val expected = lines.slice(from - 1, until).mkString("\n")
+          val row = Json.obj("path" -> "a.scala".asJson, "expected" -> expected.asJson, "replacement" -> "fixed".asJson,
+            "blob" -> blobId(material.tree, text).get.asJson, "firstLine" -> from.asJson, "lastLine" -> until.asJson)
+          // When it is admitted and applied
+          val parsed = GoalPhaseNativeProgramRepair.parseEdit(row, material,
+            Vector(Range("a.scala", first, last, lines.slice(first - 1, last).mkString("\n"))))
+          val applied = parsed.map(edit => applyEdits("tree", "tree", Vector("a.scala" -> text),
+            Vector(Edit(edit.path, edit.expected.get, edit.replacement, edit.lines))))
+          // Then exactly the named lines inside the range change
+          if (first <= from && until <= last)
+            applied.contains(Right(Vector("a.scala" -> (lines.take(from - 1) ++ Vector("fixed") ++ lines.drop(until)).mkString("\n"))))
+          else parsed.isEmpty
+        })
+      assert(outcome.passed, outcome.status.toString)
+    }
+    "refuse an equal text twice in the named lines, and lines in the wrong order" in {
+      val text = "same\nsame\nother"
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed", Some(1 -> 2)))) == Left("ambiguous-edit"))
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed"))) == Left("ambiguous-edit"))
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed", Some(2 -> 2)))) ==
+        Right(Vector("a.scala" -> "same\nfixed\nother")))
+      val material = legacy.copy(tree = "a" * 40, promptForm = Some("bounded"), files = Vector(SourceFile("a.scala", text)))
+      val row = Json.obj("path" -> "a.scala".asJson, "expected" -> "other".asJson, "replacement" -> "fixed".asJson,
+        "blob" -> blobId(material.tree, text).get.asJson, "firstLine" -> 3.asJson, "lastLine" -> 2.asJson)
+      assert(GoalPhaseNativeProgramRepair.parseEdit(row, material, Vector(Range("a.scala", 1, 3, text))).isEmpty)
     }
   }
 

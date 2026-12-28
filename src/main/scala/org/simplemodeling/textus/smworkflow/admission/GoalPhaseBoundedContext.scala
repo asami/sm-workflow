@@ -11,7 +11,8 @@ import WorkflowEvidenceSelection.{ChangeKind, FileChange, Index}
 
 /** Checks scoped, literal edits against the exact retained candidate bytes. */
 private[admission] object GoalPhaseBoundedContext {
-  final case class Edit(path: String, expected: String, replacement: String)
+  /** `lines` are the lines that the edit names. They select one of several equal texts. */
+  final case class Edit(path: String, expected: String, replacement: String, lines: Option[(Int, Int)] = None)
   final case class Range(path: String, firstLine: Int, lastLine: Int, text: String)
 
   private[admission] val stepStrategySchema = "sm-workflow.strategy-application.step.v1"
@@ -319,15 +320,17 @@ private[admission] object GoalPhaseBoundedContext {
     manifest: Manifest, reductions: Vector[Reduction]) {
     def room: Int = budget.inputBytes - bytes
   }
-  /** `index` holds the files that this work may read. */
-  final case class FirstRequest(collection: Collection, changed: Vector[FileChange], index: Index, instructions: String)
+  /** `index` holds the files that this work may read. `judged` names evidence that an admitted earlier review of the
+    * same candidate has judged. A condition stays decidable while such evidence is only available. */
+  final case class FirstRequest(collection: Collection, changed: Vector[FileChange], index: Index, instructions: String,
+    judged: Set[String] = Set.empty)
 
   private def _changed_source(change: FileChange): ChangedSource = ChangedSource(change.path,
     ((if (change.kind == ChangeKind.Opaque) "binary" else change.kind.toString.toLowerCase(java.util.Locale.ROOT)) +: change.notes).mkString(", "))
 
-  private val _decisive = Set("change", "contract", "check", "file", "failure", "test", "diagnostic", "enclosing")
+  private val _decisive = Set("change", "contract", "check", "file", "failure", "test", "diagnostic", "enclosing", "group")
   /** Added facts in the order in which they leave an input that is too large. */
-  private val _added = Vector("possible", "signature", "outline", "definition", "use", "imports", "action", "fixture", "subject")
+  private val _added = Vector("possible", "signature", "outline", "definition", "link", "use", "imports", "action", "fixture", "subject")
 
   private def _relation(item: Item): String = item.identity.takeWhile(_ != ':')
   /** The hunks, failures, conditions and contract text of the task. No reduction removes them. */
@@ -520,7 +523,10 @@ private[admission] object GoalPhaseBoundedContext {
       case _ => false
     }
     val items = supplied.filter(i => _source(i).exists(_._1 == change.path)).map(i => i -> WorkflowEvidenceSelection.removedLines(i).toSet)
-    def _carries_(item: Item, texts: Set[(Int, String)], line: (Int, String)): Boolean = texts(line) || item.fact.isInstanceOf[Fact.Removed]
+    def _carries_(item: Item, texts: Set[(Int, String)], line: (Int, String)): Boolean = texts(line) || (item.fact match {
+      case Fact.Removed(_, content) => ("\n" + content.text + "\n").contains("\n" + line._2 + "\n")
+      case _ => false
+    })
     val shown = items.filter((i, texts) => added.exists(_holds_(i, _)) || removed.exists(_carries_(i, texts, _)))
     _changed_source(change).copy(hidden = added.count(line => !shown.exists((i, _) => _holds_(i, line))) +
       removed.count(line => !shown.exists((i, texts) => _carries_(i, texts, line)))) -> shown.map(_._1.identity)
@@ -528,7 +534,7 @@ private[admission] object GoalPhaseBoundedContext {
 
   private def _manifest(request: FirstRequest, state: Reduced, budget: Budget, brief: Boolean): Manifest = {
     val available = _available(state.available, budget, brief)
-    val gaps = _withheld(request.collection.request.requirements, available, state.available)
+    val gaps = _withheld(request.collection.request.requirements, available, state.available.filterNot(i => request.judged(i.identity)))
     Manifest(request.changed.map(_shown(_, state.supplied)), _judged(request.collection, state.supplied, gaps), available, state.repeated, gaps)
   }
 
@@ -628,17 +634,18 @@ private[admission] object GoalPhaseBoundedContext {
       Left("crossed-context")
     else if (ids.isEmpty) Left("invalid-range")
     else if (ids.distinct != ids || ids.exists(id => earlier.exists(_.ids.contains(id)))) Left("duplicate-evidence")
-    else if (ids.exists(id => !lines.contains(id))) Left("unknown-evidence")
+    else if (ids.exists(id => !lines.contains(id) && !resolvable(request, id))) Left("unknown-evidence")
     else {
-      val wanted = ids.flatMap(id => lines(id).items)
+      val (listed, named) = ids.partition(lines.contains)
+      val wanted = listed.flatMap(id => lines(id).items)
       val known = _known(collection)
-      val items = wanted.flatMap(known.get)
-      if (items.size != wanted.size) Left("source-unavailable")
+      val items = (wanted.flatMap(known.get) ++ named.flatMap(_resolved(request, _))).distinctBy(_.identity)
+      if (wanted.exists(!known.contains(_))) Left("source-unavailable")
       else if (WorkflowEvidenceSelection.unauthorized(items, candidate, request.index, request.changed).nonEmpty) Left("unauthorized-evidence")
       else {
         val answered = earlier.flatMap(_.ids) ++ ids
         val rest = first.manifest.available.filterNot(a => answered.contains(a.id))
-        val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get))
+        val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get).filterNot(i => request.judged(i.identity)))
         // The new evidence can close the gap of a condition, so all of them are judged again.
         val judged = _judged(collection, (first.supplied ++ answered.flatMap(lines.get).flatMap(_.items)).distinct.flatMap(known.get), gaps)
         val all = collection.request.requirements.map(_.identity)
@@ -652,10 +659,40 @@ private[admission] object GoalPhaseBoundedContext {
     }
   }
 
+  private val _named_source = "(?:[a-z]+:)?([^:]+):([0-9]{1,7})(?:-([0-9]{1,7}))?".r
+  private val _named_symbol = "(?:definition:)?([A-Za-z_][A-Za-z0-9_.]*)".r
+  private val _resolved_lines = 400
+
+  /** A name that the manifest does not list, but that means one place in the files that this work may read. */
+  def resolvable(request: FirstRequest, id: String): Boolean = _resolved(request, id).nonEmpty
+
+  private def _resolved(request: FirstRequest, id: String): Option[Item] = {
+    val collection = request.collection
+    def _item_(fact: Fact, source: WorkflowEvidenceSelection.Source): Item = Item(id, collection.request.requirements.map(_.identity),
+      WorkflowEvidenceForm.Origin.ToolFact, collection.request.candidate, fact, Some(WorkflowEvidenceSelection.confirmed("requested", source.file.blob)))
+    id match {
+      case _named_source(path, first, last) =>
+        val from = first.toInt
+        val until = Option(last).fold(from)(_.toInt)
+        request.index.source(path).filter(s => from >= 1 && from <= until && until <= s.lines.size && until - from < _resolved_lines)
+          .map(source => _item_(source.excerpt(from, until), source))
+      case _named_symbol(name) =>
+        val found = request.index.named(name.split('.').last).filter(d => d.declaration.name == name || d.declaration.qualified == name ||
+          d.declaration.qualified.endsWith("." + name))
+        // A name with several meanings is not guessed.
+        Option.when(found.size == 1)(found.head).flatMap { d =>
+          val declaration = d.declaration
+          request.index.source(d.path).filter(_ => declaration.lastLine - declaration.firstLine < _resolved_lines)
+            .map(source => _item_(source.excerpt(declaration.firstLine, declaration.lastLine), source))
+        }
+      case _ => None
+    }
+  }
+
   /** The entries of the manifest that a condition names. */
   def namedEntries(first: FirstInput, request: FirstRequest): Vector[String] = {
     val known = _known(request.collection)
-    first.manifest.available.filter(_.items.flatMap(known.get).exists(_named_by(request.collection.request.requirements, _))).map(_.id)
+    first.manifest.available.filter(_.items.filterNot(request.judged).flatMap(known.get).exists(_named_by(request.collection.request.requirements, _))).map(_.id)
   }
 
   /** Every condition can be decided from the first input, or after one request for the entries that they name. */
@@ -668,7 +705,19 @@ private[admission] object GoalPhaseBoundedContext {
   /** Selected evidence beside the source ranges of a repair. Only the ranges may be edited. */
   final case class RepairEvidence(ranges: Vector[(String, Int, Int)], packet: io.circe.Json, decision: io.circe.Json)
 
-  private val _repair_use = "Facts of the candidate for context. Edit only inside sourceRanges. Request other lines of the candidate files by their line numbers."
+  private val _repair_use = "Facts of the candidate for context. Edit only inside sourceRanges. Request other lines of the candidate files by their line numbers, " +
+    "or evidence of the list available by its ids."
+  /** The list of a repair is small, because the reserve of the first round also carries the answer. */
+  private val _repair_available_bytes = 4000
+
+  /** Evidence that a repair can request by id. Each entry names its place, so an answer needs no other record. */
+  private def _repair_available(first: FirstInput): Vector[io.circe.Json] = first.manifest.available
+    .filter(entry => entry.source.nonEmpty && entry.lines.nonEmpty).map(entry => io.circe.Json.obj("id" -> _text(entry.id), "path" -> _text(entry.source.get),
+      "lines" -> io.circe.Json.fromValues(entry.lines.map((start, end) => io.circe.Json.arr(io.circe.Json.fromInt(start), io.circe.Json.fromInt(end))))))
+    .foldLeft((Vector.empty[io.circe.Json], 0)) { case ((kept, size), entry) =>
+      val next = size + entry.noSpaces.getBytes(UTF_8).length + 1
+      if (next > _repair_available_bytes) (kept, size) else (kept :+ entry, next)
+    }._1
 
   /** `owned` are the files whose excerpts become source ranges, so that their text is sent once. `stated` tells
     * which evidence the rest of the request already states. */
@@ -686,7 +735,8 @@ private[admission] object GoalPhaseBoundedContext {
         row.mapObject(_.remove("fact").add("sourceRange", _text(path + ":" + start + "-" + end))))
     }
     RepairEvidence(first.supplied.flatMap(ranges.get), io.circe.Json.obj("use" -> _text(_repair_use), "conditions" -> io.circe.Json.fromValues(_rows_("conditions")),
-      "evidence" -> io.circe.Json.fromValues(evidence), "gaps" -> io.circe.Json.fromValues(_rows_("gaps"))), decision(first, cause))
+      "evidence" -> io.circe.Json.fromValues(evidence), "gaps" -> io.circe.Json.fromValues(_rows_("gaps")),
+      "available" -> io.circe.Json.fromValues(_repair_available(first))), decision(first, cause))
   }
 
   /** Facts beside a request never move it from the local model to a larger route. */
@@ -722,6 +772,15 @@ private[admission] object GoalPhaseBoundedContext {
     if states.size == rows.size
   } yield states.filterNot(_._2).map(_._1)
 
+  /** The start of `expected` when it is complete and unique in these lines. */
+  private def _only_within(text: String, expected: String, first: Int, last: Int): Option[Int] = {
+    val lines = text.split("\n", -1)
+    val offset = lines.take(first - 1).map(_.length + 1).sum
+    val part = lines.slice(first - 1, last).mkString("\n")
+    val start = part.indexOf(expected)
+    Option.when(start >= 0 && part.indexOf(expected, start + 1) < 0)(offset + start)
+  }
+
   def applyEdits(candidate: String, actual: String, files: Vector[(String, String)],
     edits: Vector[Edit]): Either[String, Vector[(String, String)]] = {
     if (candidate == null || candidate.isEmpty || candidate != actual)
@@ -740,8 +799,9 @@ private[admission] object GoalPhaseBoundedContext {
           case Some(text) =>
             val start = text.indexOf(edit.expected)
             if (start < 0) Left("stale-edit")
-            else if (text.indexOf(edit.expected, start + 1) >= 0) Left("ambiguous-edit")
-            else Right((edit, start, start + edit.expected.length))
+            else if (text.indexOf(edit.expected, start + 1) < 0) Right((edit, start, start + edit.expected.length))
+            else edit.lines.flatMap((first, last) => _only_within(text, edit.expected, first, last)).toRight("ambiguous-edit")
+              .map(found => (edit, found, found + edit.expected.length))
         }
       }
       positions.collectFirst { case Left(reason) => reason } match {

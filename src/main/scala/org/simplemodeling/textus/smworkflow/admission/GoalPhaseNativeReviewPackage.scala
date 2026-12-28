@@ -102,7 +102,8 @@ private[admission] object GoalPhaseNativeReviewPackage {
     request <- addition.hcursor.downField("request").focus
     envelope = Json.obj("outcome" -> Json.fromString("insufficient-context"),
       "summary" -> Json.fromString("retained evidence"), "findings" -> Json.arr(), "missingEvidence" -> request)
-    admitted <- GoalPhaseApiReview.reviewMissingItems(packet.noSpaces, envelope, work, candidate, checks)
+    // The request was admitted when its evidence was collected, with names that the manifest does not list.
+    admitted <- GoalPhaseApiReview.reviewMissingItems(packet.noSpaces, envelope, work, candidate, checks, _ => true)
     evidence <- addition.hcursor.downField("evidence").focus
     if evidence.hcursor.get[String]("candidate").toOption.contains(candidate) &&
       evidence.hcursor.get[Vector[String]]("requested").toOption.contains(admitted.evidence)

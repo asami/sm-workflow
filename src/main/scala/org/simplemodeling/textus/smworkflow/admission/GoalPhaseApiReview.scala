@@ -54,6 +54,16 @@ private[smworkflow] object GoalPhaseApiReview {
       case ConfigurationValue.StringValue("disabled") => Consequence.success(Some(false))
       case _ => Consequence.success(None)
     })
+  /** The most tokens that one divided review may use, counting every possible round. 0 turns the division off. */
+  val splitTokens: ComponentParameterKey[Option[Long]] = ComponentParameterKey.optional(
+    "sm-workflow.goal-phase.review-split-max-tokens", ComponentParameterDecoder {
+      case ConfigurationValue.NumberValue(n) if n.isWhole && n >= 0 && n <= maximumSplitTokens => Consequence.success(Some(n.toLong))
+      case ConfigurationValue.StringValue(s) if Option(s).exists(_.matches("0|[1-9][0-9]{0,8}")) && s.toLong <= maximumSplitTokens =>
+        Consequence.success(Some(s.toLong))
+      case _ => Consequence.success(None)
+    })
+  private[admission] val standardSplitTokens = 2500000L
+  private[admission] val maximumSplitTokens = 100000000L
   private val _bounded_contract = "textus-ai.bounded-task.v1"
   private val _included_bounded_contract = "textus-ai.bounded-included-task.v1"
   private val _package_schema = "sm-workflow.supplied-review.v1"
@@ -75,6 +85,15 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(Some(enabled)) => Consequence.success(enabled)
       case None => Consequence.success(true)
       case Some(None) => Consequence.configurationInvalid(evidenceSelection.name + " must be enabled or disabled")
+    })
+
+  private[admission] def splitTokensC(core: ActionCall.Core): Consequence[Long] =
+    core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(splitTokensOfC).getOrElse(Consequence.success(standardSplitTokens))
+  private[admission] def splitTokensOfC(parameters: ComponentInitializationParameters): Consequence[Long] =
+    parameters.resolve(splitTokens).flatMap(_.value match {
+      case Some(Some(tokens)) => Consequence.success(tokens)
+      case None => Consequence.success(standardSplitTokens)
+      case Some(None) => Consequence.configurationInvalid(splitTokens.name + " must be 0 to " + maximumSplitTokens)
     })
 
   /** The one limit of the free route for preparation, dispatch, follow-up and splitting. A component that declares
@@ -495,7 +514,8 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** Parse a request for entries of the manifest only against the exact selected package. */
   private[admission] def reviewMissingItems(packet: String, result: Json,
-    continuation: String, candidate: String, checks: String): Option[GoalPhaseNativeReviewAttempt.EvidenceItemsRequest] = for {
+    continuation: String, candidate: String, checks: String,
+    resolvable: String => Boolean = _ => false): Option[GoalPhaseNativeReviewAttempt.EvidenceItemsRequest] = for {
     value <- io.circe.parser.parse(packet).toOption
     if selectedPackage(value) && field(value, "continuationId").asString.contains(continuation) &&
       field(field(value, "candidate"), "tree").asString.contains(candidate) &&
@@ -514,8 +534,35 @@ private[smworkflow] object GoalPhaseApiReview {
     if conditions.exists(c => field(c, "id").asString.contains(criterion)) || step.contains(criterion)
     ids <- field(request, "evidence").as[Vector[String]].toOption.filter(v => v.nonEmpty && v.distinct == v)
     offered <- field(field(field(value, "evidence"), "manifest"), "available").asArray
-    if ids.forall(id => offered.exists(entry => field(entry, "id").asString.contains(id)))
+    if ids.forall(id => offered.exists(entry => field(entry, "id").asString.contains(id)) || resolvable(id))
   } yield GoalPhaseNativeReviewAttempt.EvidenceItemsRequest(candidate, continuation, criterion, checks, ids)
+
+  /** The reviewer asked for more, but no admitted form of the request matched. */
+  private[admission] def unusableRequest(packet: String, result: Json): Boolean =
+    io.circe.parser.parse(packet).toOption.exists(selectedPackage) && field(result, "outcome").asString.contains("insufficient-context")
+
+  /** What the reviewer has to change in an unusable request. It names no new evidence. */
+  private[admission] def requestCorrection(packet: String, result: Json, resolvable: String => Boolean): String = {
+    val value = io.circe.parser.parse(packet).toOption.getOrElse(Json.obj())
+    val request = field(result, "missingEvidence")
+    val offered = field(field(field(value, "evidence"), "manifest"), "available").asArray.toVector.flatten.flatMap(e => field(e, "id").asString)
+    val asked = field(request, "evidence").as[Vector[String]].toOption.getOrElse(Vector.empty)
+    val unknown = asked.filterNot(id => offered.contains(id) || resolvable(id)).take(20)
+    val conditions = field(field(value, "evidence"), "conditions").asArray.toVector.flatten.flatMap(c => field(c, "id").asString)
+    val wrong = Vector("candidate" -> field(field(value, "candidate"), "tree"), "continuation" -> field(value, "continuationId"),
+      "checksReceipt" -> field(value, "checksReceipt")).filter((key, expected) => field(request, key) != expected)
+    val problems = Vector(
+      Option.when(!request.isObject)("missingEvidence is absent."),
+      Option.when(request.isObject && wrong.nonEmpty)("These fields must have exactly these values: " +
+        Json.obj(wrong*).noSpaces + "."),
+      Option.when(request.isObject && !field(request, "criterion").asString.exists(conditions.contains))(
+        "criterion must be one of " + Json.fromValues(conditions.map(Json.fromString)).noSpaces + "."),
+      Option.when(request.isObject && asked.isEmpty)("evidence must be a non-empty array of ids."),
+      Option.when(asked.distinct != asked)("evidence names an id twice."),
+      Option.when(unknown.nonEmpty)("These ids do not exist: " + Json.fromValues(unknown.map(Json.fromString)).noSpaces + ".")).flatten
+    "Your request for evidence could not be used. " + problems.mkString(" ") + " Every valid id is listed in evidence.manifest.available" +
+      (if (offered.isEmpty) ", which is empty for this review." else ". Request all ids that you need at once, or give a verdict from the supplied evidence.")
+  }
 
   private[admission] def reviewMissingSource(packet: String, result: Json,
     continuation: String, candidate: String, checks: String): Option[GoalPhaseNativeReviewAttempt.SourceEvidenceRequest] = for {
@@ -739,6 +786,22 @@ private[smworkflow] object GoalPhaseApiReview {
     }
 
     def prepared(packet: String): Option[ReviewEvidenceSelection.Prepared] = _issued.get(packet)
+
+    /** Divides the review for a route that its one package does not fit. Nothing is sent here. */
+    def splitC(limit: Int, tokens: Long): Consequence[Either[String, SplitReview]] = _request_c.flatMap {
+      case Left(reason) => Consequence.success(Left(reason))
+      case Right(request) => _issued_review_c(actual).map { (work, context) =>
+        val budget = if (limit <= localReviewPreparationTarget) GoalPhaseBoundedContext.Budget.local.copy(inputBytes = limit)
+          else GoalPhaseBoundedContext.Budget.free(limit)
+        for {
+          base <- _selected_packet(work, context, workResource, reviewIssueScope).toRight("complete-review-package-unavailable")
+          // The widest numbers stand for the group, so no real group is longer than its estimate.
+          instructions <- nativeReviewPrompt(_split_packet(base, "group", 99, 99).noSpaces, limit, ceiling = packageCeiling)
+            .map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
+          split <- WorkflowEvidenceSplit.split(request, instructions, budget, tokens).left.map(_.reason)
+        } yield new SplitReview(split, base, request, budget, limit)
+      }
+    }
 
     /** The decision on the package that is used. A complete package that fits asks for no evidence. */
     def decision(packet: Option[String]): Option[Json] = packet.flatMap(prepared).map(value =>
@@ -1618,6 +1681,11 @@ private[smworkflow] object GoalPhaseApiReview {
     val groupinstructions = if (packet.exists(value => field(value, "group").isObject))
       "Review the assigned group paths against every applicable condition, considering the complete issued diff and interactions. All owned source files are included in each group. If additional source is needed, return insufficient-context; do not infer it. This is a group verdict, not a verdict on the complete review.\n"
       else ""
+    val splitinstructions = packet.flatMap(value => field(field(value, "split"), "role").asString) match {
+      case Some("group") => _group_instructions
+      case Some("joining") => _joining_instructions
+      case _ => ""
+    }
     val purposeinstructions = packet.filter(value => field(value, "kind").asString.contains("ReviewStep"))
       .map { value =>
         val compact = field(field(value, "reviewContext"), "priorReviews")
@@ -1628,7 +1696,7 @@ private[smworkflow] object GoalPhaseApiReview {
       field(field(value, "contract"), "instructions").asString.exists(_.contains(_retained_review_context)))
     val purpose = if (retainedcontextsupplied) purposeinstructions.stripSuffix(_retained_review_context) else purposeinstructions
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      purpose + contextinstructions + groupinstructions + GoalPhaseStepStrategy.safeguards +
+      purpose + contextinstructions + groupinstructions + splitinstructions + GoalPhaseStepStrategy.safeguards +
       "\nWhen contract.strategyApplication is present, apply every captured instruction within the issued scope. " +
       "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
     (prompt, requireacceptance)
@@ -1731,6 +1799,41 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     Consequence.success(result)
   }
+  private def _split_packet(base: Json, role: String, ordinal: Int, groups: Int): Json = base.mapObject(_.add("split",
+    Json.obj("role" -> Json.fromString(role), "ordinal" -> Json.fromInt(ordinal), "groups" -> Json.fromInt(groups))))
+
+  /** The packages of a divided review: one for each group, and one that joins their results. */
+  private[admission] final class SplitReview(val split: WorkflowEvidenceSplit.Split, base: Json,
+    request: GoalPhaseBoundedContext.FirstRequest, budget: GoalPhaseBoundedContext.Budget, limit: Int) {
+    private def _text(packet: Json, prepared: ReviewEvidenceSelection.Prepared): Option[String] = for {
+      evidence <- io.circe.parser.parse(prepared.first.text).toOption
+      text = packet.mapObject(_.add("evidence", evidence)).noSpaces
+      if nativeReviewPrompt(text, limit, ceiling = packageCeiling).isRight
+    } yield text
+
+    def group(value: WorkflowEvidenceSplit.Group): Option[String] =
+      _text(_split_packet(base, "group", value.ordinal, split.groups.size), value.prepared)
+
+    def joining(results: Vector[WorkflowEvidenceSplit.Result]): Either[String, (String, ReviewEvidenceSelection.Prepared)] = {
+      val packet = _split_packet(base, "joining", split.groups.size + 1, split.groups.size)
+      for {
+        instructions <- nativeReviewPrompt(packet.noSpaces, limit, ceiling = packageCeiling).map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
+        prepared <- WorkflowEvidenceSplit.joining(request, split, results, instructions, budget).left.map(_.reason)
+        text <- _text(packet, prepared).toRight("encoded-limit-exceeded")
+      } yield (text, prepared)
+    }
+  }
+
+  private val _group_instructions = "This review is one of several that together cover the change. evidence shows the part of the change that you judge. " +
+    "Gaps name the parts that other reviews judge; do not report those parts as missing. Report a condition as satisfied when nothing in your part " +
+    "contradicts it, and use its detail to name what your part assumes about the others. Report every defect that you find. " +
+    "A later review joins all results and decides the whole change.\n"
+  private val _joining_instructions = "The change was too large for one review. evidence items whose id starts with group: are the results of the reviews " +
+    "of its parts. Items whose id starts with link: show where one part uses a declaration that another part changes. Decide the complete change. " +
+    "Check each link and each assumption that a group names: signatures, order of calls, states, stored forms and error handling on both sides. " +
+    "The changed text of the groups is listed in evidence.manifest.available, and you can request it once. Do not accept when a group reports a " +
+    "finding or when two groups contradict each other; report the finding.\n"
+
   private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
     selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false, observeReturned: Record => Unit = _ => (),
