@@ -380,7 +380,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
         val wire = parser.parse(_json(input)).toOption.get.mapObject(_.remove("submissionConditions")).noSpaces
         Files.writeString(file, wire)
         val preparation = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
-          role + "-selection", "participant", "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection")
+          role + "-selection", "participant", "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection", None)
         val prepared = _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(preparation)))
         scenario.selectPreparedImport(prepared)
         _view(scenario, _call(scenario, "DelegateTaskService", "startDelegateTask", Vector("--input", wire,
@@ -719,7 +719,7 @@ final class NativeDelegateTaskStartReadinessCliSpec extends AnyWordSpec with Mat
       val inputfile = root.resolve("start-readiness-input.json")
       Files.writeString(inputfile, wire)
       val preparation = V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
-        "start-readiness-selection", "participant", "ExplicitHuman", "start-readiness-key", "entity:smworkflow.cli.goal_selection")
+        "start-readiness-selection", "participant", "ExplicitHuman", "start-readiness-key", "entity:smworkflow.cli.goal_selection", None)
       val preparedargs = Vector("--input", take(preparation.toRecord().toJsonStringC))
       val startargs = Vector("--input", wire, "--selectionId", "start-readiness-selection", "--participant", "participant",
         "--idempotencyKey", "start-readiness-key")
@@ -1063,7 +1063,7 @@ private[admission] trait NativeDelegateTaskTestOnlyQualification extends AnyWord
         NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-request-authority", "1")), None, Vector.empty, "SPEC-only", None, None, None), Vector("behavior"), None)
     if (prior.isEmpty) Files.writeString(inputfile, _json(input))
     val preparation = V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
-      "SPEC-TestOnly-selection", "participant", "ExplicitHuman", "SPEC-TestOnly-key", "entity:smworkflow.cli.goal_selection")
+      "SPEC-TestOnly-selection", "participant", "ExplicitHuman", "SPEC-TestOnly-key", "entity:smworkflow.cli.goal_selection", None)
     When("the unchanged unaccepted input is prepared through the ordinary public route")
     _select_import(scenario, _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(preparation))))
     When("the first ordinary Start selects that same prepared input and original properties")

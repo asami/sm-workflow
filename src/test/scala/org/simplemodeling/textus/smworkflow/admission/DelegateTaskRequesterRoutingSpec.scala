@@ -284,7 +284,7 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
           Files.writeString(inputfile, take(value.toRecord().toJsonStringC))
           val response = take(_invoke_("NativeWorkflowPreparationService", "prepareDelegateTaskStart",
             List(Property("input", V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
-              selection, "participant", "ExplicitHuman", "requester-key", "entity:smworkflow.cli.goal_selection"), None),
+              selection, "participant", "ExplicitHuman", "requester-key", "entity:smworkflow.cli.goal_selection", None), None),
               Property("preparationFormat", "legacy-full", None))))
           val prepared = response match {
             case OperationResponse.Json(value) => take(new RecordDecoder().json(value.noSpaces))

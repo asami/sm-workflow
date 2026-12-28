@@ -17174,6 +17174,7 @@ GoalPhaseDiagnosticInformationResult
 ##### DESCRIPTION
 
 Start an idempotent single-repository Task for the selected participant, owned paths and development objective. Native WorkOrder, managed validation, conditional independent review and a typed selected local commit own later completion.
+For an unstarted destination, existingChanges separately adopts the exact authorized dirty paths without writing the index or worktree. The retained Human selection must include the same input.
 
 ##### TYPE
 
@@ -17194,6 +17195,7 @@ DelegateTaskInput
 | participant | string | 1 |
 | idempotencyKey | string | 1 |
 | sessionId | string | ? |
+| existingChanges | DelegateTaskExistingChanges | ? |
 
 ##### OUTPUT
 
@@ -17589,6 +17591,16 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | origin | string | 1 |
 | idempotencyKey | string | 1 |
 | selectionCollection | string | 1 |
+| existingChanges | DelegateTaskExistingChanges | ? |
+
+## DelegateTaskExistingChanges
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| paths | string | + |
+| authorization | WorkflowArtifactReference | 1 |
 
 
 # VALUE

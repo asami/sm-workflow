@@ -113,14 +113,23 @@ existing host-bound `goal-path-N` selections. The normal authority registration
 route must admit these bindings; missing bindings remain an actual capability
 gap. Source implementation does not install them into an active Phase host.
 
-The first Task route requires clean selected ownership at Start to avoid silently
-capturing pre-existing changes. It retains unrelated unstaged/untracked status
+Start normally requires clean selected ownership. An unstarted DelegateTask
+destination can adopt its existing changes by supplying `existingChanges` to
+`prepareDelegateTaskStart` and `startDelegateTask`. The selected value names
+the exact dirty paths and the attributable Human authorization reference.
+The host-recorded explicit selection binds both the unchanged task input and
+this destination-only choice. Every selected path must belong to the original
+permitted inventory and still be dirty at Start. Staged and unstaged versions
+remain in Git as observed, and ordinary Advance owns implementation and
+validation. Requester dispatch and result matching keep the original task input.
+
+The runtime retains unrelated unstaged/untracked status
 and preserves that work throughout. Unrelated staged changes are refused before
 staging or commit; this route does not unstage or silently include them. Candidate
 capture also refuses unrelated staged paths and ownership-crossing renames. It
 stages only existing host-bound selections; necessary additions use that same
 ordinary registration boundary, and real scope/effect expansion retains Human
-admission. Broader dirty-selection support remains allocated separately.
+admission.
 
 Ordinary Advance constructs execution data from the current source and retained
 purpose, conditions and completed work. Main advancing or unrelated unstaged

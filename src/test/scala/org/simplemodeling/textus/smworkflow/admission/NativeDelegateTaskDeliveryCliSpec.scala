@@ -70,7 +70,7 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
       val file = root.resolve("request.json")
       Files.writeString(file, json(request))
       val prepare = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
-        "selection", "participant", "ExplicitHuman", "key", "entity:smworkflow.cli.goal_selection")
+        "selection", "participant", "ExplicitHuman", "key", "entity:smworkflow.cli.goal_selection", None)
       val prepared = call("NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", json(prepare)))
       withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
       val importer = scenario.resolvePreparedImport(prepared, reference =>

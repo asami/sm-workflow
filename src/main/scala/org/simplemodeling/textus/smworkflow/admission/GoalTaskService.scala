@@ -98,13 +98,17 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
             selection <- NativeWorkflowOperationInput.textC(incoming, "selectionId")
             participant <- NativeWorkflowOperationInput.textC(incoming, "participant")
             key <- NativeWorkflowOperationInput.textC(incoming, "idempotencyKey")
+            existing <- if (N.delegation) NativeWorkflowOperationInput.optionalValueC[V.DelegateTaskExistingChanges](incoming, "existingChanges")
+              else Consequence.success(Option.empty[V.DelegateTaskExistingChanges])
+            changes <- existing.fold(Consequence.success(Option.empty[DelegateTask.ExistingChanges]))(
+              value => DelegateTask.existingChangesC(value, input).map(Some(_)))
             intent <- if (!N.delegation) NativeWorkflowOperationInput.optionalValueC[V.GoalTaskStartIntent](incoming, "intent")
               else Consequence.success(Option.empty[V.GoalTaskStartIntent])
             _ <- intent.fold(Consequence.unit)(value => for {
               record <- NativeWorkflowOperationInput.recordC(incoming, "input")
               _ <- GoalPhaseStartPreparation.prepareTaskC(selected, record, selection, participant, key, value)
             } yield ())
-            result <- N.startC(input, participant, key, selection, selections, h, definition, selected)
+            result <- N.startC(input, participant, key, selection, selections, h, definition, selected, changes)
           } yield result else N.advanceC(session, h, definition, selected)
           response <- if (N.delegation) for {
             dispatch <- if (result.kind == "Dispatch") N.storageC(h, definition, selected)

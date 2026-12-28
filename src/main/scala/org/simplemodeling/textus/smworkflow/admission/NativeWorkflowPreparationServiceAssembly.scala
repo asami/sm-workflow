@@ -60,7 +60,7 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
         (input, reader) => NativeDelegateTaskStartInput.prepareC(Map(
           "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
           "origin" -> input.origin, "idempotency-key" -> input.idempotencyKey,
-          "selection-collection" -> input.selectionCollection), reader),
+          "selection-collection" -> input.selectionCollection), reader, input.existingChanges),
         ready = (input, reader, core) => delegateprepare.fold(Consequence.unit) { prepare =>
           NativeDelegateTaskStartInput.inputC(input.input, reader).flatMap(prepare(_, core))
         }),
