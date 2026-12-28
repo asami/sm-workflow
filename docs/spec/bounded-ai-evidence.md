@@ -367,6 +367,8 @@ before. Neither case adds a repair count or a second charge.
   context. The sum of all rounds has no limit of its own.
 - Tokens are estimated as one for three bytes. They are checked separately from
   the bytes.
+- A repair input that decides every condition needs no follow-up. When it does not
+  fit beside the reserve, it may use the reserve. A correction that then has no room is not sent.
 - `sm-workflow.goal-phase.review-package-max-bytes` is the one setting of the
   free route. Preparation, dispatch, follow-up and splitting read it. Without
   it, the limit is 524,288 bytes.
@@ -410,7 +412,9 @@ reviewer, the scope and the verdict rules stay the same.
   again. After a reissue, only the groups without a result are sent.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
 - A prepaid route can cost money. It gets no split, no correction and no
-  additional round.
+  additional round. When a prepaid route is configured, a review that is too large for one
+  input is therefore bound to the verified free routes only, and its groups are sent there.
+  A retry keeps the routes of its first attempt.
 
 ## Evidence requests
 
@@ -432,8 +436,8 @@ There is one evidence round, not two. In the retained work no route used a valid
 first round and then named further evidence that would have been enough. A
 second round costs one more complete input: about 6,000 tokens for a compiler
 error on the local model, and up to 175,000 tokens on the free route. P36-10
-counts the cases that stay incomplete after a valid round, and the decision is
-made again if there are any.
+found no retained case that stayed incomplete after a valid round, so one round
+stays. The decision is made again when such a case appears.
 
 ## Results of a repair
 
@@ -533,6 +537,63 @@ Nothing was sent.
 
 Lines of a warning are no longer the source of a repair. A request whose only
 source lines came from a warning is not built.
+
+## Unusable answers
+
+An answer passes four points. Only the last one makes it an adopted result.
+
+| Point | Meaning |
+| --- | --- |
+| Returned | The route has a receipt for the call. |
+| Converted | Every typed field of the answer can be read. |
+| Admitted | The answer fits the issued work: conditions, evidence, owned files and issues. |
+| Adopted | A review verdict was recorded, or a repair was applied and its check passed. |
+
+- A call that failed, timed out, was declined or is uncertain is not returned.
+  Its answer is not judged, and it never counts as a completed answer.
+- An admitted review can ask for a repair. This is an adopted verdict and not the
+  acceptance of the candidate.
+- A refused answer is kept with the point and the name of its reason. The reason
+  holds no text of the answer. The original answer is kept apart as evidence.
+- A refused review gets one correction on the free route, with the name of the field and
+  its rule. A refused repair proposal gets none. Its reason goes to the next worker. A
+  prepaid route gets no correction.
+
+**Reasons of a review.** Before P36-10 every failed conversion had the one reason
+`typed-conversion`, and its correction named no field.
+
+| Point | Reasons |
+| --- | --- |
+| Conversion | `invalid-review-observations`, `-fix-assessment`, `-issue-report`, `-plan-revision`, `-dependency-proposal`, `-completion-conditions`, `-finding-sources`, `-dependency-validation`, `-diagnostic-repair`, `-context-assessment`, `-review-followup` |
+| Conditions | `missing-condition-ids`, `unexpected-condition-ids`, `missing-and-unexpected-condition-ids`, `repeated-condition-ids`, `invalid-condition-status`, `unexpected-acceptance-report` |
+| Verdict and evidence | `invalid-public-outcome`, `unexpected-missing-evidence`, `insufficient-context-without-request`, `unusable-evidence-request` |
+
+- The schema and the text now name the two categories of an observation. An unknown
+  category had refused four of eight answers, and nothing had told the rule to the provider.
+- A review without an issued condition gets a schema without the report on conditions, and
+  the schema allows no other field. Claude gets the general schema, in which the report is
+  optional. On every route a reported condition that was not issued refuses the
+  answer with `unexpected-condition-ids`. An empty report
+  refuses it too, with `unexpected-acceptance-report`. The request no longer offers the empty form.
+- The reasons `insufficient-context-without-request` and `unusable-evidence-request` belong to
+  a review with complete files. A review with selected evidence ends as `review-context-incomplete`
+  after its own correction.
+- A result that was admitted before the rules on repeated conditions and their status stays readable.
+
+**Reasons of a repair.** The message to the next worker names the reason in parentheses.
+
+- The form: `outcome-is-not-completed`, `missing-fields:…`, `unexpected-fields`,
+  `evidence-request-in-completed-result`.
+- The edits, with their number: `edit-N:fields-differ`, `edit-N:path-is-not-owned`,
+  `edit-N:blob-differs`, `edit-N:lines-and-original-text-missing`,
+  `edit-N:lines-are-outside-the-issued-ranges`,
+  `edit-N:original-text-is-not-in-the-lines`. Also `no-edit`, `file-is-unchanged`,
+  `mixed-edit-forms`, `invalid-edit`, `stale-edit`, `ambiguous-edit` and `overlapping-edits`.
+- The issues: `issues-differ-from-the-assignment`, `issue-is-not-reported-fixed`,
+  `invalid-issue-report`.
+
+A replay compares a recorded repair with the forms that earlier rules wrote for
+the same answer. A Session with an older repair therefore stays readable.
 
 ## Reasons of a repair without a request
 
@@ -641,9 +702,8 @@ of the failed check, but no source of the failure. Three of the four now get sel
 - The 35 reviews need two to four requests. This is a calculation: each changed
   file with its evidence is one part, and each request carries the contract.
   The integration review of a split is not included.
-- The remaining repair has 38 failed tests and needs 433,776 bytes. The first
-  request may have 393,216 bytes. One request serves all failed tests of a run,
-  and no split by test exists yet.
+- The remaining repair has 38 failed tests and needed 433,776 bytes. The first
+  request had room for 393,216 bytes. Since P36-10 it may use the reserve and fits.
 - The diff of a Phase review joins the diffs of its Steps. Their line numbers
   belong to different candidates, so the selection refuses it. It needs a split
   by Step or the diff of the whole Phase.
@@ -846,6 +906,101 @@ with the form of textus-ai-core 0.2.3 and a deadline of 180 s for the measuremen
   textus-ai-core is therefore a local deadline of 90 s. Until it is delivered,
   requests above about 80,000 bytes and long answers can end with a timeout, and the
   next route takes them.
+
+### Refused answers
+
+These values are of December 28, 2026 (P36-10). The retained answers were judged
+again with the present code. Nothing was sent.
+
+**Reviews.** Eight answers of the free route were refused by their type. They belong to
+five reviews, because 470 was reissued as 475, 1224 as 1229, and 1706 as 1711.
+
+| Review | Cause | With the cause corrected |
+| --- | --- | --- |
+| Phase 34, 470, 475 and 1224 | Unknown category of an observation | Admitted |
+| Phase 34, 1229 | Evidence request that names the Step as condition and no blob | Refused, `unusable-evidence-request` |
+| Phase 36, 33 and 63 | Report on conditions, although none was issued | Admitted |
+| Phase 36, 1706 | Unknown category, and conditions that were not issued | Admitted |
+| Phase 36, 1711 | Asks for evidence and names none | Refused, `insufficient-context-without-request` |
+
+The number is the issued work. Six of the eight failed for their form only. The new
+requests for 33 and 63 were adopted, one as a request for repair and one as
+acceptance. Two further reviews of Phase 34, 390 and 516, asked for evidence that could not be supplied. The log
+gave them the general label. Now it records `provider-context-incomplete`.
+
+**Launches of Phase 34.** Both logs agree with the retained attempts:
+
+| Route | Answered | Outcome |
+| --- | ---: | --- |
+| Local, repair | 3 | All stopped at the evidence follow-up. |
+| Free, repair | 4 | Two invalid evidence requests and two refused proposals. |
+| Free, review | 6 | Four refused by type and two evidence requests. |
+| Local, no confirmed launch | 2 | One timeout and one failure. Neither has an answer. The free route took both. |
+
+**Evidence requests, December 18 to 25.** Five local requests named no range, and two an
+invalid one. On the free route four were invalid and two asked for evidence that could not be supplied.
+All 13 kinds now end in a correction or in an answered request, except evidence
+that the candidate does not have.
+
+**Proposals, December 18 to 25.** Eight returned proposals were not adopted:
+
+| Repair | Reason with the present rules |
+| --- | --- |
+| Phase 17, 4861 | `edit-1:fields-differ` |
+| Phase 17, 4927, 5661 and 8252; Phase 37, 798 | None. They are proposals now. |
+| Phase 17, 5309 | `issues-differ-from-the-assignment` |
+| Phase 17, 8291 | `edit-4:original-text-is-not-in-the-lines` |
+| Phase 37, 280 | `edit-1:lines-and-original-text-missing` |
+
+**Inputs stopped by their size.** The 78 reviews and 27 repairs were built again:
+
+| Work | Sent whole | Split | Not sent |
+| --- | ---: | ---: | ---: |
+| Step reviews | 54 | 22 | 0 |
+| Phase reviews | 0 | 0 | 2 |
+| Repairs with failed tests | 17 | 0 | 0 |
+| Other repairs | 0 | 0 | 10 |
+
+- Seven of the 17 repairs fit the local model. The largest has 38 failed tests and
+  419,963 bytes, and it uses the reserve.
+- Outside the scope are the two Phase reviews of Phase 17. Their diff joins the diffs of the Steps, and
+  its line numbers belong to different candidates. P36-11 or the work on Phase
+  reviews needs the diff of the whole Phase.
+- Outside the scope are also ten repairs without a place in a source. The output of nine names the failed suite
+  and no test, and no report of these runs was kept. One failed in generated source.
+
+### One real case on the installed command
+
+On December 28 and 29, 2026, ordinary work supplied no case for the local and the free
+repair. A retained real case was therefore repeated in a disposable clone: the
+first candidate of P17-16 in Phase 17, with error `E161` for a name that is defined twice in a spec.
+Every repetition used a new Session, the installed command and the ordinary configuration, which has a
+prepaid route. The local deadline was 30 seconds, and the request had 30,872 bytes in runs 3 to 6.
+
+| Run | Local model | Free route | Result |
+| --- | --- | --- | --- |
+| 1 | No answer was requested | Not sent | BSP discovery in the fresh clone stayed unknown. The Session stopped. |
+| 2 | 14 s, refused: `lines-are-outside-the-issued-ranges` | Not sent | The caller got the repair. |
+| 3 | Timeout after 30 s | 5 s, adopted | Compile and test-admission passed. |
+| 4 | 11 s, refused: `original-text-is-not-in-the-lines` | Not sent | The caller got the repair. |
+| 5 | 24 s, refused: `evidence-request-in-completed-result` | Not sent | The caller got the repair. |
+| 6 | 9 s, adopted | Not needed | Compile and test-admission passed. |
+
+- An adopted answer was admitted by the route, admitted as a proposal and applied by the
+  File effect. Both checks then ran on the new candidate.
+- Both adopted repairs are the same edit. It renames the value, but not its one later use.
+  The spec still compiles, because the use now names the method. Its suite is
+  not part of test-admission, and the review did not report it.
+- The three refused local answers were wrong or contradictory. They were not refused for their form only.
+- The free route is not asked after a refused local proposal. Only a timeout, a failure or
+  a request for evidence leads there. The caller gets the repair instead.
+- The review of run 3 was 1,947,683 bytes as one package and went to the caller. It
+  was not divided, because a prepaid route was configured. That is corrected.
+- The review of run 6 was divided into groups of 389,861 and 193,328 bytes and a
+  joining review of 160,320 bytes. All three went to the verified free route and took 40
+  seconds together. The verdict `repair` with one finding was admitted.
+- Making the whole enclosing test editable was measured with five requests for each form and
+  not adopted. The answers took longer and named more wrong lines.
 
 ### Decisions
 

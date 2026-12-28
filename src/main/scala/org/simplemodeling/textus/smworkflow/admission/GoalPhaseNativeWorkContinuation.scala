@@ -6698,7 +6698,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           captured <- ProgramRepair.workC(progress.material)
           input <- NativeWorkflowOperationOutput.workInputC(captured)
           result <- ProgramRepair.proposal(progress, input, d.target.root) match {
-            case None => fallback(Some(progress.notice(step)))
+            case None => fallback(Some(progress.notice(step, Some(input))))
             case Some(proposed) => ProgramRepair.currentC(d, core, progress.material, Vector.empty) match {
               case Consequence.Failure(_) =>
                 _wait_cursor_c(cursor, "The candidate changed after the provider returned. No File effect or alternate repair was started.")
@@ -7394,8 +7394,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
           outcome.reason, Some(evidence), None, facts)
       else
+        // A review that asks for evidence has the same reason in the log as a repair that does.
         GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
-          outcome.status, outcome.reason, evidence, facts)
+          outcome.status, if (outcome.status == "context-request") "provider-context-incomplete" else outcome.reason, evidence, facts)
       if (outcome.status == "configuration-error")
         GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
           "not-evaluated", outcome.reason, Some(evidence), outcome.receipt.map(_.facts))
@@ -7679,8 +7680,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else input.map(_._1).left.map(NativeReviewAttempt.noSendDetail)
         program <- _claude_review_program(core, prompt, text, claudeRoute)
       } yield program
-      binding = unselectedBinding.copy(claudeProgram = claude.toOption,
-        verifiedFreePolicy = Option.when(!codexonly && !unselectedBinding.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
+      routed = NativeReviewAttempt.oversizedBinding(unselectedBinding, oversized,
+        retried = cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
+      binding = routed.copy(claudeProgram = claude.toOption,
+        verifiedFreePolicy = Option.when(!codexonly && !routed.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
       _ <- if (NativeReviewAttempt.automaticReissue(cursor.from) &&
           (choice.isEmpty || !NativeReviewAttempt.automaticReissueBinding(binding)))
         Consequence.configurationInvalid("Automatic daily review reissue requires the typed phase provider runner and an eligible API review selection")
@@ -7696,7 +7699,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       limit <- GoalPhaseApiReview.packageLimitC(core)
       // The complete plan of a divided review is known and kept before its first send.
       divided <- reviewinput.evidence.filter(_ => oversized && selection.exists(_._2) && !binding.dailyOnly.contains(true) &&
-        // A prepaid route can cost money, so it gets no additional send.
+        // A prepaid route can cost money, so it gets no additional send. Only a retry can still be bound to it here.
         !binding.prepaidRouting.contains(true)) match {
         case None => Consequence.success(None)
         case Some(evidence) => GoalPhaseApiReview.splitTokensC(core).flatMap(tokens => if (tokens == 0) Consequence.success(None)
@@ -8559,7 +8562,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _bound_program_repair_c(plan: Prepared, submitted: ContinuationResult[S.Result]) = for {
       progress <- _owned_program_repair(plan).map(Consequence.success).getOrElse(F.invalid("Native completion has no retained program repair"))
       expected <- _program_repair_completion_c(plan, progress)
-      _ <- if (java.util.Objects.equals(expected, submitted)) Consequence.unit
+      answers = progress.completedClaude.flatMap(_.value.outcome.flatMap(_.result)) ++
+        (progress.attempt +: progress.units).flatMap(_.outcome.flatMap(_.result))
+      recorded = ProgramRepair.recordedForms(expected.result.value, answers)
+      _ <- if (recorded.exists(value => java.util.Objects.equals(
+          expected.copy(result = expected.result.copy(value = value)), submitted))) Consequence.unit
         else F.invalid("Program repair completion differs from the retained provider result and File effect")
       applied <- progress.application.map(Consequence.success).getOrElse(F.invalid("Native program repair File application is absent"))
     } yield (progress, applied)

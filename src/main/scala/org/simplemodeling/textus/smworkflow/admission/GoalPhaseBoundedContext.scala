@@ -744,10 +744,14 @@ private[admission] object GoalPhaseBoundedContext {
     prepareFirst(request, if (request.instructions.getBytes(UTF_8).length > localInputBytes) Budget.free(limit)
       else Budget.local.copy(inputBytes = math.min(limit, localInputBytes)))
 
-  /** The smaller budget is tried first, so that the local model can take the input. */
+  /** The smaller budget is tried first, so that the local model can take the input. An input that decides every
+    * condition needs no follow-up, so it may use the reserve when it does not fit otherwise. */
   def prepareRepair(request: FirstRequest, limit: Int): Either[Unfit, FirstInput] = {
     val local = Budget.local.copy(inputBytes = math.min(limit, localInputBytes))
-    prepareFirst(request, local).orElse(prepareFirst(request, Budget.free(limit)))
+    val free = Budget.free(limit)
+    prepareFirst(request, local).orElse(prepareFirst(request, free)).left.flatMap { unfit =>
+      prepareFirst(request, free.copy(reserveBytes = 0)).toOption.filter(decidable).toRight(unfit)
+    }
   }
 
   /** What was decided about the evidence of one input. It is kept with the attempt and holds no source text. */

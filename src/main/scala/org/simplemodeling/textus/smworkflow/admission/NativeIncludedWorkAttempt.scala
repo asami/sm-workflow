@@ -72,6 +72,13 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _unusable_request(outcome: Outcome): Boolean = outcome.status == "returned-unusable" &&
     outcome.reason == "provider-context-incomplete" && outcome.result.isEmpty && responseIdentity(outcome).nonEmpty
 
+  /** The original input can have used all its room. Then nothing can be added to it. */
+  private def _correction_fits(binding: Binding, correction: String): Boolean = {
+    val input = binding.input.hcursor
+    input.get[Int]("maximumBytes").toOption.zip(input.get[String]("issuedPrompt").toOption).forall((maximum, prompt) =>
+      prompt.getBytes(UTF_8).length + correction.getBytes(UTF_8).length <= maximum)
+  }
+
   /** Tells what a request needs. It names no evidence that the first input did not name. */
   private def _request_correction(binding: Binding): Option[String] =
     // A prepaid route can cost money, so it gets no second send.
@@ -90,7 +97,7 @@ private[admission] object NativeIncludedWorkAttempt {
     * evidence, one valid request is answered. */
   private[admission] def sendRounds(binding: Binding, evidence: Json => Option[String])(send: (String, String) => Outcome): Outcome = {
     val first = send("", "")
-    val corrected = Option.when(_unusable_request(first))(_request_correction(binding)).flatten.map(send(correctionSend, _))
+    val corrected = Option.when(_unusable_request(first))(_request_correction(binding)).flatten.filter(_correction_fits(binding, _)).map(send(correctionSend, _))
     val sends = Vector("" -> first) ++ corrected.map(correctionSend -> _)
     val last = sends.last._2
     val addition = Option.when(last.status == "returned-unusable" && last.reason == "provider-context-incomplete")(last.result).flatten.flatMap(evidence)
