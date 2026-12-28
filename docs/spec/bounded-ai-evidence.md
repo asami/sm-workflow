@@ -412,7 +412,9 @@ reviewer, the scope and the verdict rules stay the same.
   again. After a reissue, only the groups without a result are sent.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
 - A prepaid route can cost money. It gets no split, no correction and no
-  additional round.
+  additional round. When a prepaid route is configured, a review that is too large for one
+  input is therefore bound to the verified free routes only, and its groups are sent there.
+  A retry keeps the routes of its first attempt.
 
 ## Evidence requests
 

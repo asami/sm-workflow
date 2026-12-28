@@ -7836,8 +7836,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else input.map(_._1).left.map(NativeReviewAttempt.noSendDetail)
         program <- _claude_review_program(core, prompt, text, claudeRoute)
       } yield program
-      binding = unselectedBinding.copy(claudeProgram = claude.toOption,
-        verifiedFreePolicy = Option.when(!codexonly && !unselectedBinding.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
+      routed = NativeReviewAttempt.oversizedBinding(unselectedBinding, oversized,
+        retried = cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
+      binding = routed.copy(claudeProgram = claude.toOption,
+        verifiedFreePolicy = Option.when(!codexonly && !routed.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
       _ <- if (NativeReviewAttempt.automaticReissue(cursor.from) &&
           (choice.isEmpty || !NativeReviewAttempt.automaticReissueBinding(binding)))
         Consequence.configurationInvalid("Automatic daily review reissue requires the typed phase provider runner and an eligible API review selection")
@@ -7853,7 +7855,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       limit <- GoalPhaseApiReview.packageLimitC(core)
       // The complete plan of a divided review is known and kept before its first send.
       divided <- reviewinput.evidence.filter(_ => oversized && selection.exists(_._2) && !binding.dailyOnly.contains(true) &&
-        // A prepaid route can cost money, so it gets no additional send.
+        // A prepaid route can cost money, so it gets no additional send. Only a retry can still be bound to it here.
         !binding.prepaidRouting.contains(true)) match {
         case None => Consequence.success(None)
         case Some(evidence) => GoalPhaseApiReview.splitTokensC(core).flatMap(tokens => if (tokens == 0) Consequence.success(None)

@@ -223,6 +223,23 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
     }
   }
 
+  "A review that is too large for one input" should {
+    "be divided on the free routes only, also when a prepaid route is configured" in {
+      Given("a review with prepaid routing")
+      val prepaid = _binding.copy(prepaidRouting = Some(true), followupSlotsVersion = None)
+      When("it is too large, fits, or is a retry")
+      val divided = A.oversizedBinding(prepaid, oversized = true, retried = false).copy(verifiedFreePolicy = Some(true))
+      Then("only the first attempt that is too large leaves the prepaid route")
+      divided.usesPrepaidRouting shouldBe false
+      divided.verifiedFree shouldBe true
+      A.codec.decode(A.codec.encode(A.Attempt(divided, None))).map(_.binding) shouldBe Right(divided)
+      A.oversizedBinding(prepaid, oversized = false, retried = false) shouldBe prepaid
+      A.oversizedBinding(prepaid, oversized = true, retried = true) shouldBe prepaid
+      And("a review without prepaid routing is not changed")
+      A.oversizedBinding(_binding, oversized = true, retried = false) shouldBe _binding
+    }
+  }
+
   "A repair that is too large for the room before a follow-up" should {
     import GoalPhaseBoundedContext.{Budget, FirstRequest, decidable, prepareFirst, prepareRepair}
     import WorkflowEvidenceForm.*

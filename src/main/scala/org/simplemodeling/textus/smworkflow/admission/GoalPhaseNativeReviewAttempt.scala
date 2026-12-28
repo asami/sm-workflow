@@ -1681,6 +1681,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case _ => None
   }*)
 
+  /** The binding of a review that is too large for one input. Its groups are additional sends, so they use the
+    * verified free routes only, also when a prepaid route is configured. A retry keeps the routes of its first attempt. */
+  private[admission] def oversizedBinding(binding: Binding, oversized: Boolean, retried: Boolean): Binding =
+    if (oversized && !retried && binding.usesPrepaidRouting) binding.copy(prepaidRouting = None) else binding
+
   private def _valid_binding(binding: Binding): Boolean =
     binding.sourceRevision > 0 && binding.followupSlotsVersion != null && binding.claudeProgram != null &&
       binding.groupedVerifiedFree != null && binding.groupedVerifiedFree.forall(identity) &&
