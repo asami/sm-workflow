@@ -36,6 +36,8 @@ lazy val scalaLintRules: Project = project.in(file("scala-lint-rules"))
     moduleName := "scala-lint-rules",
     version := "0.1.0-SNAPSHOT",
     scalaVersion := "2.13.14",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies ++= Seq(
       "ch.epfl.scala" %% "scalafix-core" % "0.12.1" % Provided,
       "ch.epfl.scala" % "scalafix-interfaces" % "0.12.1" % Provided,
@@ -94,12 +96,16 @@ lazy val prepareScalaToolFixture = taskKey[Unit]("Resolve isolated Scala tool cl
 lazy val scalafmtToolFixture = project.in(file("target/sm-workflow/scala-tool-build/scalafmt"))
   .settings(
     scalaVersion := "2.13.16",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies += "org.scalameta" %% "scalafmt-cli" % "3.8.6",
     publish / skip := true
   )
 lazy val scalafixToolFixture = project.in(file("target/sm-workflow/scala-tool-build/scalafix"))
   .settings(
     scalaVersion := "2.13.14",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies += "ch.epfl.scala" % "scalafix-cli_2.13.14" % "0.12.1",
     publish / skip := true
   )
