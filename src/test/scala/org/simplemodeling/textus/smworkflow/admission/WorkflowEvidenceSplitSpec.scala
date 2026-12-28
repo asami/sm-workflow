@@ -621,11 +621,13 @@ final class RepairEvidenceRequestSpec extends AnyWordSpec with Matchers with Giv
         val named = rows.toVector.zipWithIndex.collect { case ((_, _, true), index) => Disposition(s"issue-$index", "FIXED", "corrected", None) }
         val result = GoalPhaseNativeProgramRepair.withEarlierFixes(issues, named)
         val kept = result.drop(named.size)
+        val submitted = GoalPhaseNativeWork.Result("completed", "summary", Vector.empty, issueReport = Some(GoalPhaseFixIssues.Report(result)))
+        GoalPhaseNativeProgramRepair.namedOnly(submitted).issueReport.map(_.dispositions).contains(named) &&
         result.take(named.size) == named && kept.map(_.issueIdentity) == (if (named.isEmpty) Vector.empty else issues.filter(issue =>
           issue.status == "OPEN" && issue.latestDisposition.contains("FIXED") && !named.exists(_.issueIdentity == issue.identity)).map(_.identity)) &&
           kept.forall(_.rationale.contains("did not judge"))
       })
-      Then("exactly the open issues that were reported FIXED are added, and nothing is added to an empty report")
+      Then("exactly the open issues that were reported FIXED are added, and a record from before this rule stays recognizable")
       outcome.passed shouldBe true
     }
 

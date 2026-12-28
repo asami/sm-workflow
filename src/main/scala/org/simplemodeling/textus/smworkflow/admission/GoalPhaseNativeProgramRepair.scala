@@ -813,7 +813,14 @@ private[admission] object GoalPhaseNativeProgramRepair {
     if (named.isEmpty) named
     else named ++ assigned.filter(issue => issue.status == "OPEN" && issue.latestDisposition.contains("FIXED") &&
       !named.exists(_.issueIdentity == issue.identity)).map(issue => GoalPhaseFixIssues.Disposition(issue.identity, "FIXED",
-        "An earlier repair reported this issue FIXED. This repair kept that report and did not judge the issue again.", None))
+        _kept_fix, None))
+
+  private val _kept_fix = "An earlier repair reported this issue FIXED. This repair kept that report and did not judge the issue again."
+
+  /** The result as it was recorded before earlier reports were kept. Such records name only the issues of the answer. */
+  private[admission] def namedOnly(result: S.Result): S.Result =
+    result.copy(issueReport = result.issueReport.map(report =>
+      report.copy(dispositions = report.dispositions.filterNot(_.rationale == _kept_fix))))
 
   private def _decode_proposal(material: Material, candidate: String, input: S.Request,
     scopedRanges: Vector[GoalPhaseBoundedContext.Range], requireAssigned: Boolean, json: Json): Option[Proposal] = for {
