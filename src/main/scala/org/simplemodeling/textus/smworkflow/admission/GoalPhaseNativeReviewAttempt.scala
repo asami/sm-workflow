@@ -78,6 +78,15 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       "No acceptance condition is issued for this review. Omit acceptance.")
     case CrossedConditions extends CanonicalRejection("missing-and-unexpected-condition-ids",
       "Replace the acceptance conditions with exactly the condition IDs listed for this issued review.")
+    case PhaseSources extends CanonicalRejection("finding-sources-in-phase-review",
+      "This review covers the whole Phase. Omit repairFindingSources.")
+    case FindingSources extends CanonicalRejection("finding-sources-not-admitted",
+      "Give repairFindingSources only with a repair verdict and evaluate every required condition. Each unsatisfied required condition needs one " +
+        "required-condition source, in the order of the conditions, and its finding is exactly the detail of that condition. " +
+        "Every other finding needs a step-purpose source of the issued Step with owned paths.")
+    case Verdict extends CanonicalRejection("verdict-differs-from-conditions",
+      "Accept only when every required condition is satisfied, and without findings. Without repairFindingSources, the findings of a repair " +
+        "verdict are exactly the details of the unsatisfied required conditions, in the order of the conditions.")
   }
 
   private def _rejection_stage_of(outcome: Outcome): Option[ResultRejection] =
@@ -1140,7 +1149,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         else if (public.status == "COMPLETED") _public_result(public) match {
           case Some(result) if selected.exists(!_decided(_, retainedSource, result)) =>
             Outcome("terminated-failure", "review-context-incomplete", receipt)
-          case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)) match {
+          case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)).orElse(_inadmissible(packet, result)) match {
             case None => Outcome("completed", "included-provider-result", receipt, Some(result))
             case reason => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, reason.map(_.wire), retainRejected)
           }
@@ -1207,7 +1216,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     * authorizes admission. The caller must bind the result to its immutable
     * execution claim and candidate before using it. */
   private[admission] def claudeReviewResult(record: Json, attempt: String, continuation: String,
-    criteria: Vector[String]): Either[String, S.Result] = {
+    criteria: Vector[String], kind: Option[String] = None): Either[String, S.Result] = {
     if (!record.isObject || criteria == null) Left("invalid-structured-review")
     else scala.util.Try {
       val public = GoalPhaseApiReview.providerResult(attempt, continuation,
@@ -1216,7 +1225,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       if (public.status != "COMPLETED") Left("public-result")
       else _public_result(public) match {
         case None => Left(_conversion_rejection(public).fold("typed-conversion")(_.wire))
-        case Some(value) => _answer_rejection(value, Some(criteria), unreported = criteria.isEmpty) match {
+        case Some(value) => _answer_rejection(value, Some(criteria), unreported = criteria.isEmpty).orElse(
+          Option.when(kind.contains("ReviewPhase") && value.repairFindingSources.nonEmpty)(CanonicalRejection.PhaseSources)) match {
           case Some(reason) => Left(reason.wire)
           case None => Right(value)
         }
@@ -1397,7 +1407,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           _public_result(value) match {
             case Some(result) if packet.exists(text => io.circe.parser.parse(text).toOption.exists(GoalPhaseApiReview.selectedPackage) &&
               !_decided(text, None, result)) => Outcome("terminated-failure", "review-context-incomplete", receipt)
-            case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)) match {
+            case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)).orElse(_inadmissible(packet, result)) match {
               case None => Outcome("completed", "included-provider-result", receipt, Some(result))
               case detail => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, detail.map(_.wire), retainRejected)
             }
@@ -1880,6 +1890,21 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       Option.when(conditions.exists(c => !_condition_statuses(c.status)))(CanonicalRejection.ConditionStatus)).orElse(
       Option.when(unreported && result.acceptance.nonEmpty)(CanonicalRejection.UnexpectedReport))
   }
+
+  /** An answer that the workflow would refuse later, judged by the same rules with what the package holds. The
+    * answer of a part is no verdict on the whole change, so only the joining review is judged. */
+  private def _inadmissible(packet: Option[String], result: S.Result): Option[CanonicalRejection] = for {
+    issued <- packet.flatMap(io.circe.parser.parse(_).toOption).map(_.hcursor)
+    kind <- issued.get[String]("kind").toOption.filter(Set("ReviewStep", "ReviewPhase"))
+    if !issued.downField("group").focus.exists(_.isObject) && !issued.downField("split").get[String]("role").contains("group")
+    contract = issued.downField("contract")
+    effective <- contract.get[Option[GoalPhaseAcceptanceBoundary.Effective]]("effectiveAcceptance").toOption
+    purpose <- contract.get[Option[GoalPhasePurposeRepair.Contract]]("purposeRepair").toOption
+    if contract.focus.nonEmpty && !GoalPhaseAcceptanceBoundary.admitAnswerC(effective, purpose, kind, result).isSuccess
+  } yield
+    if (result.repairFindingSources.isEmpty) CanonicalRejection.Verdict
+    else if (kind == "ReviewPhase") CanonicalRejection.PhaseSources
+    else CanonicalRejection.FindingSources
 
   /** The package was issued without a condition. Its answer has no report, not even an empty one. */
   private def _unreported(packet: Option[String]): Boolean =

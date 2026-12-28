@@ -751,7 +751,8 @@ private[admission] object ClaudeCode {
       case Execution.Uncertain(_) => Consequence.success(Terminal("uncertain", "unconfirmed", None, None, None, None))
       case Execution.Shared(_) => repairObservationC(scope.program, execution).map { observed =>
         val result = observed.result.flatMap(record =>
-          A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria).toOption)
+          A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria,
+            Some(scope.prior.binding.kind)).toOption)
         val (status, reason) = if (observed.status == "completed") {
           if (result.nonEmpty) ("completed", "typed-review") else ("refused", "invalid-response")
         } else (observed.status, observed.reason)
@@ -768,7 +769,8 @@ private[admission] object ClaudeCode {
         val elapsed = Some(p.elapsedMillis)
         observe(execution) match {
           case Result.Completed(record) =>
-            A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria) match {
+            A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria,
+            Some(scope.prior.binding.kind)) match {
               case Right(value) => Consequence.success(Terminal("completed", "typed-review", Some(value), process, elapsed, Some(0)))
               case Left(_) => Consequence.success(Terminal("refused", "invalid-response", None, process, elapsed, Some(0)))
             }

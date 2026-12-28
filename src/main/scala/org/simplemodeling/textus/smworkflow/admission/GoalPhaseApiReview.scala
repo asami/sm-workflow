@@ -170,7 +170,7 @@ private[smworkflow] object GoalPhaseApiReview {
       "checksReceipt" -> string, "evidence" -> strings, "checkIdentity" -> string, "stream" -> string,
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
   private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false,
-    criteria: Vector[String] = Vector.empty, selected: Boolean = false, reports: Boolean = true): Record = {
+    criteria: Vector[String] = Vector.empty, selected: Boolean = false, reports: Boolean = true, sources: Boolean = true): Record = {
     val strict = criteria.nonEmpty
     val report = if (!strict) acceptance else {
       def choices(values: Vector[String]): Record = Record.dataAuto("type" -> "string", "enum" -> values)
@@ -192,26 +192,29 @@ private[smworkflow] object GoalPhaseApiReview {
       "missingEvidence" -> (if (selected) selectedEvidenceRequest else missingEvidenceRequest))
     val fields = Vector[(String, Any)]("type" -> "object",
       "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance)("acceptance")),
-      "properties" -> Record.dataAuto(properties.filter((name, _) => reports || name != "acceptance")*))
-    Record.dataAuto((fields ++ Option.when(strict || !reports)("additionalProperties" -> false))*)
+      "properties" -> Record.dataAuto(properties.filter((name, _) =>
+        (reports || name != "acceptance") && (sources || name != "repairFindingSources"))*))
+    Record.dataAuto((fields ++ Option.when(strict || !reports || !sources)("additionalProperties" -> false))*)
   }
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private[admission] val includedReviewSchema = reviewSchema(requireAcceptance = false, includedOnly = true)
 
   /** Use the supported object schema for both verdicts and context requests.
     * A context request carries the empty acceptance envelope, never a verdict. */
-  private[admission] def nativeReviewSchema(criteria: Vector[String], selected: Boolean = false): Record =
-    if (criteria.isEmpty && !selected) includedReviewSchema
-    else reviewSchema(requireAcceptance = criteria.nonEmpty, includedOnly = true, criteria = criteria, selected = selected)
+  private[admission] def nativeReviewSchema(criteria: Vector[String], selected: Boolean = false, sources: Boolean = true): Record =
+    if (criteria.isEmpty && !selected && sources) includedReviewSchema
+    else reviewSchema(requireAcceptance = criteria.nonEmpty, includedOnly = true, criteria = criteria, selected = selected, sources = sources)
 
   /** The result form that belongs to one encoded package. A package that lists its conditions and has none offers no
-    * acceptance report, because every reported condition would be refused. */
+    * acceptance report, because every reported condition would be refused. Only a Step review has sources of findings. */
   private[admission] def packageReviewSchema(packet: String): Record = {
     val criteria = coverageCriteria(packet)
-    val selected = io.circe.parser.parse(packet).toOption.exists(selectedPackage)
+    val parsed = io.circe.parser.parse(packet).toOption
+    val selected = parsed.exists(selectedPackage)
+    val sources = !parsed.exists(value => field(value, "kind").asString.contains("ReviewPhase"))
     if (criteria.exists(_.isEmpty))
-      reviewSchema(requireAcceptance = false, includedOnly = true, selected = selected, reports = false)
-    else nativeReviewSchema(criteria.getOrElse(Vector.empty), selected)
+      reviewSchema(requireAcceptance = false, includedOnly = true, selected = selected, reports = false, sources = sources)
+    else nativeReviewSchema(criteria.getOrElse(Vector.empty), selected, sources)
   }
 
   private def normalized(s: String): Consequence[Json] =

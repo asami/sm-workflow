@@ -141,10 +141,22 @@ private[smworkflow] object GoalPhaseAcceptanceBoundary {
   private def _admit_c(plan: GoalPhaseOrderedProgression.Plan, kind: String,
     result: GoalPhaseNativeWork.Result, typed: Boolean): Consequence[Unit] = for {
     _ <- savedPlanC(plan)
+    _ <- _admit_report_c(plan.effectiveAcceptance, kind, result, typed)
+  } yield ()
+
+  /** The same rules for a new answer, read from what its package was issued with. */
+  def admitAnswerC(effective: Option[Effective], purpose: Option[GoalPhasePurposeRepair.Contract], kind: String,
+    result: GoalPhaseNativeWork.Result): Consequence[Unit] = for {
+    _ <- GoalPhasePurposeRepair.admitSourcesC(kind, purpose, effective, result)
+    _ <- _admit_report_c(effective, kind, result, result.repairFindingSources.nonEmpty)
+  } yield ()
+
+  private def _admit_report_c(effective: Option[Effective], kind: String,
+    result: GoalPhaseNativeWork.Result, typed: Boolean): Consequence[Unit] = for {
     _ <- _check(Set("ImplementStep", "RepairStep", "ReviewStep", "ReviewPhase")(kind) &&
       result != null && result.acceptance != null && result.repairFindingSources != null &&
       (typed || result.repairFindingSources.isEmpty), "assigned kind or result report option is invalid")
-    _ <- plan.effectiveAcceptance match {
+    _ <- effective match {
       case None => _check(result.acceptance.isEmpty, "unconfigured Plan cannot claim an acceptance report")
       case Some(boundary) =>
         val conditions = applicable(boundary, kind)

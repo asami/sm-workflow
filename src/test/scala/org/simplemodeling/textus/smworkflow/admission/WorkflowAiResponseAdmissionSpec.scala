@@ -132,6 +132,46 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
       _reason(status) should not be empty
     }
 
+    "be refused at once when the workflow could not admit it later" in {
+      Given("a Step review and a Phase review with one required condition and its issued package")
+      def _issued_(kind: String, split: Option[String] = None): String = _json(_packet(Vector("AC-01"))).mapObject(o =>
+        split.fold(o)(role => o.add("split", Json.obj("role" -> role.asJson))).add("kind", kind.asJson).add("contract", Json.obj(
+          "effectiveAcceptance" -> Json.obj("usage" -> Json.Null, "conditions" -> Json.arr(Json.obj("identity" -> "AC-01".asJson,
+            "scope" -> "all".asJson, "required" -> true.asJson, "description" -> "It works".asJson, "source" -> "adopted".asJson))),
+          "purposeRepair" -> (if (kind == "ReviewStep") Json.obj("identity" -> GoalPhasePurposeRepair.identity.asJson, "stepIdentity" -> "step".asJson,
+            "purpose" -> "Do it".asJson, "ownedPaths" -> Vector("src/Order.scala").asJson) else Json.Null)))).noSpaces
+      def _verdict_(record: Json, status: String): Json = _with(record, "acceptance" -> _report(_condition("AC-01", status)))
+      def _answer_(record: Json, status: String, kind: String, split: Option[String] = None): A.Outcome =
+        _judge(_verdict_(record, status), Vector("AC-01"), packet = Some(_issued_(kind, split)))
+      val sourced = _repair("HYGIENE")
+      val plain = sourced.mapObject(_.remove("repairFindingSources"))
+      When("a verdict breaks a rule of the later admission")
+      val refused = Vector(
+        _answer_(sourced, "satisfied", "ReviewPhase") -> ("finding-sources-in-phase-review" -> "Omit repairFindingSources"),
+        _answer_(sourced, "unsatisfied", "ReviewStep") -> ("finding-sources-not-admitted" -> "required-condition source"),
+        _answer_(plain, "satisfied", "ReviewPhase") -> ("verdict-differs-from-conditions" -> "exactly the details"),
+        _answer_(_accept, "unsatisfied", "ReviewStep") -> ("verdict-differs-from-conditions" -> "Accept only when"))
+      Then("it is no result, and its correction names the rule")
+      refused.foreach { case (outcome, (reason, correction)) =>
+        outcome.result shouldBe None
+        _reason(outcome) shouldBe Some(reason)
+        _correction(outcome) should include (correction)
+      }
+      And("the verdicts that keep the rules are results")
+      _answer_(sourced, "satisfied", "ReviewStep").status shouldBe "completed"
+      _answer_(_with(plain, "findings" -> Vector("The check passed").asJson), "unsatisfied", "ReviewPhase").status shouldBe "completed"
+      _answer_(_accept, "satisfied", "ReviewPhase").status shouldBe "completed"
+      And("the answer of one part is left to the review that joins the parts")
+      _answer_(plain, "satisfied", "ReviewPhase", Some("group")).status shouldBe "completed"
+      And("the form of a Phase review does not offer the sources")
+      def _offers_(kind: String): Boolean = _json(GoalPhaseApiReview.packageReviewSchema(_issued_(kind)).toJsonStringC.toOption.get)
+        .hcursor.downField("properties").downField("repairFindingSources").succeeded
+      _offers_("ReviewStep") shouldBe true
+      _offers_("ReviewPhase") shouldBe false
+      A.claudeReviewResult(_verdict_(sourced, "satisfied"), "attempt", "work", Vector("AC-01"), Some("ReviewPhase")) shouldBe
+        Left("finding-sources-in-phase-review")
+    }
+
     "have no report on conditions when none was issued" in {
       Given("answers to a review without an issued condition")
       val statuses = Vector("satisfied", "unsatisfied", "not-evaluated")
