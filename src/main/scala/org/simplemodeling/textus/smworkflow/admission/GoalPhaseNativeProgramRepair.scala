@@ -817,10 +817,16 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   private val _kept_fix = "An earlier repair reported this issue FIXED. This repair kept that report and did not judge the issue again."
 
-  /** The result as it was recorded before earlier reports were kept. Such records name only the issues of the answer. */
-  private[admission] def namedOnly(result: S.Result): S.Result =
-    result.copy(issueReport = result.issueReport.map(report =>
+  /** The forms in which this result can have been recorded. Older records name only the issues of the answer, and
+    * they hold the acceptance report of the answer even when no condition applies to the repair. */
+  private[admission] def recordedForms(result: S.Result, answer: Option[Json]): Vector[S.Result] = {
+    val named = result.copy(issueReport = result.issueReport.map(report =>
       report.copy(dispositions = report.dispositions.filterNot(_.rationale == _kept_fix))))
+    val reported = answer.flatMap(_.hcursor.get[GoalPhaseAcceptanceBoundary.Report]("acceptance").toOption)
+    val forms = Vector(result, named).distinct
+    forms ++ reported.filter(_ => result.acceptance.isEmpty).toVector.flatMap(report =>
+      forms.map(_.copy(acceptance = Some(report))))
+  }
 
   private def _decode_proposal(material: Material, candidate: String, input: S.Request,
     scopedRanges: Vector[GoalPhaseBoundedContext.Range], requireAssigned: Boolean, json: Json): Option[Proposal] = for {

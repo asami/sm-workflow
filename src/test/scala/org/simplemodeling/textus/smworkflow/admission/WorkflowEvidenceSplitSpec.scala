@@ -622,7 +622,12 @@ final class RepairEvidenceRequestSpec extends AnyWordSpec with Matchers with Giv
         val result = GoalPhaseNativeProgramRepair.withEarlierFixes(issues, named)
         val kept = result.drop(named.size)
         val submitted = GoalPhaseNativeWork.Result("completed", "summary", Vector.empty, issueReport = Some(GoalPhaseFixIssues.Report(result)))
-        GoalPhaseNativeProgramRepair.namedOnly(submitted).issueReport.map(_.dispositions).contains(named) &&
+        val report = GoalPhaseAcceptanceBoundary.Report(Vector.empty, Vector("not used"))
+        val answer = Json.obj("acceptance" -> report.asJson)
+        val older = submitted.copy(acceptance = Some(report), issueReport = Some(GoalPhaseFixIssues.Report(named)))
+        val forms = GoalPhaseNativeProgramRepair.recordedForms(submitted, Some(answer))
+        forms.head == submitted && forms.contains(older) && !forms.contains(older.copy(summary = "another")) &&
+        !GoalPhaseNativeProgramRepair.recordedForms(submitted, None).exists(_.acceptance.nonEmpty) &&
         result.take(named.size) == named && kept.map(_.issueIdentity) == (if (named.isEmpty) Vector.empty else issues.filter(issue =>
           issue.status == "OPEN" && issue.latestDisposition.contains("FIXED") && !named.exists(_.issueIdentity == issue.identity)).map(_.identity)) &&
           kept.forall(_.rationale.contains("did not judge"))
