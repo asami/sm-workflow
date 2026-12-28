@@ -572,6 +572,8 @@ An answer passes four points. Only the last one makes it an adopted result.
 - An answer of the free allowance can ask for evidence, but the provider does not keep that
   answer. The second send then has the complete input and the evidence, and again only the
   verified free allowance may serve it.
+- A second send needs the tokens of the first. The daily route reports only the observed total,
+  and that total is enough. An estimate, or parts that disagree with their total, is not.
 
 **Reasons of a review.** Before P36-10 every failed conversion had the one reason
 `typed-conversion`, and its correction named no field.

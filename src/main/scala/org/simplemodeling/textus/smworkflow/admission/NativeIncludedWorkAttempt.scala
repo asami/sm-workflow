@@ -466,6 +466,17 @@ private[admission] object NativeIncludedWorkAttempt {
       (more, extra) <- _send_usage(facts)
     } yield (in + more, out + extra) }
 
+  private def _repairTokens(outcome: Outcome): Option[Long] = {
+    val sends = outcome.earlier.toVector.flatten.map(_.evidence) :+ outcome.evidence
+    val counted = sends.flatMap(_.flatMap(WorkflowAiDispatch.reportedTokens))
+    Option.when(counted.size == sends.size)(counted.sum)
+  }
+
+  private[admission] def repairCombinedTokens(value: RepairFollowup): Option[Long] = for {
+    first <- _repairTokens(value.firstOutcome)
+    second <- value.result.flatMap(_repairTokens)
+  } yield first + second
+
   private def _send_usage(facts: Option[Json]): Option[(Long, Long)] = for {
     evidence <- facts
     in <- evidence.hcursor.get[String]("ai.usage.input_tokens").toOption.flatMap(_.toLongOption).filter(_ >= 0)
@@ -478,7 +489,7 @@ private[admission] object NativeIncludedWorkAttempt {
   private[admission] def repairFirstUsageKnown(value: RepairFollowup): Boolean =
     validRepairFollowup(value) && value.phase == "intent" && value.firstOutcome.status == "returned-unusable" &&
       value.firstOutcome.reason == "provider-context-incomplete" && responseIdentity(value.firstOutcome).nonEmpty &&
-      _repairUsage(value.firstOutcome).nonEmpty
+      _repairTokens(value.firstOutcome).nonEmpty
 
   private val _range_request_refusal = "repair.followup.range-refusal"
   private val _range_refusals = Set("followup-requested-ranges-missing", "followup-requested-ranges-invalid",

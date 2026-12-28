@@ -7123,9 +7123,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       prompt = _ordinary_daily_repair_prompt(first.binding, current, material, completed, generic.scope, decision, limit, core)
       terminal <- if (IncludedAttempt.interrupted(outcome)) Consequence.success(current)
         else _daily_repair_slot_c(source, core, first.binding, current, material, "repair-daily-1", prompt, step, request, limit)
-      detail = IncludedAttempt.repairCombinedUsage(completed).fold(IncludedAttempt.summary(first)) { (in, out) =>
-        IncludedAttempt.summary(first) + s" Combined input tokens=$in, output tokens=$out."
-      }
+      detail = IncludedAttempt.summary(first) + IncludedAttempt.repairCombinedUsage(completed)
+        .map((in, out) => s" Combined input tokens=$in, output tokens=$out.")
+        .orElse(IncludedAttempt.repairCombinedTokens(completed).map(total => s" Combined total tokens=$total.")).getOrElse("")
       wait <- F.waitC(terminal.record, "Native program repair provider outcome retained", detail)
       result <- _after_native_c(source, cursor, wait, core)
     } yield result
@@ -7953,9 +7953,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             event, code, Some(resultref))
         }
       }
-      detail = combined.fold(followupOutcome.reason) { (in, out) =>
-        followupOutcome.reason + s"; combined input tokens=$in, output tokens=$out"
-      }
+      detail = followupOutcome.reason + combined.map((in, out) => s"; combined input tokens=$in, output tokens=$out")
+        .orElse(NativeReviewAttempt.combinedFollowupTokens(completedFollowup).map(total => s"; combined total tokens=$total")).getOrElse("")
       result <- F.waitC(finalSaved, "Native review route retained", detail).flatMap(_after_native_c(source, cursor, _, core))
     } yield result
 

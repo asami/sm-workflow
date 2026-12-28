@@ -188,6 +188,12 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
       val inconsistent = withUsage.copy(receipt = withUsage.receipt.map(r => r.copy(facts = r.facts.mapObject(
         _.add("ai.usage.total_tokens", Json.fromString("15"))))))
       assert(GoalPhaseNativeReviewAttempt.followupPrompt(inconsistent, Right(material), originalPrompt, 100000) == Left("followup-first-usage-unavailable"))
+      val totalonly = first.copy(receipt = Some(receipt.copy(facts = receipt.facts.mapObject(
+        _.add("ai.usage.total_tokens", Json.fromString("15")).add("ai.usage.total_tokens_source", Json.fromString("observed"))))))
+      GoalPhaseNativeReviewAttempt.followupPrompt(totalonly, Right(material), originalPrompt, 100000).isRight shouldBe true
+      val estimated = totalonly.copy(receipt = totalonly.receipt.map(r => r.copy(facts = r.facts.mapObject(
+        _.add("ai.usage.total_tokens_source", Json.fromString("estimated"))))))
+      GoalPhaseNativeReviewAttempt.followupPrompt(estimated, Right(material), originalPrompt, 100000) shouldBe Left("followup-first-usage-unavailable")
       val omitted = GoalPhaseNativeReviewAttempt.followupResult(intent, GoalPhaseNativeReviewAttempt.skippedFollowup(first)).toOption.get
       assert(omitted.binding.continuation == binding.continuation && omitted.first == first)
       assert(omitted.second.exists(_.reason == "followup-not-configured"))

@@ -483,7 +483,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   /** The tokens of all sends of one outcome. `None` tells that a send did not report them. */
   private[admission] def usedTokens(value: Outcome): Option[Long] = {
     val sends = value.earlier.toVector.flatten.map(_.receipt) :+ value.receipt
-    val counted = sends.flatMap(_.flatMap(_usage)).map((in, out) => in + out)
+    val counted = sends.flatMap(_.flatMap(receipt => WorkflowAiDispatch.reportedTokens(receipt.facts)))
     Option.when(counted.size == sends.size)(counted.sum)
   }
 
@@ -498,12 +498,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     _ <- scala.util.Try(Math.addExact(input, output)).toOption
   } yield (input, output)
 
+  private[admission] def combinedFollowupTokens(value: FollowupCheckpoint): Option[Long] = for {
+    first <- usedTokens(value.first)
+    second <- value.second.flatMap(usedTokens)
+  } yield first + second
+
   /** Prepare one bounded second call, retaining the complete initial prompt.
     * The producer still owns the separate allowance and per-call admission. */
   private[admission] def followupPrompt(first: Outcome, material: Either[String, String],
     originalPrompt: String, limit: Int, retainedByProvider: Boolean = false): Either[String, String] = {
     if (first.status != "context-request") Left("followup-not-required")
-    else if (first.receipt.flatMap(_usage).isEmpty) Left("followup-first-usage-unavailable")
+    else if (first.receipt.flatMap(receipt => WorkflowAiDispatch.reportedTokens(receipt.facts)).isEmpty) Left("followup-first-usage-unavailable")
     else material.left.map { reason =>
       if (_source_followup_failures(reason)) reason else "followup-evidence-unavailable"
     }.flatMap { text =>

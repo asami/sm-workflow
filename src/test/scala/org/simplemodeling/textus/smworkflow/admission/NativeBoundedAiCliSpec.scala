@@ -176,8 +176,10 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
           "attempts" -> Json.arr(Json.obj("attempt_id" -> "route-1".asJson, "route" -> route.asJson,
             "disposition" -> "completed".asJson, "receipt" -> observed.asJson)))
         AiRecordResponse(answer, observed.get("ai.execution.model"), metadata ++ observed ++ Map(
-          "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> attempts.noSpaces,
-          "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13"))
+          "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> attempts.noSpaces) ++
+          // The daily route reports only the total of its tokens.
+          (if (route == "openai-daily") Map("ai.usage.total_tokens" -> "21", "ai.usage.total_tokens_source" -> "observed")
+            else Map("ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13")))
       }
 
       private def _packet_(prompt: String): io.circe.HCursor = {
