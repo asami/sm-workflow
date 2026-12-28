@@ -183,6 +183,106 @@ final class WorkflowEvidenceBaselineSpec extends AnyWordSpec with Matchers with 
     }
   }
 
+  private val _start = java.time.Instant.parse("2026-12-12T00:00:00Z")
+  private def _event(opportunity: String, event: String, reason: String, second: Int, route: String = "included-ai",
+    continuation: Option[String] = None, attempt: Option[String] = None, session: String = "s"): B.RouteEvent =
+    B.RouteEvent(session, opportunity, continuation, attempt, "tree", route, event, reason, _start.plusSeconds(second))
+  private def _work(revision: Long, tried: Vector[String] = Vector.empty, reason: Option[String] = None, session: String = "s"): B.RetainedWork =
+    B.RetainedWork(session, s"repair:$revision", B.WorkKind.RepairStep, "tree", revision, tried, reason)
+  private def _launched(opportunity: String, attempt: String, second: Int, answered: Boolean = true): Vector[B.RouteEvent] = Vector(
+    _event(opportunity, "launched", "provider-receipt-confirmed", second, "openai-daily", attempt = Some(attempt)),
+    _event(opportunity, "route-result", if (answered) "completed" else "failed", second, "openai-daily", attempt = Some(attempt)))
+
+  "The joined records" should {
+    "count an opportunity once and keep the attempts of a reissue apart" in {
+      Given("a request that was sent, its reissue and a check that led to two repairs")
+      val works = Vector(_work(5, Vector("review:1")), _work(8, Vector("repair:7")), _work(12, Vector("repair:11")))
+      val events = _launched("review:1", "a", 1) ++ _launched("repair:5", "b", 2) ++ Vector(
+        _event("check:6", "not-dispatched", "ranges-invalid", 3, attempt = Some("repair:7")),
+        _event("check:6", "not-dispatched", "runner-unavailable", 4, attempt = Some("repair:11")))
+
+      When("the rows are joined with the retained work")
+      val found = B.reconcile(events, works)
+
+      Then("both launches belong to one work, and each repair has its own refusal")
+      found.joined.map(_.opportunities) shouldBe Vector(Vector("repair:5", "review:1"), Vector("check:6"), Vector("check:6"))
+      found.joined.map(_.launches.map(_.attempt)) shouldBe Vector(Vector("a", "b"), Vector.empty, Vector.empty)
+      found.joined.map(_.reason) shouldBe Vector(None, Some("ranges-invalid"), Some("runner-unavailable"))
+      found.unmatched shouldBe Vector.empty
+    }
+
+    "give the same result for repeated and reordered rows, and lose no work and no row" in {
+      val event = for {
+        opportunity <- Gen.oneOf("repair:1", "repair:2", "check:3", "other:4")
+        continuation <- Gen.option(Gen.oneOf("repair:1", "repair:2", "repair:9"))
+        attempt <- Gen.option(Gen.oneOf("a", "b", "c"))
+        (name, reason) <- Gen.oneOf("launched" -> "x", "route-result" -> "completed", "not-dispatched" -> "r1", "result" -> "r2")
+        route <- Gen.oneOf("included-ai", "openai-daily")
+        second <- Gen.choose(0, 1000000)
+      } yield _event(opportunity, name, reason, second, route, continuation, attempt)
+      val works = Vector(_work(1), _work(2, Vector("a")), _work(9, Vector("b", "check:3")))
+      val property = Prop.forAll(Gen.listOf(event).map(_.distinctBy(_.at).toVector), Gen.long) { (events, seed) =>
+        val found = B.reconcile(events, works)
+        val again = B.reconcile(new scala.util.Random(seed).shuffle(events ++ events), works.reverse)
+        val unmatched = events.filter(e => found.unmatched.contains(e.session -> e.opportunity)).size
+        again.joined == found.joined && again.unmatched == found.unmatched && again.silences == found.silences &&
+          again.repeated == events.size && found.repeated == 0 && found.joined.map(_.work) == works &&
+          found.joined.map(_.events).sum + unmatched == events.size
+      }
+      Test.check(Test.Parameters.default.withMinSuccessfulTests(200), property).passed shouldBe true
+    }
+
+    "show the works for which the log has no row" in {
+      Given("retained work before, between and after the events of its Session, and a Session without a log")
+      val works = Vector(_work(1), _work(2), _work(3), _work(4), _work(5), _work(6), _work(1, session = "t"))
+      val events = Vector(_event("repair:2", "not-dispatched", "r", 10), _event("repair:5", "not-dispatched", "r", 50))
+
+      When("the rows are joined")
+      val found = B.reconcile(events, works)
+
+      Then("each interval has its limits and its works, and an open limit stays open")
+      val second = Some(_start.plusSeconds(10))
+      val fifth = Some(_start.plusSeconds(50))
+      found.silences shouldBe Vector(
+        B.Silence("s", None, second, Vector("repair:1")),
+        B.Silence("s", second, fifth, Vector("repair:3", "repair:4")),
+        B.Silence("s", fifth, None, Vector("repair:6")),
+        B.Silence("t", None, None, Vector("repair:1")))
+    }
+
+    "prefer the first specific refusal and recover a reason that the log lost" in {
+      val scope = "incomplete-context: no finite scope"
+      val works = Vector(_work(1, reason = Some(scope)), _work(2, reason = Some("later")), _work(3), _work(4))
+      val found = B.reconcile(Vector(
+        _event("repair:1", "not-dispatched", B.unclassifiedReason, 1),
+        _event("repair:2", "not-dispatched", "provider-context-incomplete", 1),
+        _event("repair:2", "not-dispatched", "runner-unavailable", 2),
+        _event("repair:3", "not-dispatched", B.unclassifiedReason, 1),
+        _event("repair:4", "result", "included-provider-result", 1)), works).joined
+      found.map(_.reason) shouldBe Vector(Some(scope), Some("provider-context-incomplete"), Some(B.unclassifiedReason), None)
+      found.map(_.lostInLog) shouldBe Vector(true, false, false, false)
+      found(1).reasons shouldBe Vector("provider-context-incomplete", "runner-unavailable")
+    }
+
+    "keep Sessions apart and show an AI opportunity without a work" in {
+      val found = B.reconcile(Vector(
+        _event("repair:1", "not-dispatched", "r", 1, session = "t"),
+        _event("review:7", "launched", "x", 2, "openai-daily"),
+        _event("check:8", "completed", "tool", 3, "sbt")), Vector(_work(1)))
+      found.joined.map(_.events) shouldBe Vector(0)
+      found.unmatched shouldBe Vector("s" -> "review:7", "t" -> "repair:1")
+    }
+
+    "report the total usage only when every launched attempt was settled" in {
+      val launches = Vector("a", "b", "a").map(B.Launch(_, "openai-daily", true))
+      val open = B.usage(launches, Vector("a" -> 10L, "z" -> 5L))
+      open shouldBe B.Usage(Vector("a"), Vector("b"), Vector("z"), 10L)
+      open.total shouldBe None
+      B.usage(launches, Vector("a" -> 10L, "b" -> 7L)).total shouldBe Some(17L)
+      B.usage(Vector.empty, Vector.empty).total shouldBe Some(0L)
+    }
+  }
+
   "The paired compiler cases" should {
     "cover both compile checks, each with a local cause and a shared definition" in {
       B.uncovered(_cases) shouldBe Vector.empty

@@ -575,9 +575,59 @@ private[smworkflow] object WorkflowAiDispatch {
       case Descriptor.Facet.Operation(name) if _conclusion_codes(name) => name
     }.getOrElse("unclassified")
 
-  /** Preserve ordered causal codes without copying provider messages or prompts. */
-  def conclusionEvidence(value: Conclusion): Json = Json.obj("conclusionCauses" -> Json.fromValues(
-    value.causes.map(cause => Json.obj("code" -> Json.fromString(_cause_code(cause))))))
+  /** Preserve ordered causal codes without copying provider messages or prompts. A failure whose code is not known
+    * also keeps what `unknownCause` reads. A confirmed refusal before any dispatch keeps its exact form. */
+  def conclusionEvidence(value: Conclusion): Json = {
+    val causes = value.causes.toVector
+    val codes = causes.map(_cause_code)
+    val evidence = Json.obj("conclusionCauses" -> Json.fromValues(codes.map(code => Json.obj("code" -> Json.fromString(code)))))
+    val unknown = codes.indexOf(_unclassified)
+    if (unknown < 0 || preparationCodesNotDispatched(codes)) evidence
+    else _unknown_facts(causes(unknown)).foldLeft(evidence) { case (json, (key, fact)) =>
+      json.mapObject(_.add(key, Json.fromString(fact)))
+    }
+  }
+
+  /** What is kept of the first cause without a known code. `stage` is the first known operation that reported it, or
+    * `unclassified`. `code` comes from its taxonomy and is equal for equal kinds of failure. `reference` is equal for the
+    * same message, which itself stays private, so that repeated failures can be matched. */
+  final case class UnknownCause(stage: String, code: String, reference: String)
+
+  /** Reads the unknown cause of kept evidence. Evidence that is older, changed or has only known codes has none. */
+  def unknownCause(evidence: Json): Option[UnknownCause] = {
+    val cursor = evidence.hcursor
+    val codes = cursor.get[Vector[Json]]("conclusionCauses").toOption.toVector.flatten.flatMap(_.hcursor.get[String]("code").toOption)
+    for {
+      unknown <- Option(codes.indexOf(_unclassified)).filter(_ >= 0)
+      stage = codes.drop(unknown + 1).find(_ != _unclassified).getOrElse(_unclassified)
+      if _conclusion_codes(stage)
+      category <- cursor.get[String](_category_fact).toOption.filter(_unknown_code.matches)
+      symptom <- cursor.get[String](_symptom_fact).toOption.filter(_unknown_code.matches)
+      detail <- cursor.get[String](_kind_fact).toOption
+      (kind, reference) <- detail match {
+        case _unknown_detail(kind, reference) => Some(kind -> reference)
+        case _ => None
+      }
+    } yield UnknownCause(stage, Vector(category, symptom, kind).mkString("."), reference)
+  }
+
+  // The retained receipts of a review admit these facts and no others, so the kind and the reference share one fact.
+  private def _unknown_facts(cause: Conclusion): Vector[(String, String)] = {
+    val observation = cause.observation
+    def _name_(value: String): String = value.replaceAll("[^A-Za-z0-9_-]", "-").take(64)
+    val category = _name_(observation.taxonomy.category.name)
+    val symptom = _name_(observation.taxonomy.symptom.name)
+    val kind = observation.cause.kind.fold("unspecified")(value => _name_(value.name))
+    val text = Vector(category, symptom, kind, observation.getMessage.getOrElse("")).mkString("\n")
+    val digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8)))
+    Vector(_category_fact -> category, _symptom_fact -> symptom, _kind_fact -> (kind + " diagnostic:" + digest.take(16)))
+  }
+  private val _category_fact = "taxonomyCategory"
+  private val _symptom_fact = "taxonomySymptom"
+  private val _kind_fact = "causeKind"
+  private val _unknown_code = "[A-Za-z0-9_-]{1,64}".r
+  private val _unknown_detail = "([A-Za-z0-9_-]{1,64}) (diagnostic:[0-9a-f]{16})".r
+  private val _unclassified = "unclassified"
 
   /** Executes an already selected record request without modifying its wire
     * shape or adding selection and admission to legacy compatibility calls. */

@@ -332,6 +332,15 @@ Add the December 18–25 cohort frozen in P36-01:
 78 reviews and 27 repairs stopped by size, and 22 repairs that were sent
 without an adopted result. This cohort is the baseline for later comparison.
 
+The results are in [Joined records](../spec/bounded-ai-evidence.md#joined-records).
+P36-08 receives three points from them:
+
+1. Keep the reason "no finite candidate scope" in the log, and split an absent
+   scope from one that is too large.
+2. Name the failed stage of a reference of delegated work, and add the missing
+   case of a repair with an unavailable reference.
+3. Keep the reason of a refused proposal in the log.
+
 ### P36-08 — Separate route eligibility from payload construction
 
 Build a shared description of the work and its required evidence. Evaluate

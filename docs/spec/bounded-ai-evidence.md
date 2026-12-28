@@ -3,9 +3,10 @@
 This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
 the shared form (P36-06), the baselines (P36-01), the selection of evidence
-(P36-02), its sufficiency and size limits (P36-03), and its use by the
-workflows (P36-04). Routing, splitting and the adoption of answers follow in
-later Steps.
+(P36-02), its sufficiency and size limits (P36-03), its use by the workflows
+(P36-04), the replay without sending (P36-05), and the joined records of
+earlier requests (P36-07). Routing, splitting and the adoption of answers
+follow in later Steps.
 
 ## Shared form
 
@@ -403,8 +404,8 @@ that constant was larger.
 In real work, all 78 reviews and 27 repairs stopped because of their size. The
 present ordinary request, which does not contain the selected evidence, fits
 the free route for four of the repairs (240,340 to 450,444 bytes). That is no
-gain: its only source lines come from a warning about `build.sbt`, and it does not
-show the failure. Three of the four now get selected evidence.
+gain: its only source lines come from a warning about `build.sbt`. It has the output
+of the failed check, but no source of the failure. Three of the four now get selected evidence.
 
 | Cases | Local model | Free route | Free route with one follow-up | Split | Outside |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -435,7 +436,7 @@ The smallest, median and largest complete input in bytes:
 | Cases that fit | Smallest | Median | Largest |
 | --- | ---: | ---: | ---: |
 | 41 Step reviews, free route | 141,192 | 314,070 | 388,712 |
-| 16 repairs with failed tests, free route | 113,755 | 167,638 | 363,048 |
+| 16 repairs with failed tests, free route | 113,755 | 193,864 | 363,048 |
 | 11 failed compilations, local model | 34,916 | 60,536 | 66,731 |
 
 ### What widens the scope
@@ -507,14 +508,16 @@ evidence finds as much as a review with the complete repository.
 Other repairs were sent with the earlier bounded ranges and are in no cohort above:
 
 - December 18 to 25: 22 repairs were sent, and none was adopted. In 13 the
-  follow-up failed, and nine have no recorded reason. Tokens and time were not
-  collected here.
+  follow-up failed: six requested invalid ranges, five requested none and two
+  had no evidence for the request. Eight proposals were refused, and one call
+  failed at the provider. The log has no reason for these nine. The issued work
+  has it. Tokens and time were not collected here.
 - Phase 36: eight repairs were sent by the installed command, which does not have the
   selection yet. One was accepted.
 
 | Repair | Request bytes | Route | Provider seconds | Tokens | Result |
 | --- | ---: | --- | ---: | ---: | --- |
-| P36-01, 106 | 69,134 | Local | 29.1 | not kept | Not admitted |
+| P36-01, 122 | 69,134 | Local | 29.1 | not kept | Not admitted |
 | P36-01, 167 | 81,225 | Local | 23.4 | 21,042 | Not admitted |
 | P36-01, 217 | 267,280 | Free | 8.8 | 73,839 | Accepted |
 | P36-01, 308 | 271,112 | Free | 32.0 | 76,741 | Not admitted |
@@ -619,6 +622,121 @@ eleven form the paired cases. Later comparisons use the same identities.
 
 BSP discovery bound none of these eleven. One was refused before the start, four
 found a changed workspace and six had no registered connection.
+
+## Joined records
+
+One request leaves rows in the opportunity log, issued work in the Session and
+a settlement in the allowance ledger. `WorkflowEvidenceBaseline.reconcile` joins
+the first two, and `WorkflowEvidenceBaseline.usage` the third.
+
+- A row belongs to the work that it names. Otherwise it belongs to the first
+  work that calls its request or attempt tried before. A row that names no work
+  follows the first other row of its opportunity.
+- Equal rows count once. A reissue adds an opportunity and an attempt to the
+  same work, and the number of works stays the same.
+- The first refusal explains a work. If the log has only the general label
+  `provider-reason-unclassified`, the reason in the issued work is used.
+- An opportunity without a work and works without a row are listed. The works
+  without a row are shown with the last time before them and the first after.
+- The total usage is known only if every launched attempt was settled.
+  A settlement without an attempt is listed apart.
+
+### Phase 34
+
+All 25 reviews and 29 repairs have rows, and every opportunity has its work.
+
+| Reason that a work went to the caller | Reviews | Repairs |
+| --- | ---: | ---: |
+| Complete input too large | 21 | |
+| Answer refused by its type | 2 | |
+| Requested evidence not available | 2 | |
+| No finite scope for a review finding | | 14 |
+| Kind of work not supported | | 7 |
+| Context incomplete after the first answer | | 5 |
+| Proposal refused | | 2 |
+| Worktree outside the scope | | 1 |
+
+- The log calls 16 of the repairs and two reviews unclassified. The reviews are
+  the two whose requested evidence was not available. 14 of the repairs have the reason
+  `incomplete-context: review finding has no finite candidate scope within the
+  package limit` in their issued work. `GoalPhaseRepairExecutionLog` knows three
+  other texts of this kind and not this one. The text does not say whether the
+  scope was absent or too large.
+- The other two repairs are the extra events of checks 342 and 422. The provider answered
+  both, and the proposal was refused.
+- Two reviews were reissued: 470 as 475, and 1224 as 1229.
+- 13 attempts were launched, three local and ten free. The ten equal the ten
+  settlements of December 12: 850,454 input and 10,099 output tokens.
+
+### December 12 to 18
+
+The five logs of the
+[earlier count](../journal/2026/12/2026-12-13-review-repair-routing.md#mini-follow-up-2026-12-18)
+give the same numbers again: 57 missing references, 25 unsupported kinds, 20
+constrained repairs, 105 cases without an evaluation by Claude, 29 unclassified
+repairs, 13 local size skips and 247 admissions of Codex.
+
+No log has a row between December 16, 07:28 and December 19, 23:14 UTC. The
+Session of Phase 17 issued no work in this interval. One repair was issued
+before it and submitted at its end, so nothing of this Session is missing. The stores of
+the other four checkouts were not compared.
+
+### All retained work
+
+Eight Sessions of this checkout have retained reviews or repairs. Five of them
+have rows in the log, from December 10 to 28.
+
+| Work | Count | With rows |
+| --- | ---: | ---: |
+| Reviews and repairs of the five Sessions in the log | 343 | 343 |
+| Reviews and repairs of Phases 6.4, 6.5 and 6.6 | 63 | 0 |
+
+- The 63 belong to Sessions without any row. When they were issued was not found.
+- Two reviews of Phase 36, 33 and 63, have rows and no retained work. Both were
+  answered, and their type was refused.
+- All 78 reviews and 27 repairs that stopped by size, and all 22 repairs that
+  were sent, have their work. No case is unavailable.
+
+The ledger has 73 entries. The five logs launched 58 of them, and one of these,
+of December 23, has no settlement. The other 57 used 4,427,299 tokens. This is not
+the total usage. Of the 15 entries without a launch, six have no settlement.
+
+### References of delegated work
+
+24 delegated opportunities in the CNCF checkout, 16 repairs and 8 reviews,
+stopped from December 11, 15:00 to the end of December 12 (UTC) with
+`reference-context-unavailable`. Five came before, 14 followed on December 13,
+and 22 on December 20 and 21, after P17-07.
+
+- The inputs of these works that are still kept name messages (`codex-message:`)
+  and local files (`file:`) as sources.
+- `BoundedWorkIncludedAi` reads a source file only for a goal task or a fix. For
+  a delegated work, a reference must be evidence of the Session itself. Each
+  other reference ends in the same reason. This applies to reviews and repairs.
+- P17-07 did not change this rule for delegated work, so the failures can
+  continue. The single failures were not replayed.
+
+| Reference | Review | Repair |
+| --- | --- | --- |
+| Resolvable | `BoundedWorkIncludedAiSpec`, completed program repair and its review | The same case |
+| Unavailable | `BoundedWorkIncludedAiSpec`, required external source | No case. P36-08 adds it. |
+
+P36-08 owns this code. It has to tell apart a reference that is absent, unreadable,
+stale or out of scope, and Phase 38 delivers the references.
+
+### Unknown causes
+
+A failure without a known code was kept only as `unclassified`.
+`WorkflowAiDispatch.conclusionEvidence` now adds three facts for the first such cause, and
+`WorkflowAiDispatch.unknownCause` reads them:
+
+- the stage, which is the first known operation that reported the failure;
+- a code from the taxonomy, such as category, symptom and kind;
+- a diagnostic reference, which is a digest of the code and the message.
+
+The message is not kept. The facts have names that the retained reviews already
+admit, so older readers accept them. A confirmed refusal before any dispatch
+keeps its exact form.
 
 ## sbt and BSP diagnostics
 

@@ -166,6 +166,87 @@ private[smworkflow] object WorkflowEvidenceBaseline {
     case _ => Decision.Investigate
   }
 
+  /** One row of the opportunity log. `opportunity` names the decision and `continuation` the work that followed from it.
+    * `attempt` names the evaluation or the call of a provider that the row belongs to. */
+  final case class RouteEvent(session: String, opportunity: String, continuation: Option[String], attempt: Option[String],
+    candidate: String, route: String, event: String, reason: String, at: java.time.Instant)
+  /** Issued work that the Session keeps, in the order of its revisions. `tried` names the requests and attempts that its
+    * text calls tried before it was issued. `reason` is the reason in the same text. */
+  final case class RetainedWork(session: String, identity: String, kind: WorkKind, candidate: String, revision: Long,
+    tried: Vector[String], reason: Option[String])
+
+  /** A call of a provider. A launch is no answer, and an answer is no accepted result. */
+  final case class Launch(attempt: String, route: String, answered: Boolean)
+  /** One work with every decision that led to it. `reasons` are the refusals in the order of the log. */
+  final case class Joined(work: RetainedWork, opportunities: Vector[String], events: Int, launches: Vector[Launch],
+    reasons: Vector[String], candidates: Vector[String], first: Option[java.time.Instant], last: Option[java.time.Instant]) {
+    /** The first refusal explains the work. The log can hold a general label for it that the text of the work explains. */
+    def reason: Option[String] = reasons.headOption.filter(_ != unclassifiedReason).orElse(work.reason).orElse(reasons.headOption)
+    def lostInLog: Boolean = work.reason.nonEmpty && reasons.headOption.contains(unclassifiedReason)
+  }
+  /** Works of one Session without any event that follow each other. The missing rows lie between the two times. */
+  final case class Silence(session: String, after: Option[java.time.Instant], before: Option[java.time.Instant], works: Vector[String])
+  /** `unmatched` are opportunities for AI without a work, and `repeated` counts equal rows that were read again. */
+  final case class Reconciliation(joined: Vector[Joined], unmatched: Vector[(String, String)], repeated: Int, silences: Vector[Silence])
+
+  val unclassifiedReason = "provider-reason-unclassified"
+  private val _refusals = Set("not-dispatched", "launch-unconfirmed", "outcome-unknown", "result")
+  private val _dispatch_route = "included-ai"
+  private val _ai_routes = Set(_dispatch_route, "local-ollama", "openai-daily", "openai-prepaid-credit", "claude-code", "codex")
+  private val _admitted_reason = "included-provider-result"
+
+  /** Joins the log with the retained work of the same Session. A row belongs to the work that it names. Otherwise it
+    * belongs to the first work that calls its request or attempt tried before. One opportunity can lead to several works.
+    * A row that names no work follows the first other row of its opportunity. */
+  def reconcile(events: Vector[RouteEvent], works: Vector[RetainedWork]): Reconciliation = {
+    val rows = events.distinct
+    val ordered = works.distinctBy(w => (w.session, w.identity)).sortBy(w => (w.session, w.revision, w.identity))
+    val direct = ordered.map(w => (w.session, w.identity) -> w).toMap
+    val tried = ordered.reverse.flatMap(w => w.tried.map(name => (w.session, name) -> w)).toMap
+    def _owner_(row: RouteEvent): Option[RetainedWork] = {
+      val names = (row.continuation.toVector ++ row.attempt :+ row.opportunity).distinct.map(row.session -> _)
+      names.flatMap(direct.get).headOption.orElse(names.flatMap(tried.get).minByOption(_.revision))
+    }
+    val owned = rows.groupBy(e => (e.session, e.opportunity)).toVector.flatMap { (_, same) =>
+      val owners = same.sortBy(_.at).map(row => row -> _owner_(row))
+      val first = owners.flatMap(_._2).headOption
+      owners.map((row, owner) => row -> owner.orElse(first))
+    }
+    val grouped = owned.collect { case (row, Some(work)) => (work.session, work.identity) -> row }.groupMap(_._1)(_._2)
+    val joined = ordered.map { work =>
+      val own = grouped.getOrElse((work.session, work.identity), Vector.empty).sortBy(_.at)
+      val launches = own.filter(e => e.event == "launched" && e.attempt.nonEmpty).distinctBy(_.attempt).map(e =>
+        Launch(e.attempt.get, e.route, own.exists(o => o.attempt == e.attempt && o.event == "route-result" && o.reason == "completed")))
+      Joined(work, own.map(_.opportunity).distinct.sorted, own.size, launches,
+        own.filter(e => _refusals(e.event) && e.route == _dispatch_route && e.reason != _admitted_reason).map(_.reason).distinct,
+        own.map(_.candidate).distinct, own.headOption.map(_.at), own.lastOption.map(_.at))
+    }
+    // An opportunity that only deterministic tools examined is no case for AI.
+    Reconciliation(joined, owned.collect { case (row, None) if _ai_routes(row.route) => row.session -> row.opportunity }.distinct.sorted,
+      events.size - rows.size, _silences(joined))
+  }
+
+  private def _silences(joined: Vector[Joined]): Vector[Silence] =
+    joined.groupBy(_.work.session).toVector.sortBy(_._1).flatMap { (session, works) =>
+      val runs = works.indices.filter(i => works(i).events == 0 && (i == 0 || works(i - 1).events > 0))
+      runs.map { start =>
+        val run = works.drop(start).takeWhile(_.events == 0)
+        Silence(session, works.lift(start - 1).flatMap(_.last), works.lift(start + run.size).flatMap(_.first), run.map(_.work.identity))
+      }
+    }
+
+  /** The usage of launched attempts. `unknown` have no settlement, and `foreign` settlements belong to no attempt here.
+    * The total is known only when no attempt is unknown. */
+  final case class Usage(settled: Vector[String], unknown: Vector[String], foreign: Vector[String], known: Long) {
+    def total: Option[Long] = Option.when(unknown.isEmpty)(known)
+  }
+  def usage(launches: Vector[Launch], settlements: Vector[(String, Long)]): Usage = {
+    val attempts = launches.map(_.attempt).distinct
+    val tokens = settlements.toMap
+    val (settled, unknown) = attempts.partition(tokens.contains)
+    Usage(settled, unknown, settlements.map(_._1).distinct.filterNot(attempts.contains), settled.map(tokens).sum)
+  }
+
   enum CompilerOperation {
     case Compile, TestCompile
   }
