@@ -8064,16 +8064,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           GoalPhaseApiReview.unusableRequest(send.packet, record)).map(GoalPhaseApiReview.requestCorrection(send.packet, _, send.resolvable))
         (suffix, outcome, continuation, change2)
       }
+      val servable = selection.exists(_._2) && binding.profile.flatMap(_.dispatchDecision).nonEmpty
       def _route_(first: String, corrected: String, free: Boolean) = {
         val one = _once_(first, None, free)
-        // A correction that does not fit is not sent. A prepaid route can cost money, so it gets no correction.
-        one._4.filter(change => (free || !binding.prepaidRouting.contains(true)) && send.prompt(Some(change)).nonEmpty).fold(Vector(one))(change =>
-          Vector(one, _once_(corrected, Some(change), free)))
+        val prepaid = !free && binding.prepaidRouting.contains(true)
+        // A correction that does not fit is not sent. A prepaid route can cost money, so it gets no correction. An answer
+        // of the free allowance gets one that only this allowance may serve.
+        val freely = prepaid && NativeReviewAttempt.freeAnswer(one._2) && servable
+        one._4.filter(change => (!prepaid || freely) && send.prompt(Some(change)).nonEmpty).fold(Vector(one))(change =>
+          Vector(one, if (freely) _once_(NativeReviewAttempt.freeCorrectionSend, Some(change), true) else _once_(corrected, Some(change), free)))
       }
       val local = _route_("", NativeReviewAttempt.correctionSend, free = false)
       // An unusable request or a refused verdict of the local model leads to the verified free allowance, never to a paid route.
       val free = (local.last._4.nonEmpty || NativeReviewAttempt.refusedLocalAnswer(local.last._2)) &&
-        local.last._2.receipt.flatMap(_.provider).contains("ollama") && selection.exists(_._2) && binding.profile.flatMap(_.dispatchDecision).nonEmpty
+        local.last._2.receipt.flatMap(_.provider).contains("ollama") && servable
       val sends = if (free) local ++ _route_(NativeReviewAttempt.freeSend, NativeReviewAttempt.freeCorrectionSend, free = true) else local
       val (suffix, outcome, continuation, _) = sends.last
       NativeReviewAttempt.answeredBy(suffix, sends.init.map(s => s._1 -> s._2), outcome) -> continuation

@@ -659,6 +659,21 @@ private[admission] object GoalPhaseBoundedContext {
     }
   }
 
+  private val _too_large = Set("input-byte-limit-exceeded", "input-token-limit-exceeded")
+
+  /** Like `followupById`, but a request that is too large as a whole gets the entries that fit, in the requested order.
+    * The second value names the others. Their conditions stay open. */
+  def followupFitting(first: FirstInput, request: FirstRequest, candidate: Candidate, ids: Vector[String],
+    instructions: String): Either[String, (Followup, Vector[String])] = {
+    def _supply_(chosen: Vector[String]) = followupById(first, request, candidate, chosen, instructions)
+    _supply_(ids) match {
+      case Left(reason) if _too_large(reason) =>
+        val chosen = ids.foldLeft(Vector.empty[String])((kept, id) => if (_supply_(kept :+ id).isRight) kept :+ id else kept)
+        if (chosen.isEmpty) Left(reason) else _supply_(chosen).map(_ -> ids.filterNot(chosen.contains))
+      case answer => answer.map(_ -> Vector.empty)
+    }
+  }
+
   private val _named_source = "(?:[a-z]+:)?([^:]+):([0-9]{1,7})(?:-([0-9]{1,7}))?".r
   private val _named_symbol = "(?:definition:)?([A-Za-z_][A-Za-z0-9_.]*)".r
   private val _resolved_lines = 400

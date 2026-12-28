@@ -428,6 +428,11 @@ An answer can ask for evidence once on each route.
 - A request with an unknown or repeated ID, lines that do not exist, another candidate or
   another form is refused as a whole. The same route then gets one correction. It names
   the valid IDs and contains no evidence, and it does not count as the evidence round.
+- When a prepaid route is configured, only an answer of the verified free allowance gets this
+  correction, and only that allowance may serve it.
+- A request of a review can be too large for the second input. It then gets the entries that fit, in the
+  requested order, and the names of the others. A condition that needs one of the others
+  stays open, so the candidate cannot be accepted on it.
 - If the request of the local model stays unusable, the free route gets the original input. It
   can correct and request on its own.
 - Every send has its own identity, tokens and outcome in the attempt. A resume

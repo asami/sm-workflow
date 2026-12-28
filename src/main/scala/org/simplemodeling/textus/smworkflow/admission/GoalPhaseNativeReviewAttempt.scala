@@ -1307,10 +1307,13 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if original.hcursor.downField("evidence").focus.exists(value => io.circe.parser.parse(material.first.text).toOption.contains(value)) &&
       material.first.candidate.revision == binding.candidate.tree
   } yield (request, material)).toRight("source-evidence-unavailable-or-crossed").flatMap { (request, material) =>
-    GoalPhaseBoundedContext.followupById(material.first, material.request, material.first.candidate, request.evidence,
-      material.request.instructions).flatMap(followup => io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable"))
-      .map(evidence => Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
-        "request" -> request.asJson, "evidence" -> evidence).noSpaces)
+    GoalPhaseBoundedContext.followupFitting(material.first, material.request, material.first.candidate, request.evidence,
+      material.request.instructions).flatMap((followup, omitted) =>
+        io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable").map { evidence =>
+          val supplied = if (omitted.isEmpty) evidence else evidence.mapObject(_.add("notSuppliedBecauseTooLarge", omitted.asJson))
+          Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
+            "request" -> request.copy(evidence = followup.ids).asJson, "evidence" -> supplied).noSpaces
+        })
   }
 
   /** Resolve source only from the immutable tree named by this issued review. */

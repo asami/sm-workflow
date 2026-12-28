@@ -56,16 +56,22 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       s"ask the verified free allowance once, prepaid route $prepaid" in _run(Mode.ReviewRefused, prepaid)
       s"give the free allowance the evidence it asks for, prepaid route $prepaid" in _run(Mode.ReviewAsks, prepaid)
     }
+    "return an unusable request of the free allowance once, only to that allowance" in _run(Mode.FreeAsksBadly, true)
   }
 
-  private def _reviews(mode: Mode): Boolean = mode == Mode.ReviewRefused || mode == Mode.ReviewAsks
+  private def _reviews(mode: Mode): Boolean = mode == Mode.ReviewRefused || mode == Mode.ReviewAsks || mode == Mode.FreeAsksBadly
+
+  private def _report(rationale: String): Public.GoalPhaseAcceptanceReport = Public.GoalPhaseAcceptanceReport(
+    Vector(Public.GoalPhaseAcceptanceObservation("AC-01", "satisfied", rationale)), Vector.empty)
 
   private def _run(mode: Mode, prepaid: Boolean, contract: Boolean = false): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/unusable-local-answer").toAbsolutePath)
     val root = Files.createTempDirectory(parent, mode.toString.toLowerCase(java.util.Locale.ROOT) + "-").toRealPath()
     val checkout = root.resolve("repository")
     val path = "src/main/scala/Library.scala"
-    val broken = "object Library {\n  val value: Int = \"bad\"\n}\n"
+    // Only a review that is too large for the complete input gets selected evidence, which can be requested by its ID.
+    val notes = if (mode == Mode.FreeAsksBadly) (1 to 1600).map(i => s"  // $i " + "note " * 14 + "\n").mkString else ""
+    val broken = "object Library {\n  val value: Int = \"bad\"\n" + notes + "}\n"
     val fixed = broken.replace("\"bad\"", "42")
     val paths = Vector(path)
     val input = Public.GoalPhaseStartInput("unusable-local-answer-repair", "sm-workflow")
@@ -76,7 +82,9 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
     val plan = O.Plan(input.phaseIdentity, "1", input.phaseIdentity, input.repositoryIdentity,
       Vector(O.Step("step-1", "Give the library value its number", paths, Vector.empty, Vector(check.identity))),
-      Vector(check.identity), repairLimit = 4)
+      Vector(check.identity), repairLimit = 4,
+      acceptance = Option.when(mode == Mode.FreeAsksBadly)(GoalPhaseAcceptanceBoundary.Adoption("Fixture usage",
+        Vector(GoalPhaseAcceptanceBoundary.Condition("AC-01", "step", true, "The library value is a number")))))
     var local = Vector.empty[String]
     var free = Vector.empty[String]
     var unexpected = Vector.empty[String]
@@ -145,16 +153,24 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       /** The local verdict has an outcome that does not exist, so it is refused. */
       private def _review_(prompt: String, id: String, wire: io.circe.HCursor, metadata: Map[String, String]): Consequence[AiRecordResponse] = {
         val verified = _served_daily_(wire)
-        val verdict = Record.dataAuto("outcome" -> (if (local.isEmpty) "accepted" else "accept"),
+        val verdict = Record.dataAuto("outcome" -> (if (local.isEmpty && mode != Mode.FreeAsksBadly) "accepted" else "accept"),
           "summary" -> "The value is a number", "findings" -> Vector.empty[String])
-        if (local.isEmpty) {
+        if (mode == Mode.FreeAsksBadly && free.isEmpty) {
+          free :+= prompt
+          Consequence.success(_routed_(Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "More has to be read",
+            "findings" -> Vector.empty[String]), metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
+              "ai.execution.model" -> "gpt-5.6-terra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
+              "openai.response_id" -> "resp_free_request")))
+        } else if (local.isEmpty && mode != Mode.FreeAsksBadly) {
           local :+= prompt
           Consequence.success(_routed_(verdict, metadata, id, wire, "local-ollama",
             Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "fixture-local")))
         } else {
           free :+= prompt
           if (!verified) unexpected :+= wire.value.noSpaces
-          val answer = if (mode == Mode.ReviewAsks && free.size == 1) _asks_(_packet_(prompt)) else verdict
+          val answer = if (mode == Mode.ReviewAsks && free.size == 1) _asks_(_packet_(prompt))
+            else if (mode == Mode.FreeAsksBadly) Record.create(verdict.asMap.toVector :+ ("acceptance" -> _report("Read").toRecord()))
+            else verdict
           Consequence.success(_routed_(answer, metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
             "ai.execution.model" -> "gpt-5.6-terra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
             "openai.response_id" -> "resp_free_verdict")))
@@ -256,6 +272,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       Files.writeString(checkout.resolve(path), if (_reviews(mode)) fixed else broken, UTF_8)
       val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing value", Vector.empty,
         None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+        .copy(acceptance = Option.when(mode == Mode.FreeAsksBadly)(_report("The value is a number")))
       read_value[Public.GoalPhaseWorkSubmissionResult](take(_call_("submitGoalPhaseWorkResult", List(
         Property("sessionId", session, None), Property("result", result.toRecord(), None),
         Property("resultReference", reference.toRecord(), None),
@@ -269,14 +286,15 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         Then("the free allowance gives the verdict, and no caller reviews")
         withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
           views.flatMap(_.work).map(_.kind) should not contain "ReviewStep"
-          (local.size, free.size) shouldBe (1, if (mode == Mode.ReviewAsks) 2 else 1)
+          (local.size, free.size) shouldBe (if (mode == Mode.FreeAsksBadly) 0 else 1, if (mode == Mode.ReviewRefused) 1 else 2)
         }
         unexpected shouldBe empty
         if (mode == Mode.ReviewAsks) {
           free.last should include (free.head)
           free.last should include ("Previously requested evidence follows")
         }
-        free.head should include (local.head.linesIterator.toVector.last)
+        if (mode == Mode.FreeAsksBadly) free.last should include ("Your request for evidence could not be used")
+        else free.head should include (local.head.linesIterator.toVector.last)
       } else {
         When("ordinary Advance compiles the Step and asks for the repair")
         val adopted = mode == Mode.RefusedThenAdopted || mode == Mode.AsksWithoutLines
@@ -305,7 +323,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
 
 object NativeBoundedAiCliSpec {
   enum Mode derives CanEqual {
-    case RefusedThenAdopted, AsksWithoutLines, Exhausted, BothRefused, ReviewRefused, ReviewAsks
+    case RefusedThenAdopted, AsksWithoutLines, Exhausted, BothRefused, ReviewRefused, ReviewAsks, FreeAsksBadly
   }
 }
 
@@ -348,6 +366,80 @@ final class LocalAnswerRouteSpec extends AnyWordSpec with Matchers with GivenWhe
       val led = cases.filter((provider, outcome) => A.refusedLocalAnswer(_judge(provider, outcome)))
       Then("only the refused local answer leads there")
       led shouldBe Vector("ollama" -> "accepted")
+    }
+  }
+
+  "A request for more evidence than fits" should {
+    "get the entries that fit in the requested order, and the names of the others" in {
+      import GoalPhaseBoundedContext as B
+      Given("a review whose callers are only offered, with requests in any order and any room for the answer")
+      val sources = (1 to 6).toVector.map { i =>
+        s"src/main/scala/sample/Use$i.scala" -> (s"package sample\n\nobject Use$i {\n  def value$i(x: Int): Int = {\n" +
+          (1 to i * 2).map(n => s"    // step $n " + "y" * 60 + "\n").mkString + "    Sum.total(x)\n  }\n}\n")
+      }
+      val path = "src/main/scala/sample/Sum.scala"
+      val line = "  def total(x: Int): Int = x + 1"
+      val changed = path -> s"package sample\n\nobject Sum {\n$line\n}\n"
+      val diff = s"diff --git a/$path b/$path\nindex 0123456..abcdef0 100644\n--- a/$path\n+++ b/$path\n@@ -3,3 +3,3 @@ package sample\n object Sum {\n-  def total(x: Int): Int = x\n+$line\n }\n"
+      val files = changed +: sources
+      val index = WorkflowEvidenceSelection.Index.of(files.map((name, text) => WorkflowEvidenceSelection.SourceFile(name, "blob:" + name, text)))
+      val candidate = WorkflowEvidenceForm.Candidate("sm-workflow", "tree")
+      val collection = ReviewEvidenceSelection.select(ReviewEvidenceSelection.Input(candidate,
+        Vector(ReviewEvidenceSelection.Condition("AC-01", "The sum is right")), Vector(path), diff,
+        Vector(ReviewEvidenceSelection.Check("compile", WorkflowEvidenceForm.Verdict.Passed, "checks:1"))),
+        new WorkflowEvidenceSelection.Lookups[WorkflowEvidenceSelection.Found](candidate,
+          WorkflowEvidenceSelection.LookupLimits(20000, 100000), () => 0L), index).fold(f => fail(f.toString), _.collection)
+      val request = B.FirstRequest(collection, WorkflowEvidenceSelection.changes(diff).fold(fail(_), identity), index, "Judge it.")
+      def _budget_(bytes: Int) = B.Budget(bytes, 0, 1000000, 22000)
+      val least = B.prepareFirst(request, _budget_(10)) match {
+        case Left(B.Unfit.InputBytes(measured, _)) => measured
+        case other => fail(other.toString)
+      }
+      val first = B.prepareFirst(request, _budget_(least)).fold(u => fail(u.toString), identity)
+      val offered = first.manifest.available.map(_.id)
+      offered.size should be > 3
+      var parts = 0
+      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.long, org.scalacheck.Gen.choose(0, 6000)) { (seed, room) =>
+        val ids = new scala.util.Random(seed).shuffle(offered)
+        val tight = first.copy(budget = _budget_(first.bytes + room))
+        def _fits_(chosen: Vector[String]) = B.followupById(tight, request, candidate, chosen, "Judge it.").isRight
+        B.followupFitting(tight, request, candidate, ids, "Judge it.") match {
+          case Right((answer, others)) =>
+            if (others.nonEmpty) parts += 1
+            answer.bytes <= first.bytes + room && answer.ids == ids.filterNot(others.contains) && others.forall(ids.contains) &&
+              others.forall(id => !_fits_(ids.filter(x => answer.ids.contains(x) || x == id))) && (others.isEmpty == _fits_(ids))
+          case Left(reason) => reason == "input-byte-limit-exceeded" && ids.forall(id => !_fits_(Vector(id)))
+        }
+      }
+      When("the answers are built")
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(100), property)
+      Then("no entry is left out that would still fit")
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+      And("some requests got a part")
+      parts should be > 0
+    }
+  }
+
+  "The tokens of a send" should {
+    "be known from both parts or from an observed total, and never from a contradiction" in {
+      Given("receipts with any combination of the parts, the total and its source")
+      val counts = org.scalacheck.Gen.option(org.scalacheck.Gen.choose(0L, 5L))
+      val sources = org.scalacheck.Gen.oneOf("observed", "estimated")
+      val property = org.scalacheck.Prop.forAll(counts, counts, counts, sources) { (in, out, total, source) =>
+        val facts = Json.fromFields(Vector("input_tokens" -> in, "output_tokens" -> out, "total_tokens" -> total)
+          .collect { case (name, Some(value)) => ("ai.usage." + name) -> value.toString.asJson } :+
+          ("ai.usage.total_tokens_source" -> source.asJson))
+        val expected = (in, out) match {
+          case (Some(a), Some(b)) => Option.when(total.forall(_ == a + b))(a + b)
+          case (None, None) => total.filter(_ => source == "observed")
+          case _ => None
+        }
+        WorkflowAiDispatch.reportedTokens(facts) == expected
+      }
+      When("the tokens are read")
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(500), property)
+      Then("only a consistent observation counts")
+      withClue(checked.status.toString)(checked.passed shouldBe true)
     }
   }
 
