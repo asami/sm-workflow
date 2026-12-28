@@ -207,8 +207,9 @@ private[smworkflow] object WorkflowEvidenceForm {
 
   /** The parts in which the state of a build differs. A tool fact holds only while none does. */
   def changed(saved: Basis, current: Basis): Vector[String] = {
-    val blobs = current.sources.map(s => s.source -> s.blob).toMap
-    saved.sources.filterNot(s => blobs.get(s.source).contains(s.blob)).map("source " + _.source) ++ Vector(
+    val before = saved.sources.map(s => s.source -> s.blob).toMap
+    val after = current.sources.map(s => s.source -> s.blob).toMap
+    (saved.sources ++ current.sources).map(_.source).distinct.filterNot(s => before.get(s) == after.get(s)).map("source " + _) ++ Vector(
       "target" -> (saved.target == current.target), "source set" -> (saved.sourceSet == current.sourceSet),
       "compiler options" -> (saved.compilerOptions == current.compilerOptions),
       "class path" -> (saved.classpath == current.classpath),
