@@ -289,6 +289,14 @@ capabilities. Omitted metadata remains legacy-compatible; present null,
 malformed/extra nested keys, missing inventory metadata on an append,
 cross-Step/excess paths and coexistence with `reviewRepair` refuse.
 
+An ordinary dynamic host can declare one `sm-workflow.goal-phase.current-inventory-registration`
+with `sessionId`, `stepIdentity`, `currentRevision`, `proposedRevision` and
+`path`. On describe and adopt, the current unanswered Human frontier and exact
+single-path Plan append must match the registration. The runtime appends that
+path after the existing ordered candidate vector and retains ordinary dynamic
+Git selections. Other Sessions and proposals cannot use the registration.
+The existing Human direction and Git capability admission still apply.
+
 R15. Passive `prepareEvidence(kind=remaining-plan-adoption)` uses the unchanged
 complete raw Proposal and `R.Captured`; no new DTO, service or ABI field is needed
 because the target is already a Record. Independent Human admission binds the

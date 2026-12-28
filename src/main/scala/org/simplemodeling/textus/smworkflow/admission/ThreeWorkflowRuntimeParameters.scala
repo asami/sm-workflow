@@ -114,6 +114,14 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       case ConfigurationValue.BooleanValue(value) => Consequence.success(value)
       case _ => Consequence.configurationInvalid("Planned Step commits require a Boolean host setting")
     })
+  val currentInventoryRegistration = ComponentParameterKey.optional(
+    "sm-workflow.goal-phase.current-inventory-registration",
+    ComponentParameterDecoder[GoalPhaseRemainingPlanAdoption.InventoryRegistration] {
+      case value: ConfigurationValue.ObjectValue =>
+        json(value).as[GoalPhaseRemainingPlanAdoption.InventoryRegistration]
+          .fold(e => Consequence.configurationInvalid(e.message), Consequence.success)
+      case _ => Consequence.configurationInvalid("Current inventory registration requires a structured host setting")
+    })
   val phaseFixCheck = ComponentParameterKey.optional(GoalPhaseFixCheckDeferral.parameter,
     ComponentParameterDecoder[Boolean] {
       case ConfigurationValue.BooleanValue(value) => Consequence.success(value)
@@ -154,7 +162,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       RepositorySyncPurpose.declaration, RepositorySyncDirectoryList.declaration, RepositorySyncObservedPurposeMaterialization.outputRoots,
       SplitPhaseNativeExecution.declaration, DevelopmentJournal.declaration, CommonEvidence.declaration,
       WorkflowAiThinkingPolicy._declaration, aiRoutingPolicy, completionPolicy, plannedStepCommits, phaseFixCheck,
-      validationRepairCallerSource, strategicWeeklyCeiling,
+      currentInventoryRegistration, validationRepairCallerSource, strategicWeeklyCeiling,
       strategicWeeklyMaximumAge, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
       WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step, WorkflowConfigurationRecovery.key,
       WorkflowCodexLaunch.defaultModel, WorkflowCodexLaunch.defaultEffort,

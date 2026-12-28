@@ -36,6 +36,31 @@ import SplitPhaseExplicitPartitionFixture.take
 final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWhenThen
     with StandardGoalPhaseHostFixture {
   "Remaining Plan adoption through normal Operations" should {
+    "project only the literal path registered for the actual current Step and Plan revisions" in {
+      Given("a host registration bound to one Session, Step and exact inventory append")
+      val step = _plan.steps.head
+      val path = "display-provider.scala"
+      val proposed = _plan.copy(revision = "2", steps = _plan.steps.updated(0,
+        step.copy(ownedPaths = step.ownedPaths :+ path)))
+      val registration = GoalPhaseRemainingPlanAdoption.InventoryRegistration(
+        "session", step.identity, _plan.revision, proposed.revision, path)
+
+      When("the host selects candidates for the matching and crossed proposals")
+      val selected = registration.selectC("session", step.identity, _plan, proposed)
+      val crossed = Vector(
+        registration.copy(sessionId = "other"),
+        registration.copy(stepIdentity = "other"),
+        registration.copy(currentRevision = "0"),
+        registration.copy(proposedRevision = "3")
+      ).map(_.selectC("session", step.identity, _plan, proposed))
+      val broader = proposed.copy(steps = proposed.steps.updated(0,
+        proposed.steps.head.copy(ownedPaths = proposed.steps.head.ownedPaths :+ "other.scala")))
+
+      Then("only the matching path is selected and a broader append is refused")
+      take(selected) shouldBe Vector(path)
+      crossed.map(take(_)) shouldBe Vector.fill(crossed.size)(Vector.empty)
+      registration.selectC("session", step.identity, _plan, broader).isSuccess shouldBe false
+    }
     "carry retained original-purpose inventory authority through ABI selection and one ordinary commit" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyRetainedInventoryAuthority(this)
     }
@@ -81,7 +106,8 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         val checklist = "structural-checklist.md"
         Files.writeString(repository.resolve("intervening.txt"), "Intervening producer change\n")
         take(_run_setup_command_(Vector("-C", repository.toString, "add", "intervening.txt")))
-        take(_run_setup_command_(Vector("-C", repository.toString, "commit", "-m", "Intervening documentation")))
+        take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
+          "-c", "user.email=fixture@example.invalid", "commit", "-m", "Intervening documentation")))
         Files.writeString(repository.resolve(phase), "# Revised Phase\n")
         Files.writeString(repository.resolve(checklist), "# Revised checklist\n")
         Files.writeString(repository.resolve(_paths.last), "Retained staged version\n")

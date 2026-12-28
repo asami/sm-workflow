@@ -49,6 +49,18 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     "Ordinary same-purpose inventory-only semantic results use native automatic continuation before Human; this manual contract remains readable for past receipts and actual concerns. No check, Submit, Advance or commit runs here."
 
   final case class CheckedReview(candidate: O.Snapshot, checksReceipt: String) derives io.circe.Codec.AsObject
+  final case class InventoryRegistration(sessionId: String, stepIdentity: String,
+    currentRevision: String, proposedRevision: String, path: String) derives io.circe.Codec.AsObject {
+    def selectC(session: String, step: String, current: O.Plan, proposed: O.Plan): Consequence[Vector[String]] =
+      if (session != sessionId || step != stepIdentity || current.revision != currentRevision ||
+          proposed.revision != proposedRevision) Consequence.success(Vector.empty)
+      else O.currentInventoryPathsC(current, proposed.copy(effectiveAcceptance = current.effectiveAcceptance), step)
+        .flatMap { added =>
+          if (added == Vector(path)) Consequence.success(added)
+          else F.invalid("Current inventory differs from the single registered host path")
+        }
+  }
+
   final case class CurrentInventoryTarget(componentInstance: String, stepIdentity: String,
     appendedPaths: Vector[String], candidatePaths: Vector[String], review: Option[CheckedReview] = None)
   object CurrentInventoryTarget {

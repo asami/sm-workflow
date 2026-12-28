@@ -871,15 +871,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       * Fixed host declarations do not use this projection or gain new paths.
       */
     private[admission] def runtimeBindingC(identity: String, core: ActionCall.Core,
-      proposal: Option[GoalPhasePlanRevision.Proposal], reviewInventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewInventory: Boolean,
+      registration: Option[GoalPhaseRemainingPlanAdoption.InventoryRegistration]): Consequence[(O.Plan, Vector[String])] = for {
       source <- F.retainedSessionC(identity, d, definition, core)
       paths <- K.runtimeCandidatePathsC(source, d.candidatePaths, core)
       selected <- new Port(d.copy(candidatePaths = paths), definition, acknowledgement, _projection_mode = true)
-        ._runtime_binding_c(source, core, proposal, reviewInventory)
+        ._runtime_binding_c(source, core, proposal, reviewInventory, registration)
     } yield selected
 
     private def _runtime_binding_c(source: F.Session, core: ActionCall.Core,
-      proposal: Option[GoalPhasePlanRevision.Proposal], reviewinventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewinventory: Boolean,
+      registration: Option[GoalPhaseRemainingPlanAdoption.InventoryRegistration]): Consequence[(O.Plan, Vector[String])] = for {
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       controller = located match {
@@ -936,7 +938,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           GoalPhaseRemainingPlanAdoption.projectReviewInventoryC(human, proposal.get.plan)
         case _ => Consequence.success(Vector.empty[String])
       }
-    } yield (controller.plan, (extended ++ reviewpaths).distinct)
+      registeredpaths <- (located, registration, proposal) match {
+        case (Human(_, _, _), Some(value), Some(proposed)) if controller.cursor < controller.plan.steps.size &&
+            controller.decisionSource.exists(Set(O.Stage.Implementation, O.Stage.Repair)) &&
+            proposed.plan.steps.map(_.ownedPaths) != controller.plan.steps.map(_.ownedPaths) =>
+          value.selectC(source.current.identity.value, controller.step.identity, controller.plan, proposed.plan)
+        case _ => Consequence.success(Vector.empty[String])
+      }
+    } yield (controller.plan, (extended ++ reviewpaths ++ registeredpaths).distinct)
 
     def apiReviewWorkC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
