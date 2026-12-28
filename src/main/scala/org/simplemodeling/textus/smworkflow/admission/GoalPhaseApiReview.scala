@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 12, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -13,7 +13,7 @@ import org.goldenport.observation.{Cause, Descriptor, Taxonomy}
 import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.convert.ValueReader
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
-import org.goldenport.cncf.config.{ComponentParameterDecoder, ComponentParameterKey}
+import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.component.Component
 import org.goldenport.cncf.resource.{ResourceReadLimits, ResourceReference}
@@ -30,16 +30,19 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 /** Explicit one-attempt API transport. Submit and attempt retention stay with
   * their existing owners; this operation never retries or completes the work. */
 private[smworkflow] object GoalPhaseApiReview {
-  private val maximum = 512 * 1024
+  private val maximum = WorkflowAiDispatch.reviewMaximumBytes
   private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]}. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
     GoalPhaseReviewFollowup.instructions + "\n"
-  val maxBytes: ComponentParameterKey[Int] = ComponentParameterKey.optional(
+  /** The free-route input limit of one round. Preparation, dispatch, follow-up and splitting read this value.
+    * `None` is a value that cannot be used. The configuration would report a failed decoder without its reason,
+    * so `packageLimitOfC` refuses such a value. */
+  val maxBytes: ComponentParameterKey[Option[Int]] = ComponentParameterKey.optional(
     "sm-workflow.goal-phase.review-package-max-bytes", ComponentParameterDecoder {
       case ConfigurationValue.NumberValue(n) if n.isWhole && n.isValidInt && n.toInt > 0 && n.toInt <= maximum =>
-        Consequence.success(n.toInt)
+        Consequence.success(Some(n.toInt))
       case ConfigurationValue.StringValue(s) if Option(s).isDefined && s.matches("[1-9][0-9]*") &&
-          scala.util.Try(s.toInt).toOption.exists(_ <= maximum) => Consequence.success(s.toInt)
-      case _ => Consequence.configurationInvalid("review package limit must be 1..524288 bytes")
+          scala.util.Try(s.toInt).toOption.exists(_ <= maximum) => Consequence.success(Some(s.toInt))
+      case _ => Consequence.success(None)
     })
   private val _bounded_contract = "textus-ai.bounded-task.v1"
   private val _included_bounded_contract = "textus-ai.bounded-included-task.v1"
@@ -47,8 +50,17 @@ private[smworkflow] object GoalPhaseApiReview {
   private val _compact_package_schema = "sm-workflow.supplied-review.v2"
 
   private[admission] def packageLimitC(core: ActionCall.Core): Consequence[Int] =
-    core.component.map(_.initializationParameters.resolve(maxBytes).map(_.value.getOrElse(maximum)))
-      .getOrElse(Consequence.success(maximum))
+    core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(packageLimitOfC).getOrElse(Consequence.success(maximum))
+
+  /** The one limit of the free route for preparation, dispatch, follow-up and splitting. A component that declares
+    * no parameters has the standard limit. */
+  private[admission] def packageLimitOfC(parameters: ComponentInitializationParameters): Consequence[Int] =
+    parameters.resolve(maxBytes).flatMap(_.value match {
+      case Some(Some(limit)) => Consequence.success(limit)
+      case None => Consequence.success(maximum)
+      case Some(None) => Consequence.configurationInvalid(maxBytes.name + " must be 1 to " + maximum +
+        " bytes, because textus-ai-core refuses a larger input for one round")
+    })
 
   private def exact(s: String): Boolean = Option(s).isDefined && s.nonEmpty && java.util.Objects.equals(s.trim, s) && !s.exists(_.isControl)
   private val string = Record.dataAuto("type" -> "string")
@@ -592,7 +604,7 @@ private[smworkflow] object GoalPhaseApiReview {
   }
 
   /** The preparation target is not an override of any model's own gate. */
-  private[admission] val localReviewPreparationTarget = 100000
+  private[admission] val localReviewPreparationTarget = GoalPhaseBoundedContext.localInputBytes
 
   private[admission] def selectNativePackageC(commonLimit: Int)(
     prepare: (Int, Boolean) => Consequence[NativePackagePreparation]
@@ -1168,8 +1180,8 @@ private[smworkflow] object GoalPhaseApiReview {
     observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
     val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
       Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
-    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly, selectedModel,
-      selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection))
+    packageLimitC(core).flatMap(limit => ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly,
+      selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)))
   }
 
   /** An exact native work binding and one closed structured-output task. */
@@ -1492,20 +1504,21 @@ private[smworkflow] object GoalPhaseApiReview {
     input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
     includedOnly: Boolean = false, selectedModel: Option[String] = None,
     selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
-    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None,
+    limit: Int = maximum)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
     val (base, requireacceptance) = _review_prompt(packageJson, includedOnly)
-    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, maximum, priorCorrection) match {
+    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, limit, priorCorrection) match {
       case Left(_) => return Consequence.success(_result_("BLOCKED",
-        "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
+        s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
       case Right((text, _)) => text
     } else _corrected_prompt(base, priorCorrection)
     val selectedschema = if (includedOnly) nativeReviewSchema(coverageCriteria(packageJson).getOrElse(Vector.empty))
       else if (requireacceptance) acceptanceSchema else schema
     if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
-    if (prompt.getBytes(UTF_8).length > maximum)
-      return Consequence.success(_result_("BLOCKED", "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
+    if (prompt.getBytes(UTF_8).length > math.min(limit, maximum))
+      return Consequence.success(_result_("BLOCKED", s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
     val usebounded = bounded || includedOnly
     val runner = socket.flatMap(value => if (usebounded) boundedRunner(value, includedOnly) else value.aiRunner().toOption)
     val result = runner match {
@@ -1558,13 +1571,13 @@ private[smworkflow] object GoalPhaseApiReview {
   private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
     selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false, observeReturned: Record => Unit = _ => (),
-    priorCorrection: Option[String] = None)
+    priorCorrection: Option[String] = None, limit: Int = maximum)
       extends ProviderCall[V.GoalPhaseApiReviewResult] {
     override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
     protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
       given ExecutionContext = executionContext
       reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson,
-        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection)
+        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)
     }
   }
 }

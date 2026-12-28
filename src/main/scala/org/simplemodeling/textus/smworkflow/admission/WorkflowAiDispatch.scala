@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 16, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -28,6 +28,8 @@ import scala.concurrent.duration.{FiniteDuration, MILLISECONDS}
 private[smworkflow] object WorkflowAiDispatch {
   import WorkflowAiThinkingPolicy.{ThinkingModel, WorkKind}
 
+  /** The largest input of one round that textus-ai-core accepts on the free route. The value that applies
+    * comes from `GoalPhaseApiReview.packageLimitC`. A larger one needs a change of textus-ai-core first. */
   val reviewMaximumBytes = 512 * 1024
   val phaseRoutingCapability = "textus-ai.provider-routing.v1"
   private val _caller_selection_capability = "textus-ai.codex-caller-selection.v1"

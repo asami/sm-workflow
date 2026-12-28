@@ -2,9 +2,10 @@
 
 This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
-the shared form (P36-06), the baselines (P36-01) and the selection of evidence
-(P36-02). Sufficiency, size limits and the connection to the workflows follow
-in later Steps. No workflow uses the form yet.
+the shared form (P36-06), the baselines (P36-01), the selection of evidence
+(P36-02), and its sufficiency and size limits (P36-03). The connection to the
+workflows follows in later Steps. The reviews and repairs already use the
+configured limit of the free route. No workflow uses the form yet.
 
 ## Shared form
 
@@ -16,7 +17,7 @@ tool, BSP or LSP. It reads nothing, runs nothing and grants no authority.
 | Request | The task kind (review, failed test or compiler error), the candidate and the requirements. |
 | Requirement | One acceptance condition or failure, and the provider roles that can answer it. |
 | Item | One fact, the requirements it serves, its origin and its candidate. |
-| Gap | A requirement without complete evidence, with a reason. |
+| Gap | A requirement without complete evidence, with a reason and an effect. |
 
 - A candidate is a workspace and a revision.
 - A location has a source, 1-based lines and optional columns. Columns name
@@ -25,6 +26,9 @@ tool, BSP or LSP. It reads nothing, runs nothing and grants no authority.
 - An origin separates a tool fact, a tool suggestion and an inference.
 - An item may carry native data for a named owner. Shared decisions do not
   read it.
+- An item of a tool may name its basis: the source blobs, target, source set,
+  compiler options, class path and tool versions.
+- A requirement may name files that it concerns as a whole.
 
 ## Provider roles
 
@@ -99,17 +103,19 @@ inference with `confirmed: false`.
 
 | Relation | Content |
 | --- | --- |
-| change | Each changed block as its complete enclosing declaration, with added line numbers and removed lines. |
+| change | Each changed block as its complete enclosing declaration, with added line numbers and removed lines. The complete text of a deleted file. |
 | definition | The signature of each definition that a changed line names. |
-| use | Lines that name a changed member, a type with a changed header, or a removed or renamed declaration. At most six for each member, production code first. Others are counted. |
-| outline | An unchanged owned file as path, blob and signatures. |
+| use | Lines that name a changed member, a type with a changed header, or a removed or renamed declaration. Production code first. |
+| possible | Lines that name such a member, but not its type or its module, if there are more than six. |
+| outline | An unchanged owned file, or a changed file, as path, blob and signatures. |
+| file | The complete text of a file, when excerpts cannot answer a condition. |
 | contract | The document sections that a condition names. |
 | check | Check verdicts and the reference of their output. |
 
 The trace lists the items and gaps of every condition. No fact assigns a change
 to one condition, so each condition keeps every change. A condition without
-contract sections has an `Unknown` gap. A changed file without an excerpt is a
-gap in reviews and in failed tests: a deleted, binary, renamed, copied or new
+contract sections has an `Unknown` gap. A change that an excerpt cannot show is
+a gap in reviews and in failed tests: a deleted, binary, renamed, copied or new
 empty file, or another file mode.
 
 ### Failed tests
@@ -144,7 +150,8 @@ missing. Diagnostics with one cause share their evidence.
 
 The families cover the messages of Scala 2.12 and Scala 3. A message of another
 kind stays complete and leaves an `Unknown` gap. Every error has its enclosing
-declaration. Proposed actions of an earlier tool run are suggestions.
+declaration with the lines that the change removed there. Proposed actions of
+an earlier tool run are suggestions.
 
 SemanticDB files are sought in the output directory that the compilation
 reported and in the `meta` directory beside it. A document is used only when
@@ -187,7 +194,160 @@ included, because these inputs name no sections for their conditions.
 
 The other ten repairs of the baseline name no failed test in the retained
 output. Nine of them ran `test-admission`, which prints only the suites, and
-one failed to compile. The later Steps reduce the reviews further.
+one failed to compile.
+
+## Sufficiency
+
+`WorkflowEvidenceForm.assess` judges every requirement on its own. It is
+sufficient when no gap concerns it and each file that it needs as a whole is
+present. Size is no reason: excerpts of a source above 512 KiB can be
+sufficient.
+
+| Effect of a gap | Meaning |
+| --- | --- |
+| Blocks | The requirement cannot be decided. |
+| Names | It cannot be decided if its text mentions one of the names. |
+| Note | The gap is shown and does not prevent a decision. |
+
+A lower-case name such as `check` is also a common word. It counts only in
+backquotes, after a dot or before a parenthesis. A file is also mentioned by
+its name without the directory.
+
+A complete file is required in these cases:
+
+- The condition names a file, not a section of it.
+- The declarations of a changed source are unknown.
+- An unchanged source without known declarations names a changed member, so the
+  impact is not bounded.
+
+Every unchanged line that uses a changed member by name is supplied or can be
+requested. None is only counted. The file before the change is rebuilt from the
+diff, so removed names are found as well.
+
+A name counts when the change touches its declaration, removes it or declares it
+with another text. This includes the fields of case classes and enum cases,
+parameters with `val`, the names of lists and patterns, and declarations that
+share a line. Unchanged code cannot use a new name. A new member therefore
+counts only if a parent type of the candidate has the name, or if it is marked
+with `override`. The same holds for the members of a type that gets another
+parent. A named argument can set a field. Many types have fields of the
+same name. A value whose stated type cannot have the field is therefore no use.
+
+These uses are not found, because the text does not show the name:
+
+- calls of `apply`, `unapply` or a setter, and the use of a `given`
+- infix calls and names in backquotes
+- members that an `export` provides
+- new members of an anonymous class or a `given`, and new fields of an enum case,
+  that stand for a member of a parent type
+- new members of a local class, and unchanged members of a subtype when only its
+  parent gets another parent
+
+Members of a class that holds tests are not searched, because other files do not
+use them. Other test code is searched like production code.
+
+If the declarations of a changed Scala source are not known, no text tells which
+member changed or whom a line means. Then every line of another file that
+contains a name declared in the source or in its removed lines can be requested,
+also under the name that an import gives it. The complete text of the changed
+source alone does not decide a condition that mentions such a name or a type of
+the source.
+
+## First input
+
+`GoalPhaseBoundedContext.prepareFirst` writes the first input of a round. It
+contains the decisive evidence, the facts that a condition mentions, and a
+manifest. The manifest lists every changed path with its state, every condition
+with its judgement, and all evidence that is not included. A listed entry has an
+ID, its files, relation, conditions and size. The same input always gives the
+same IDs. A changed file counts as shown when supplied text holds its added
+lines and carries its removed lines. If only a part is supplied, the manifest
+gives the number of the others.
+
+Up to 20 files of one relation have their own entries. More files share entries.
+An entry is small enough for a follow-up unless one relation has very much
+evidence. Then it is larger, so that a relation has about 50 entries at most and
+the list stays short. An input that does not fit otherwise gets a brief list:
+the files of one relation share entries, without line numbers.
+
+A condition can mention evidence that is not included: by the name of the
+member, its owner or a file. It is then undecided. A `Withheld` gap names the
+IDs to request, and the follow-up judges every condition again.
+
+Decisive evidence always stays: the changed hunks, contract text, assertions,
+failures, diagnostics, check verdicts and required files. For a failed test, the
+hunks are those of the declarations that it reaches, and of the header of a type
+that it names. Other changes are listed. If the input is too
+large, the following steps are applied until it fits.
+
+1. Text that other decisive evidence contains, and repeated log lines.
+2. Complete unchanged files that no condition requires.
+3. Added facts that no condition mentions, one relation after the other.
+4. Context lines around changes outside declarations. The complete excerpt is
+   listed.
+5. The other added facts, one relation after the other.
+
+If the decisive evidence alone is too large, the work is refused with its
+measured size. Nothing is cut silently.
+
+A follow-up names IDs of the manifest. Only its size limits their number. A
+further follow-up receives the earlier ones: their evidence counts for the
+judgement, and their text counts as carried context if it is sent again.
+An unknown or already answered ID, another candidate, an item or an earlier
+follow-up of another candidate or first input, and an excerpt, file, signature, outline or removed line that differs
+from the candidate or its change are refused.
+
+## Limits
+
+| | Local model | Free route |
+| --- | ---: | ---: |
+| Input bytes in one round | 100,000 | The configured value, at most 524,288 |
+| Reserved for follow-up | 25,000 | A quarter |
+| Context tokens | 131,072 | 1,050,000 |
+| Reserved for the output | 22,000 | 22,000 |
+
+- The complete text of a round is measured, with instructions and carried
+  context. The sum of all rounds has no limit of its own.
+- Tokens are estimated as one for three bytes. They are checked separately from
+  the bytes.
+- `sm-workflow.goal-phase.review-package-max-bytes` is the one setting of the
+  free route. Preparation, dispatch, follow-up and splitting read it. Without
+  it, the limit is 524,288 bytes.
+- textus-ai-core refuses more than 524,288 bytes for one round. A larger value
+  is therefore refused with this reason. Raising the limit needs a change of
+  textus-ai-core first.
+
+## Storage and reuse
+
+The encoded evidence has the form `sm-workflow.evidence.v1`. Reading it returns
+the same record. A request without evidence takes the baseline path. A damaged
+or unknown record is refused.
+
+Evidence of another candidate is never reused. If a source, the target, the
+source set, the compiler options, the class path or a tool version changed,
+every fact of the build or a tool becomes a `Stale` gap: check verdicts, test
+failures, diagnostics, symbols of a tool and proposed edits. The same applies to
+such a fact without a recorded basis. An excerpt, and a name that was found in
+the text, belong to the candidate and need no basis.
+
+## Replay of the first input
+
+The frozen cases were replayed again on December 28, 2026 without sending them.
+The sizes are bytes of the first input with 4,000 bytes of instructions.
+Contract text is again not included. Real inputs are therefore larger.
+
+| Cases | Median before a reduction | Largest | Fit the free route | Fit the local model |
+| --- | ---: | ---: | ---: | ---: |
+| 76 Step reviews | 240,046 | 853,646 | 61 | 3 |
+| 17 repairs with failed tests | 176,713 | 1,442,639 | 15 | 7 |
+| 11 failed compilations | 14,103 | 57,668 | 11 | 11 |
+
+- A case fits if its first input also leaves the reserve free.
+- In 70 reviews and in all repairs every condition is sufficient. The other six
+  reviews have no check result in the replay.
+- Seven compilations have a gap, because they need a fact of a library and no
+  tool was available.
+- The other 15 reviews need to be split. A later Step does this.
 
 ## Baselines
 
@@ -269,7 +429,7 @@ The form is exercised with a synthetic adapter in
 
 | Language | State |
 | --- | --- |
-| Scala | Selection for reviews, failed tests and compiler errors. The existing repair and review paths do not use it yet. |
+| Scala | Selection, sufficiency and first input for reviews, failed tests and compiler errors. The existing repair and review paths do not use them yet. |
 | TypeScript, Python, Java | Deferred. See [deferred language support](../phase/phase-36.md#deferred-language-support). |
 
 No non-Scala route is operational. No AI route is qualified with this form yet.

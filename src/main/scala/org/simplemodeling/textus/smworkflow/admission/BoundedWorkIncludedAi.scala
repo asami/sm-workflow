@@ -27,7 +27,7 @@ import S.given
 /** The bounded Task owner retains the provider and file intents before either effect.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   */
 private[admission] object BoundedWorkIncludedAi {
   enum Status {
@@ -868,7 +868,7 @@ private[admission] object BoundedWorkIncludedAi {
     opportunity = _opportunity(plan.owner, initial.boundary, initial.identity)
     outcome = OpportunityLog.withProviderDispatch(plan.core, opportunity, task.continuation, initial.identity,
       _checkpoint_reference(intended), _bytes(task.prompt), Some(limit.toLong)) {
-      _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaserouting)
+      _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaserouting, limit)
         .copy(resultRevision = intended.revision.next.value)
     }
     fallback = Set(Status.Refused, Status.Rejected, Status.Failed)(outcome.status)
@@ -1010,7 +1010,7 @@ private[admission] object BoundedWorkIncludedAi {
   }
 
   private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
-    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean): Attempt = try {
+    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean, limit: Int): Attempt = try {
     val decision = initial.dispatchDecision.get
     val input = initial.boundary.scope
     val kind = if (repair) WorkflowAiThinkingPolicy.WorkKind.ProgramRepair else WorkflowAiThinkingPolicy.WorkKind.IndependentReview
@@ -1019,7 +1019,7 @@ private[admission] object BoundedWorkIncludedAi {
       input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
     val work = WorkflowAiDispatch.GenericWork(scope, task.continuation, task.schema, None,
       decision.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536,
-      WorkflowAiDispatch.reviewMaximumBytes, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
+      limit, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
       phaseRoutingCapability = Option.when(phaseRouting)(WorkflowAiDispatch.phaseRoutingCapability),
       workKind = Option.when(phaseRouting)(kind))
     WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), plan.core)(using plan.core.executionContext) match {

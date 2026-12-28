@@ -62,7 +62,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -7772,14 +7772,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       retainedSource: Option[String] = None): NativeReviewAttempt.Outcome =
       try selection match {
         case Right((runner, usingPhaseRunner)) =>
-          val result = WorkflowAiThinkingPolicy.WorkKind.readC(binding.kind).flatMap { kind =>
+          val result = GoalPhaseApiReview.packageLimitC(core).flatMap(limit => WorkflowAiThinkingPolicy.WorkKind.readC(binding.kind).map(_ -> limit)).flatMap { (kind, limit) =>
             val fallback = binding.profile.flatMap(_.fallbackDecision).filter(d => !binding.managesProviderOrder && d.transport == "codex")
             val scope = WorkflowAiDispatch.Scope(binding.attempt, kind, "Independent review", Some(binding.candidate.tree),
               Vector.empty, Vector(binding.checksReceipt), "GoalPhaseWorkResult")
             val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, GoalPhaseApiReview.nativeReviewSchema(criteria),
               fallback.flatMap(_.codexRoute),
               binding.profile.flatMap(_.dispatchDecision).flatMap(_.executionClass).getOrElse("standard-work"),
-              86400000L, 0L, 65536, WorkflowAiDispatch.reviewMaximumBytes,
+              86400000L, 0L, 65536, limit,
               binding.profile.flatMap(_.dispatchDecision).flatMap(decision =>
                 if (usingPhaseRunner) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model)),
               phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),

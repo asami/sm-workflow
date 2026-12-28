@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 15, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -808,6 +808,17 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       val large = work.copy(content = Vector("x" * reviewMaximumBytes))
       encode(large, Route("api", "model", "high"), reviewMaximumBytes, _ => true).isLeft shouldBe true
       encode(large, Route("codex", "model", "high"), 1, _ => true).isRight shouldBe true
+    }
+
+    "bound an API review by the configured limit" in {
+      Given("an API review that is smaller than the standard limit")
+      val route = Route("api", "model", "high")
+      val bytes = encode(work, route, reviewMaximumBytes, _ => true).map(_.bytes).getOrElse(fail("no packet"))
+      bytes should be < reviewMaximumBytes
+      When("the configured limit is its size, and one byte less")
+      Then("only the smaller limit refuses it")
+      encode(work, route, bytes, _ => true).map(_.bytes) shouldBe Right(bytes)
+      encode(work, route, bytes - 1, _ => true).isLeft shouldBe true
     }
   }
 }

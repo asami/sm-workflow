@@ -10,7 +10,7 @@ import WorkflowEvidenceSelection.*
   * first, then the candidate text, then existing SemanticDB files. A tool is asked last, and only
   * for a fact that is still missing. It starts no compiler.
   * @since   Dec. 25, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object CompilerEvidence {
@@ -104,9 +104,11 @@ private[smworkflow] object CompilerEvidence {
   /** A place where the compiler of this check writes SemanticDB files. `read` takes a path below it. */
   final case class SemanticRoot(location: String, read: String => Option[Array[Byte]])
 
-  /** `actions` are proposals that an earlier tool run of this candidate retained. */
+  /** `actions` are proposals that an earlier tool run of this candidate retained. `basis` is the
+    * build that gave the diagnostics, the facts of the tool and the actions. */
   final case class Input(candidate: Candidate, findings: Vector[C.Finding], diff: String,
-    actions: Vector[Fact.Action] = Vector.empty, roots: Vector[SemanticRoot] = Vector.empty, tool: Option[Tool] = None)
+    actions: Vector[Fact.Action] = Vector.empty, roots: Vector[SemanticRoot] = Vector.empty, tool: Option[Tool] = None,
+    basis: Option[Basis] = None)
   final case class Selection(collection: Collection, causes: Vector[C.Cause], events: Vector[LookupEvent])
   enum Failure {
     case NoDiagnostic
@@ -121,12 +123,13 @@ private[smworkflow] object CompilerEvidence {
     else {
       val causes = C.causes(index.sources.map(s => s.file.path -> s.file.text), input.findings, input.diff)
       val identities = causes.indices.toVector.map(i => "diagnostic-" + (i + 1))
-      val results = causes.zip(identities).map((cause, identity) => _one(input, identity, cause, lookups, index))
+      val changed = changes(input.diff).getOrElse(Vector.empty)
+      val results = causes.zip(identities).map((cause, identity) => _one(input, identity, cause, changed, lookups, index))
       val roles = Vector(Role.Diagnostic, Role.Semantic) ++ Option.when(input.actions.nonEmpty)(Role.CodeAction)
       val request = Request(TaskKind.CompilerError, input.candidate, causes.zip(identities).map((cause, identity) =>
         Requirement(identity, "Correct the compiler error at " + cause.representative.path + ":" + cause.representative.line, roles)))
       val actions = input.actions.zipWithIndex.map((a, i) => Item("action:" + (i + 1), identities.filter(id =>
-        causes(identities.indexOf(id)).findings.exists(f => a.edits.exists(_.location.source == f.path))), Origin.ToolSuggestion, input.candidate, a))
+        causes(identities.indexOf(id)).findings.exists(f => a.edits.exists(_.location.source == f.path))), Origin.ToolSuggestion, input.candidate, a, None, input.basis))
         .filter(_.serves.nonEmpty)
       val items = results.flatMap(_.items).groupBy(_.identity).toVector.sortBy(_._1).map((_, same) => same.head.copy(serves = same.flatMap(_.serves).distinct))
       def _of_(role: Role): Answer = Answer.Complete(items.filter(_.fact.role.contains(role)))
@@ -135,16 +138,25 @@ private[smworkflow] object CompilerEvidence {
       collect(request, answers, items.filter(_.fact.role.isEmpty)).left.map(Failure.Refused(_)).map { collection =>
         // Each cause names what it misses. A symbol that nothing asked for is not missing.
         val gaps = collection.gaps.filterNot(g => g.role.contains(Role.Semantic) && g.reason == GapReason.Absent)
-        Selection(collection.copy(gaps = gaps ++ results.flatMap(_.gaps)), causes, lookups.events)
+        Selection(withFiles(collection.copy(gaps = gaps ++ results.flatMap(_.gaps)), index), causes, lookups.events)
       }
     }
 
   private final case class Part(items: Vector[Item], gaps: Vector[Gap])
 
-  private def _one(input: Input, identity: String, cause: C.Cause, lookups: Names, index: Index): Part = {
-    def _gap_(missing: Missing): Gap = Gap(identity, None, missing.reason, missing.detail)
-    def _item_(name: String, origin: Origin, fact: Fact, extension: Extension): Item =
-      Item(name, Vector(identity), origin, input.candidate, fact, Some(extension))
+  /** The change inside an excerpt. A removed line can explain an error that the candidate text alone does not. */
+  private def _change(changed: Vector[FileChange], path: String, first: Int, last: Int): Vector[(String, Json)] = {
+    val hunks = changed.filter(_.path == path).flatMap(_.hunks)
+    val added = hunks.flatMap(_.added).filter(n => first <= n && n <= last)
+    val removed = hunks.flatMap(_.removed).filter((n, _) => first <= n && n <= last)
+    Option.when(added.nonEmpty)("added" -> Json.fromString(compact(added))).toVector ++ Option.when(removed.nonEmpty)("removed" ->
+      Json.fromValues(removed.map((n, text) => Json.arr(Json.fromInt(n), Json.fromString(text)))))
+  }
+
+  private def _one(input: Input, identity: String, cause: C.Cause, changed: Vector[FileChange], lookups: Names, index: Index): Part = {
+    def _gap_(missing: Missing, effect: Effect = Effect.Blocks): Gap = Gap(identity, None, missing.reason, missing.detail, effect)
+    def _item_(name: String, origin: Origin, fact: Fact, extension: Extension, basis: Option[Basis] = None): Item =
+      Item(name, Vector(identity), origin, input.candidate, fact, Some(extension), basis)
     val first = cause.representative
     val stated = classify(first)
     val diagnostics = cause.findings.zipWithIndex.map { (finding, i) =>
@@ -152,7 +164,7 @@ private[smworkflow] object CompilerEvidence {
       _item_("diagnostic:" + identity + ":" + (i + 1), Origin.ToolFact,
         Fact.Diagnostic(DiagnosticKind.Compiler, Severity.Error, finding.code, finding.message, Some(Location(finding.path,
           Some(Range(finding.line, finding.line, finding.column.filter(_ > 0).map(c => Columns(c, c, ColumnUnit.Utf16)))))), Vector.empty),
-        Extension("sm-workflow.selection", _stated_json(said)))
+        Extension("sm-workflow.selection", _stated_json(said)), input.basis)
     }
     val places = cause.findings.zipWithIndex.map { (finding, i) => index.source(finding.path) match {
       case None => Left(Missing(GapReason.Unreadable, finding.path + " has no candidate text"))
@@ -164,16 +176,17 @@ private[smworkflow] object CompilerEvidence {
         val (start, end) = if (i > 0) (finding.line, finding.line) else holder.fold(
           (math.max(1, finding.line - 12), math.min(source.lines.size, finding.line + 12)))(d => (d.firstLine, d.lastLine))
         Right(_item_("enclosing:" + finding.path + ":" + start + "-" + end, Origin.ToolFact, source.excerpt(start, end),
-          confirmed("enclosing", source.file.blob, chain.headOption.map(d => "scope" -> Json.fromString(chain.map(_.name).mkString("."))).toVector*)))
+          confirmed("enclosing", source.file.blob, (chain.headOption.map(d => "scope" -> Json.fromString(chain.map(_.name).mkString("."))).toVector ++
+            _change(changed, finding.path, start, end))*)))
     } }
     val unparsable = index.source(first.path).flatMap(s => s.scan match {
-      case Scan.Unparsable(reason) => Some(_gap_(Missing(GapReason.Unreadable, first.path + " cannot be divided into declarations: " + reason)))
+      case Scan.Unparsable(reason) => Some(undivided(first.path, reason).of(identity))
       case _ => None
     })
     val definition = cause.definition.filterNot(_.removed).toVector.flatMap(d => index.source(d.path).flatMap(s =>
       s.scan.all.find(_.line == d.line).map(value => Definition(d.path, value))))
     val removed = cause.definition.filter(_.removed).map(d => _gap_(Missing(GapReason.Absent,
-      "the candidate removed " + d.name + " near " + d.path + ":" + d.line)))
+      "the candidate removed " + d.name + " near " + d.path + ":" + d.line), Effect.Note))
     val needed = stated match {
       case None => Needed(definition, Vector.empty, Vector(Missing(GapReason.Unknown, "the message belongs to no known family")))
       case Some(value) => _needed(input, first, value, definition, lookups, index)
@@ -183,9 +196,11 @@ private[smworkflow] object CompilerEvidence {
         needed.facts.zipWithIndex.map { case ((fact, provider), i) => _item_(provider + ":" + identity + ":" + (i + 1),
           if (provider == candidateText) Origin.Inference else Origin.ToolFact, fact,
           Extension("sm-workflow.selection", Json.obj("relation" -> Json.fromString("scope"),
-            "confirmed" -> Json.fromBoolean(provider != candidateText)))) } ++ _imports(input, identity, stated, first, index),
+            "confirmed" -> Json.fromBoolean(provider != candidateText))), if (provider == candidateText) None else input.basis) } ++ _imports(input, identity, stated, first, index),
       places.collect { case Left(missing) => _gap_(missing) } ++ unparsable ++ removed ++
-        needed.missing.map(_gap_) ++ shown.flatMap(_._2).distinct.map(_gap_))
+        // The complete message and the enclosing declaration are there. Only a fact that the family needs blocks.
+        needed.missing.map(m => _gap_(m, if (m.reason == GapReason.Partial || stated.isEmpty) Effect.Note else Effect.Blocks)) ++
+        shown.flatMap(_._2).distinct.map(_gap_(_, Effect.Note)))
   }
 
   private def _stated_json(stated: Option[Stated]): Json = Json.obj(stated.toVector.flatMap(s =>
@@ -338,7 +353,7 @@ private[smworkflow] object CompilerEvidence {
     val more = proof.toOption.map(id => "symbol" -> Json.fromString(id)).toVector
     val sure = receiver && proof.isRight
     Item("definition:" + value.path + ":" + d.line, Vector(identity), if (sure) Origin.ToolFact else Origin.Inference, input.candidate,
-      symbol(value), Some(if (sure) confirmed("definition", blob, more*) else unconfirmed("definition", blob, more*))) ->
+      symbol(value), Some(if (sure) confirmed("definition", blob, more*) else unconfirmed("definition", blob, more*)), if (sure) input.basis else None) ->
       proof.left.toOption.flatten
   }
 

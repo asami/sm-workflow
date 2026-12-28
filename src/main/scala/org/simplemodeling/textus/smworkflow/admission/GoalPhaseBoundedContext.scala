@@ -1,10 +1,11 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec.  5, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.charset.StandardCharsets.UTF_8
+import WorkflowEvidenceSelection.{ChangeKind, FileChange, Index}
 
 /** Checks scoped, literal edits against the exact retained candidate bytes. */
 private[admission] object GoalPhaseBoundedContext {
@@ -166,7 +167,402 @@ private[admission] object GoalPhaseBoundedContext {
             "ranges" -> io.circe.Json.fromValues(selected.collect { case Right(value) => value })) ++
             Option.when(includePrior)("prior" -> io.circe.Json.fromString(binding.prior)))*).noSpaces
           val bytes = packet.getBytes(UTF_8).length
-          if (bytes > math.min(limit, 524288)) Left("encoded-limit-exceeded") else Right(FollowupPacket(packet, bytes))
+          if (bytes > limit) Left("encoded-limit-exceeded") else Right(FollowupPacket(packet, bytes))
+      }
+    }
+  }
+
+  // The first input of a decision, its manifest and one follow-up
+
+  import WorkflowEvidenceForm.{Candidate, Collection, Fact, Gap, GapReason, Item, Requirement, Sufficiency, TaskKind, mentions}
+
+  /** The largest input of one round for the local model. */
+  val localInputBytes = 100000
+  /** Room for one follow-up at the start. The records of each round tune these values. */
+  private val _local_reserve = 25000
+
+  /** Bytes, input tokens and output are separate limits. One of them never stands for another.
+    * `inputBytes` counts the complete input of one round. `reserveBytes` stays free in the first round. */
+  final case class Budget(inputBytes: Int, reserveBytes: Int, contextTokens: Int, outputTokens: Int) {
+    def firstRoom: Int = inputBytes - reserveBytes
+  }
+  object Budget {
+    private val _output_tokens = 22000
+    val local: Budget = Budget(localInputBytes, _local_reserve, 131072, _output_tokens)
+    /** `configured` is the value of `GoalPhaseApiReview.packageLimitC`. */
+    def free(configured: Int): Budget = Budget(configured, configured / 4, 1050000, _output_tokens)
+  }
+
+  /** A cautious estimate. Source text measured about 3.5 bytes for one token. */
+  def estimatedTokens(bytes: Int): Int = (bytes + 2) / 3
+
+  enum Unfit(val reason: String) {
+    /** These items hold text that the candidate does not have, or that the work may not read. */
+    case Unauthorized(items: Vector[String]) extends Unfit("unauthorized-evidence")
+    case InvalidBudget extends Unfit("invalid-budget")
+    case InputBytes(measured: Int, limit: Int) extends Unfit("input-byte-limit-exceeded")
+    case InputTokens(estimated: Int, limit: Int) extends Unfit("input-token-limit-exceeded")
+  }
+
+  /** Checks one round. `parts` is everything that the round sends: instructions, carried
+    * context and new evidence. Earlier rounds count only as far as they are sent again. */
+  def checkRound(budget: Budget, parts: Vector[String]): Either[Unfit, Int] = _check(budget, budget.inputBytes, parts)
+
+  private def _check(budget: Budget, room: Int, parts: Vector[String]): Either[Unfit, Int] = {
+    val bytes = parts.map(_.getBytes(UTF_8).length).sum
+    val tokens = budget.contextTokens - budget.outputTokens
+    if (budget.inputBytes <= 0 || budget.reserveBytes < 0 || budget.firstRoom <= 0 || budget.outputTokens <= 0 || tokens <= 0)
+      Left(Unfit.InvalidBudget)
+    else if (bytes > room) Left(Unfit.InputBytes(bytes, room))
+    else if (estimatedTokens(bytes) > tokens) Left(Unfit.InputTokens(estimatedTokens(bytes), tokens))
+    else Right(bytes)
+  }
+
+  /** The reductions in their fixed order. */
+  enum Reduction { case Duplicates, UnchangedFiles, UnnamedFacts, Context, AddedFacts }
+
+  /** Evidence that is not sent, as one line. `items` are the identities that a request for `id` supplies. */
+  final case class Available(id: String, relation: String, source: Option[String], lines: Vector[(Int, Int)],
+    description: String, bytes: Int, serves: Vector[String], items: Vector[String])
+  /** `state` tells how the file changed. `hidden` counts the added and removed lines that no supplied text shows. */
+  final case class ChangedSource(path: String, state: String, hidden: Int = 0)
+  /** `changed` names the evidence that shows each changed file. A file without any is also a gap. `withheld` tells
+    * which conditions name evidence that is only available. They cannot be decided before it is requested. */
+  final case class Manifest(changed: Vector[(ChangedSource, Vector[String])], conditions: Vector[(String, Sufficiency)],
+    available: Vector[Available], repeated: Vector[(String, String)], withheld: Vector[Gap] = Vector.empty)
+  final case class FirstInput(candidate: Candidate, text: String, bytes: Int, budget: Budget, supplied: Vector[String],
+    manifest: Manifest, reductions: Vector[Reduction]) {
+    def room: Int = budget.inputBytes - bytes
+  }
+  /** `index` holds the files that this work may read. */
+  final case class FirstRequest(collection: Collection, changed: Vector[FileChange], index: Index, instructions: String)
+
+  private def _changed_source(change: FileChange): ChangedSource = ChangedSource(change.path,
+    ((if (change.kind == ChangeKind.Opaque) "binary" else change.kind.toString.toLowerCase(java.util.Locale.ROOT)) +: change.notes).mkString(", "))
+
+  private val _decisive = Set("change", "contract", "check", "file", "failure", "test", "diagnostic", "enclosing")
+  /** Added facts in the order in which they leave an input that is too large. */
+  private val _added = Vector("possible", "signature", "outline", "definition", "use", "imports", "action", "fixture", "subject")
+
+  private def _relation(item: Item): String = item.identity.takeWhile(_ != ':')
+  /** The hunks, failures, conditions and contract text of the task. No reduction removes them. */
+  def decisive(task: TaskKind, item: Item): Boolean =
+    if (task != TaskKind.FailedTest) _decisive(_relation(item))
+    else if (_relation(item) == "change") _has(item, "related") // A failed test starts with the changes that it depends on.
+    else _decisive(_relation(item)) || _has(item, "added") || _has(item, "removed")
+  private def _has(item: Item, name: String): Boolean = item.extension.exists(_.value.hcursor.downField(name).succeeded)
+
+  private def _source(item: Item): Option[(String, Option[(Int, Int)])] = item.fact match {
+    case Fact.Excerpt(location, _) => Some(location.source -> location.range.map(r => (r.firstLine, r.lastLine)))
+    case Fact.File(source, _) => Some(source -> None)
+    case Fact.Removed(source, _) => Some(source -> None)
+    case Fact.Symbol(_, _, definition) => definition.map(d => d.source -> d.range.map(r => (r.firstLine, r.lastLine)))
+    case _ => None
+  }
+
+  /** Whether a requirement mentions what the fact is about. */
+  private def _named_by(requirements: Vector[Requirement], item: Item): Boolean = {
+    val names = _source(item).map(_._1).toVector ++ (item.fact match {
+      case Fact.Symbol(name, _, _) => Vector(name)
+      case Fact.Excerpt(_, _) => item.extension.toVector.flatMap(e => e.value.hcursor.get[Vector[String]]("names").toOption.toVector.flatten ++
+        e.value.hcursor.get[Vector[String]]("of").toOption.toVector.flatten ++ e.value.hcursor.get[String]("declaration").toOption)
+      case _ => Vector.empty
+    })
+    requirements.exists(r => item.serves.contains(r.identity) && names.exists(mentions(r.description, _)))
+  }
+
+  /** `available` is what the input leaves to a request. `repeated` names the item that already holds the same text. */
+  final case class Reduced(supplied: Vector[Item], available: Vector[Item], repeated: Vector[(String, String)], steps: Vector[Reduction])
+
+  /** Applies the reductions in their order until `fits` accepts the rest. Decisive evidence always stays. */
+  def reduce(collection: Collection, offered: Vector[Item], fits: Reduced => Boolean): Reduced = {
+    val task = collection.request.task
+    val requirements = collection.request.requirements
+    val start = Reduced(offered, collection.items.filterNot(i => offered.exists(_.identity == i.identity)), Vector.empty, Vector.empty)
+    val required = requirements.flatMap(_.files).toSet ++ collection.gaps.flatMap(_.files)
+    def _leave_(state: Reduced, step: Reduction)(selected: Item => Boolean): Reduced = {
+      val (left, kept) = state.supplied.partition(i => !decisive(task, i) && selected(i))
+      if (left.isEmpty) state else state.copy(supplied = kept, available = state.available ++ left, steps = (state.steps :+ step).distinct)
+    }
+    // Equal text costs nothing to leave out, so this step always applies.
+    // Only text that no later step removes can stand for a repetition.
+    val first = _without_repetition(start, i => decisive(task, i) && WorkflowEvidenceSelection.narrowed(i).isEmpty && (i.fact match {
+      case Fact.File(source, _) => required(source)
+      case _ => true
+    }))
+    if (fits(first)) first
+    else {
+      val changed = first.supplied.filter(i => _relation(i) == "change").flatMap(_source(_).map(_._1)).toSet
+      val (files, others) = first.supplied.partition(i => i.fact match {
+        case Fact.File(source, _) => !required(source) && !changed(source)
+        case _ => false
+      })
+      val second = if (files.isEmpty) first else first.copy(supplied = others, available = first.available ++ files,
+        steps = first.steps :+ Reduction.UnchangedFiles)
+      if (fits(second)) second
+      else {
+        // One kind after the other, so that nothing leaves the input without need.
+        def _by_kind_(from: Reduced, step: Reduction)(selected: Item => Boolean): Reduced = _added.foldLeft(from)((state, relation) =>
+          if (fits(state)) state else _leave_(state, step)(i => selected(i) && (_relation(i) == relation || !_added.contains(_relation(i)))))
+        val third = _by_kind_(second, Reduction.UnnamedFacts)(i => !_named_by(requirements, i))
+        if (fits(third)) third
+        else {
+          val narrowed = third.supplied.map(i => WorkflowEvidenceSelection.narrowed(i).getOrElse(i))
+          val fourth = if (narrowed == third.supplied) third else third.copy(supplied = narrowed,
+            available = third.available ++ third.supplied.flatMap(WorkflowEvidenceSelection.contextOf), steps = third.steps :+ Reduction.Context)
+          // Added facts never cost a fitting input its place.
+          _by_kind_(fourth, Reduction.AddedFacts)(_ => true)
+        }
+      }
+    }
+  }
+
+  private def _without_repetition(state: Reduced, stays: Item => Boolean): Reduced = {
+    def _covers_(outer: Item, inner: Item): Boolean = outer.identity != inner.identity && ((outer.fact, inner.fact) match {
+      case (Fact.File(a, _), Fact.Excerpt(location, _)) => a == location.source
+      case (Fact.Excerpt(a, _), Fact.Excerpt(b, _)) => a.source == b.source && (a.range, b.range).match {
+        case (Some(x), Some(y)) => x.firstLine <= y.firstLine && y.lastLine <= x.lastLine &&
+          ((x.firstLine, x.lastLine) != (y.firstLine, y.lastLine) || outer.identity < inner.identity)
+        case _ => false
+      }
+      case _ => false
+    })
+    // Changed line numbers and the kind of an excerpt are facts of their own, so only plain text is joined.
+    val plain = Set("contract", "use", "imports", "enclosing", "fixture", "subject", "test")
+    val covered = state.supplied.filter(i => plain(_relation(i))).flatMap(i =>
+      state.supplied.filter(o => stays(o) && _covers_(o, i)).sortBy(o => (!o.fact.isInstanceOf[Fact.File], o.identity)).headOption.map(o => i -> o))
+      .filterNot((inner, outer) => inner.extension.exists(e => e.value.hcursor.downField("added").succeeded || e.value.hcursor.downField("removed").succeeded))
+    val names = covered.map((inner, outer) => inner.identity -> outer.identity).toMap
+    // An item that itself repeats another one leads to the text that stays.
+    @annotation.tailrec def _last_(identity: String): String = names.get(identity) match {
+      case Some(next) => _last_(next)
+      case None => identity
+    }
+    val serves = covered.groupBy((inner, _) => _last_(inner.identity)).map((identity, pairs) => identity -> pairs.flatMap(_._1.serves))
+    val kept = state.supplied.filterNot(i => names.contains(i.identity)).map { i =>
+      val item = i.copy(serves = (i.serves ++ serves.getOrElse(i.identity, Vector.empty)).distinct)
+      item.fact match {
+        case f: Fact.TestFailure => item.copy(fact = f.copy(message = joinedLines(f.message)))
+        case f: Fact.Diagnostic => item.copy(fact = f.copy(message = joinedLines(f.message)))
+        case _ => item
+      }
+    }
+    val changed = names.nonEmpty || kept.map(_.fact) != state.supplied.filterNot(i => names.contains(i.identity)).map(_.fact)
+    if (!changed) state else state.copy(supplied = kept, repeated = names.keys.toVector.sorted.map(i => i -> _last_(i)),
+      steps = state.steps :+ Reduction.Duplicates)
+  }
+
+  /** Equal successive lines of a log as one line with their number. */
+  def joinedLines(text: String): String = text.split("\n", -1).toVector.foldLeft(Vector.empty[(String, Int)]) { (saved, line) =>
+    saved.lastOption match {
+      case Some((`line`, count)) if line.trim.nonEmpty => saved.init :+ (line -> (count + 1))
+      case _ => saved :+ (line -> 1)
+    }
+  }.map((line, count) => if (count == 1) line else line + " (" + count + " times)").mkString("\n")
+
+  private def _digest(value: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8))
+    .take(5).map(b => f"${b & 0xff}%02x").mkString
+
+  /** More sources of one kind share their lines, so that the list itself stays short. */
+  private val _listed_sources = 20
+  /** The list of one kind has about this number of entries at most, however much evidence there is. */
+  private val _listed_parts = 50
+
+  /** One entry for the facts of one kind in one source, or in several sources when there are many. An entry fits
+    * into a follow-up where possible. The ID depends on the items only. A `brief` list joins the sources of one kind
+    * and leaves out their lines, for an input that is almost full. */
+  private def _available(items: Vector[Item], budget: Budget, brief: Boolean): Vector[Available] = {
+    val target = math.max(budget.reserveBytes, budget.inputBytes / 4) / 2
+    items.groupBy(_relation).toVector.flatMap { (relation, all) =>
+      val sized = all.map(i => i -> _evidence_bytes(i))
+      val limit = math.max(target, sized.map(_._2).sum / _listed_parts)
+      val sources = sized.groupBy((i, _) => _group(i).orElse(_source(i).map(_._1)).getOrElse(i.identity)).toVector.sortBy(_._1)
+        .map((_, same) => same.sortBy((i, _) => (_source(i).fold("")(_._1), _source(i).flatMap(_._2).fold(0)(_._1), i.identity)))
+      val entries = if (brief || sources.size > _listed_sources) _packed(sources.flatten, limit) else sources.flatMap(_packed(_, limit))
+      entries.map(_entry(relation, _, brief))
+    }.sortBy(a => (a.relation, a.source.getOrElse(""), a.id))
+  }
+
+  private def _evidence_bytes(item: Item): Int = _evidence_json(item, Vector.empty).noSpaces.getBytes(UTF_8).length
+
+  private def _packed(items: Vector[(Item, Int)], limit: Int): Vector[Vector[(Item, Int)]] =
+    items.foldLeft(Vector.empty[(Vector[(Item, Int)], Int)]) { case (saved, value @ (_, bytes)) => saved.lastOption match {
+      case Some((values, sum)) if sum + bytes <= limit => saved.init :+ (values :+ value, sum + bytes)
+      case _ => saved :+ (Vector(value), bytes)
+    } }.map(_._1)
+
+  private def _entry(relation: String, sized: Vector[(Item, Int)], brief: Boolean): Available = {
+    val sorted = sized.map(_._1)
+    val sources = sorted.flatMap(_source(_).map(_._1)).distinct
+    val source = Option.when(sources.size == 1)(sources.head)
+    val groups = sorted.flatMap(_group).distinct
+    val names = sorted.flatMap(i => i.fact match {
+      case Fact.Symbol(name, _, _) => Vector(name).filterNot(source.contains)
+      case Fact.Excerpt(_, content) => i.extension.toVector.flatMap(e => e.value.hcursor.get[Vector[String]]("names").toOption.toVector.flatten ++
+        e.value.hcursor.get[String]("declaration").toOption ++ e.value.hcursor.get[Vector[String]]("declarations").toOption.toVector.flatten)
+      case Fact.Action(title, _) => Vector(title)
+      case _ => Vector.empty
+    }).distinct
+    val shown = if (groups.nonEmpty) groups else names
+    val named = if (brief) 1 else 4
+    val about = if (shown.size <= named) shown.mkString(", ") else shown.take(named).mkString(", ") + " and " + (shown.size - named) + " more"
+    Available(relation.take(1) + _digest(sorted.map(_.identity).mkString("\u0000")), relation, source,
+      if (brief || source.isEmpty) Vector.empty else sorted.flatMap(_source(_).flatMap(_._2)).distinct,
+      if (sources.size <= 1) about else sorted.size.toString + " facts in " + sources.size + " files from " + sources.head + " to " + sources.last +
+        (if (about.isEmpty) "" else ": " + about),
+      sized.map(_._2).sum, sorted.flatMap(_.serves).distinct.sorted, sorted.map(_.identity))
+  }
+
+  /** Facts of many sources that are requested together. */
+  private def _group(item: Item): Option[String] = item.extension.flatMap(_.value.hcursor.get[String]("group").toOption)
+
+  private def _text(value: String): io.circe.Json = io.circe.Json.fromString(value)
+  /** The conditions are left out when they are all of the input. */
+  private def _serves_json(values: Vector[String], all: Vector[String]): Vector[(String, io.circe.Json)] =
+    Option.when(all.nonEmpty && values.toSet != all.toSet)("for" -> io.circe.Json.fromValues(values.map(_text))).toVector
+  private def _evidence_json(item: Item, all: Vector[String]): io.circe.Json = io.circe.Json.obj((Vector("evidence" -> _text(item.identity)) ++
+    _serves_json(item.serves, all) ++ Vector("origin" -> _text(item.origin.toString), "fact" -> WorkflowEvidenceForm.factJson(item.fact)) ++
+    item.extension.map(e => "about" -> e.value))*)
+
+  /** The supplied items that show changed lines of a file, and the number of changed lines without one. */
+  private def _shown(change: FileChange, supplied: Vector[Item]): (ChangedSource, Vector[String]) = {
+    // The candidate has the added lines. A removed line is shown only by an item that carries its text.
+    val added = change.hunks.flatMap(_.added).distinct
+    val removed = change.hunks.flatMap(_.removed).distinct
+    def _holds_(item: Item, line: Int): Boolean = item.fact match {
+      case Fact.Excerpt(location, _) => location.range.exists(r => r.firstLine <= line && line <= r.lastLine)
+      case _: Fact.File => true
+      case _ => false
+    }
+    val items = supplied.filter(i => _source(i).exists(_._1 == change.path)).map(i => i -> WorkflowEvidenceSelection.removedLines(i).toSet)
+    def _carries_(item: Item, texts: Set[(Int, String)], line: (Int, String)): Boolean = texts(line) || item.fact.isInstanceOf[Fact.Removed]
+    val shown = items.filter((i, texts) => added.exists(_holds_(i, _)) || removed.exists(_carries_(i, texts, _)))
+    _changed_source(change).copy(hidden = added.count(line => !shown.exists((i, _) => _holds_(i, line))) +
+      removed.count(line => !shown.exists((i, texts) => _carries_(i, texts, line)))) -> shown.map(_._1.identity)
+  }
+
+  private def _manifest(request: FirstRequest, state: Reduced, budget: Budget, brief: Boolean): Manifest = {
+    val available = _available(state.available, budget, brief)
+    val gaps = _withheld(request.collection.request.requirements, available, state.available)
+    Manifest(request.changed.map(_shown(_, state.supplied)), _judged(request.collection, state.supplied, gaps), available, state.repeated, gaps)
+  }
+
+  private def _judged(collection: Collection, supplied: Vector[Item], withheld: Vector[Gap]): Vector[(String, Sufficiency)] =
+    WorkflowEvidenceForm.assess(collection.copy(items = supplied, gaps = collection.gaps ++ withheld))
+
+  /** A condition that names evidence cannot be decided while the evidence is only available. */
+  private def _withheld(requirements: Vector[Requirement], lines: Vector[Available], items: Vector[Item]): Vector[Gap] = {
+    val known = items.map(i => i.identity -> i).toMap
+    requirements.flatMap { requirement =>
+      val ids = lines.filter(_.items.flatMap(known.get).exists(_named_by(Vector(requirement), _))).map(_.id)
+      Option.when(ids.nonEmpty)(Gap(requirement.identity, None, GapReason.Withheld,
+        "the condition names evidence that must be requested: " + ids.mkString(", ")))
+    }
+  }
+
+  /** Every item that a manifest can name. */
+  private def _known(collection: Collection): Map[String, Item] =
+    (collection.items ++ collection.items.flatMap(WorkflowEvidenceSelection.contextOf)).map(i => i.identity -> i).toMap
+
+  private def _render(request: FirstRequest, manifest: Manifest, state: Reduced): String = {
+    import io.circe.Json
+    val collection = request.collection
+    val all = collection.request.requirements.map(_.identity)
+    val states = manifest.conditions.toMap
+    // A gap that several conditions share is written once.
+    val open = collection.gaps ++ manifest.withheld
+    val gaps = open.map(g => (g.reason, g.detail, g.effect, g.files)).distinct.map { case key @ (reason, detail, effect, files) =>
+      val serves = open.filter(g => (g.reason, g.detail, g.effect, g.files) == key).map(_.requirement).distinct
+      Json.obj((Vector("gap" -> _text(reason.toString), "detail" -> _text(detail)) ++ _serves_json(serves, all))*)
+    }
+    Json.obj("task" -> _text(collection.request.task.toString), "candidate" -> _text(collection.request.candidate.revision),
+      "conditions" -> Json.fromValues(collection.request.requirements.map(r => Json.obj("id" -> _text(r.identity), "text" -> _text(r.description),
+        "decidable" -> Json.fromBoolean(states.get(r.identity).contains(Sufficiency.Sufficient))))),
+      "evidence" -> Json.fromValues(state.supplied.map(_evidence_json(_, all))), "gaps" -> Json.fromValues(gaps),
+      "manifest" -> Json.obj("changed" -> Json.fromValues(manifest.changed.map((c, shown) => Json.obj(("path" -> _text(c.path)) +:
+          ("state" -> _text(c.state)) +: (Option.when(shown.isEmpty)("shown" -> Json.False) ++
+            Option.when(shown.nonEmpty && c.hidden > 0)("changedLinesNotShown" -> Json.fromInt(c.hidden))).toVector*))),
+        "available" -> Json.fromValues(manifest.available.map(a => Json.obj((Vector("id" -> _text(a.id), "kind" -> _text(a.relation)) ++
+          a.source.map(s => "source" -> _text(s)) ++ Option.when(a.lines.nonEmpty)("lines" -> _text(a.lines.take(_listed_sources).map((x, y) =>
+            if (x == y) x.toString else x.toString + "-" + y).mkString(",") +
+            (if (a.lines.size > _listed_sources) " and " + (a.lines.size - _listed_sources) + " more" else ""))) ++ Option.when(a.description.nonEmpty)("about" -> _text(a.description)) ++
+          Vector("bytes" -> Json.fromInt(a.bytes)) ++ _serves_json(a.serves, all))*))),
+        "repeated" -> Json.fromValues(manifest.repeated.map((a, b) => Json.obj("evidence" -> _text(a), "within" -> _text(b)))))).noSpaces
+  }
+
+  /** The facts of the first round: what decides, and what a requirement mentions. A repair also starts with
+    * the declarations that its failure leads to. */
+  def offered(collection: Collection): Vector[Item] = {
+    val task = collection.request.task
+    collection.items.filter(i => decisive(task, i) || _named_by(collection.request.requirements, i) ||
+      task != TaskKind.Review && _relation(i) != "change" && _relation(i) != "outline")
+  }
+
+  /** Builds the first input within the budget and leaves room for a follow-up. An input that stays too large
+    * is refused with its measured size, so that the work can be split. */
+  def prepareFirst(request: FirstRequest, budget: Budget): Either[Unfit, FirstInput] =
+    prepareFirst(request, budget, offered(request.collection))
+
+  def prepareFirst(request: FirstRequest, budget: Budget, items: Vector[Item]): Either[Unfit, FirstInput] = {
+    // The list of what is not included must not push out an input that fits with a brief one.
+    def _built_(state: Reduced): (Manifest, String) = {
+      val full = _built_as_(state, false)
+      if (_measured_(full._2).isRight) full else {
+        val brief = _built_as_(state, true)
+        if (brief._2.length < full._2.length) brief else full
+      }
+    }
+    def _built_as_(state: Reduced, brief: Boolean): (Manifest, String) = {
+      val manifest = _manifest(request, state, budget, brief)
+      manifest -> _render(request, manifest, state)
+    }
+    def _measured_(text: String): Either[Unfit, Int] = _check(budget, budget.firstRoom, Vector(request.instructions, text))
+    val denied = WorkflowEvidenceSelection.unauthorized(request.collection.items, request.collection.request.candidate, request.index, request.changed)
+    if (denied.nonEmpty) Left(Unfit.Unauthorized(denied))
+    else {
+      val state = reduce(request.collection, items, s => _measured_(_built_(s)._2).isRight)
+      val (manifest, text) = _built_(state)
+      _measured_(text).map(bytes => FirstInput(request.collection.request.candidate, text, bytes, budget, state.supplied.map(_.identity),
+        manifest, state.steps))
+    }
+  }
+
+  /** One answered request. `ids` are the entries of the manifest that it supplies. It belongs to one candidate and
+    * one first input, because equal evidence of two candidates has equal IDs. */
+  final case class Followup(encoded: String, bytes: Int, ids: Vector[String], candidate: Candidate, first: String)
+
+  /** Resolves one request for entries of the manifest on the same candidate. `earlier` holds the answered requests
+    * of the same work. They count for the judgement and are carried like the first input. `retained` tells that the
+    * provider still has the earlier rounds, so they are not sent again. */
+  def followupById(first: FirstInput, request: FirstRequest, candidate: Candidate, ids: Vector[String],
+    instructions: String, retained: Boolean = false, earlier: Vector[Followup] = Vector.empty): Either[String, Followup] = {
+    val collection = request.collection
+    val lines = first.manifest.available.map(a => a.id -> a).toMap
+    val origin = _digest(first.text)
+    if (candidate != first.candidate || collection.request.candidate != candidate || earlier.exists(e => e.candidate != candidate || e.first != origin))
+      Left("crossed-context")
+    else if (ids.isEmpty) Left("invalid-range")
+    else if (ids.distinct != ids || ids.exists(id => earlier.exists(_.ids.contains(id)))) Left("duplicate-evidence")
+    else if (ids.exists(id => !lines.contains(id))) Left("unknown-evidence")
+    else {
+      val wanted = ids.flatMap(id => lines(id).items)
+      val known = _known(collection)
+      val items = wanted.flatMap(known.get)
+      if (items.size != wanted.size) Left("source-unavailable")
+      else if (WorkflowEvidenceSelection.unauthorized(items, candidate, request.index, request.changed).nonEmpty) Left("unauthorized-evidence")
+      else {
+        val answered = earlier.flatMap(_.ids) ++ ids
+        val rest = first.manifest.available.filterNot(a => answered.contains(a.id))
+        val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get))
+        // The new evidence can close the gap of a condition, so all of them are judged again.
+        val judged = _judged(collection, (first.supplied ++ answered.flatMap(lines.get).flatMap(_.items)).distinct.flatMap(known.get), gaps)
+        val all = collection.request.requirements.map(_.identity)
+        val packet = io.circe.Json.obj("candidate" -> _text(candidate.revision), "requested" -> io.circe.Json.fromValues(ids.map(_text)),
+          "conditions" -> io.circe.Json.fromValues(judged.map((id, state) => io.circe.Json.obj("id" -> _text(id),
+            "decidable" -> io.circe.Json.fromBoolean(state == Sufficiency.Sufficient)))),
+          "evidence" -> io.circe.Json.fromValues(items.map(_evidence_json(_, all)))).noSpaces
+        val carried = if (retained) Vector.empty else first.text +: earlier.map(_.encoded)
+        checkRound(first.budget, instructions +: carried :+ packet).left.map(_.reason).map(Followup(packet, _, ids, candidate, origin))
       }
     }
   }

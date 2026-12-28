@@ -9,7 +9,7 @@ import WorkflowEvidenceSelection.*
 
 /** Finds declarations in candidate text and traces each acceptance condition of a review to its evidence.
   * @since   Dec. 25, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -136,9 +136,18 @@ final class ReviewEvidenceSelectionSpec extends AnyWordSpec with Matchers with G
       scan("object S {\n  @a(\n    1) def r: Int = 1\n}\n") shouldBe a[Scan.Unparsable]
     }
 
+    "be the same with line ends of two characters" in {
+      Given("a text with such line ends")
+      val text = "package p\n\nobject A {\n  /** Text */\n  def r(v: Int): Int = {\n    \"\"\"a\nb\"\"\".size\n  }\n  val z = 1 // x\n}\n"
+      When("it is scanned")
+      Then("the declarations are those of the text with line feeds")
+      scan(text.replace("\n", "\r\n")) shouldBe scan(text)
+      scan(text).all.map(_.name) shouldBe Vector("A", "r", "z")
+    }
+
     "be refused when the text is not balanced" in {
       Given("texts whose structure cannot be known")
-      val texts = Vector("object A {\n", "object A }\n", "val a = \"open\n", "/* open\n", "object A {\r\n}\r\n", "object A {\n\tval a = 1\n}\n",
+      val texts = Vector("object A {\n", "object A }\n", "val a = \"open\n", "/* open\n", "object A {\r}\r", "object A {\n\f}\n", "object A {\n\tval a = 1\n}\n",
         "object A { val a = 1 }; object B {\n  val b = 1\n}\n")
       When("they are scanned")
       Then("each has a reason and gives no declaration")
@@ -277,7 +286,7 @@ final class ReviewEvidenceSelectionSpec extends AnyWordSpec with Matchers with G
     "give an unchanged owned file as path, blob and declarations" in {
       Given("an owned file without a change")
       When("the evidence is selected")
-      val outline = _of(_select(), "outline")
+      val outline = _of(_select(), "outline").filter(_.identity.contains(_stock))
       Then("its text is not included")
       outline.map(_.fact) shouldBe Vector(Fact.Symbol(_stock, LanguageText("scala",
         "3 final class Stock(size: Int)\n4 def left(sold: Int): Int"), Some(Location(_stock, None))))
@@ -358,8 +367,8 @@ final class ReviewEvidenceSelectionSpec extends AnyWordSpec with Matchers with G
         "src/main/scala/sample/Mid.scala" -> "package sample\n\nclass Mid extends Base\n",
         "src/main/scala/sample/Leaf.scala" -> "package sample\n\nclass Leaf extends Mid {\n  val inherited = help\n  val made = Item(1, 2)\n  val gone = Sum.total(1)\n  val text = s\"${Sum.sum(1)}\"\n}\n",
         "app/src/main/scala/app/App.scala" -> "package app\n\nobject App {\n  val value = sample.Sum.sum(1)\n}\n")
-      val diff = s"diff --git a/$changed b/$changed\n--- a/$changed\n+++ b/$changed\n@@ -3,7 +3,7 @@ package sample\n-final case class Item(id: Int)\n+final case class Item(id: Int, total: Int)\n" +
-        " class Base {\n-  def help: Int = 1\n+  def help: Int = 2\n }\n object Sum {\n-  def total(value: Int): Int = value\n+  def sum(value: Int): Int = value\n }\n"
+      val diff = s"diff --git a/$changed b/$changed\n--- a/$changed\n+++ b/$changed\n@@ -3,8 +3,7 @@ package sample\n-final case class Item(id: Int)\n+final case class Item(id: Int, total: Int)\n" +
+        " class Base {\n-  def help: Int = 1\n+  def help: Int = 2\n }\n object Sum {\n-  def total(value: Int): Int = value\n-  def sum(value: Int): Int = 0\n+  def sum(value: Int): Int = value\n }\n"
       When("the evidence is selected")
       val selection = _select(_input(diff), _index(files))
       Then("the users in the module are listed")

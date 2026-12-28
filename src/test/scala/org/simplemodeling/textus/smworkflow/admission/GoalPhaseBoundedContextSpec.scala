@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec.  5, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -92,6 +92,14 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
         assert(resolveFollowup(exact, request, Vector(source), limit).toOption.get.bytes == limit)
         assert(resolveFollowup(exact.copy(prior = exact.prior + "x"), request, Vector(source), limit) == Left("encoded-limit-exceeded"))
       }
+    }
+    "use the limit that the caller read from the configuration" in {
+      Given("a packet and limits that are no standard size")
+      val bytes = resolveFollowup(binding, request, Vector(source), 100000).map(_.bytes).getOrElse(fail("no packet"))
+      When("the limit is the size of the packet, and one byte less")
+      Then("only the smaller limit refuses the packet")
+      resolveFollowup(binding, request, Vector(source), bytes).map(_.bytes) shouldBe Right(bytes)
+      resolveFollowup(binding, request, Vector(source), bytes - 1) shouldBe Left("encoded-limit-exceeded")
     }
   }
 

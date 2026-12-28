@@ -13,7 +13,8 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
  * Logical persistence configuration only; physical storage and grants belong to the host.
  * @since   Oct.  1, 2026
  *  version Oct. 27, 2026
- * @version Nov. 21, 2026
+ *  version Nov. 21, 2026
+ * @version Dec. 28, 2026
  */
 private[smworkflow] object GoalPhaseRuntimeParameters {
   private val _prefix = "sm-workflow.goal-phase.persistence."
@@ -74,6 +75,7 @@ private[smworkflow] object GoalPhaseRuntimeParameters {
       delivery <- _value_c(parameters, continuations, defaultContinuations)
       configuredlimits <- WorkflowMechanicalReceiptParameters.resolveC(parameters)
       limits <- configuredlimits.fold(_default_receipt_limits)(Consequence.success)
+      _ <- GoalPhaseApiReview.packageLimitOfC(parameters)
       _ <- if (root != delivery) Consequence.unit
         else Consequence.configurationInvalid("GoalPhase persistence collections must be distinct")
       configuration <- Configuration(NamedWorkflowStore(name, identity), migration, retention, lease,

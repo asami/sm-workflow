@@ -8,7 +8,7 @@ import WorkflowEvidenceForm.*
 /** Finds declarations and names in candidate text, and limits lookups.
   * It works on supplied text only. A match by name is never a compiler fact.
   * @since   Dec. 25, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowEvidenceSelection {
@@ -61,7 +61,8 @@ private[smworkflow] object WorkflowEvidenceSelection {
   /** The text with comments and literals blanked. Line breaks and offsets stay.
     * Quotes stay, so a literal is still visible. The result is empty when a comment or a literal has no end.
     * `interpolated` keeps the code inside an interpolation, which matters for names but not for the structure. */
-  def mask(text: String, interpolated: Boolean = false): Option[String] = {
+  def mask(text: String, interpolated: Boolean = false): Option[String] = _mask(_line_ends(text), interpolated)
+  private def _mask(text: String, interpolated: Boolean): Option[String] = {
     val kept = ArrayBuffer.empty[(Int, Int)]
     val out = text.toCharArray
     val size = text.length
@@ -158,13 +159,16 @@ private[smworkflow] object WorkflowEvidenceSelection {
   }
   private final case class Start(kind: DeclarationKind, keyword: String, name: String, line: Line)
 
+  /** The text with a space for the first part of a line end of two characters, so that offsets stay. */
+  private def _line_ends(text: String): String = text.replace("\r\n", " \n")
+
   /** Declarations that start a line. Text that is not balanced, or whose layout
     * contradicts its indentation, is reported and gives no declaration. */
   def scan(text: String): Scan =
-    if (text.exists(c => c == '\r' || c == '\u000c')) Scan.Unparsable("line ends or page breaks are not supported")
+    if (_line_ends(text).exists(c => c == '\r' || c == '\u000c')) Scan.Unparsable("such line ends or page breaks are not supported")
     else mask(text) match {
       case None => Scan.Unparsable("a comment or a literal has no end")
-      case Some(code) => _lines(text, code) match {
+      case Some(code) => _lines(_line_ends(text), code) match {
         case Left(reason) => Scan.Unparsable(reason)
         case Right(lines) => _declarations(lines)
       }
@@ -363,7 +367,7 @@ private[smworkflow] object WorkflowEvidenceSelection {
       }
       header += line.original.take(stop.getOrElse(line.original.length)).trim
       if (stop.nonEmpty || (depth == 0 && line.word.endsWith(":") && start.kind == DeclarationKind.Type)) done = true
-      else if (start.kind == DeclarationKind.Type && depth == 0 &&
+      else if (start.kind == DeclarationKind.Type && depth == 0 && !line.word.matches(".*\\b(?:extends|with|derives)") &&
         !body.exists(l => l.number > line.number && l.depth == base && _continues.matches(l.word))) done = true
     }
     header.mkString(" ").replaceAll("\\s+", " ").trim
@@ -380,8 +384,10 @@ private[smworkflow] object WorkflowEvidenceSelection {
   // Diff
 
   /** One hunk in lines of the candidate. `removed` holds the old lines, each with the
-    * candidate line that follows it. `added` holds the candidate lines that are new. */
-  final case class Hunk(firstLine: Int, lastLine: Int, added: Vector[Int], removed: Vector[(Int, String)]) {
+    * candidate line that follows it. `added` holds the candidate lines that are new.
+    * `before` holds the old text of the hunk. It stood where the `count` lines from `start` are now. */
+  final case class Hunk(firstLine: Int, lastLine: Int, added: Vector[Int], removed: Vector[(Int, String)],
+    before: Vector[String] = Vector.empty, start: Int = 0, count: Int = 0) {
     def touched: Vector[Int] = (added ++ removed.map(_._1)).distinct.sorted
   }
   enum ChangeKind { case Added, Modified, Deleted, Opaque }
@@ -389,11 +395,96 @@ private[smworkflow] object WorkflowEvidenceSelection {
   final case class FileChange(path: String, kind: ChangeKind, hunks: Vector[Hunk], notes: Vector[String] = Vector.empty)
 
   /** What the excerpts of a change cannot show, for each file. */
-  def omissions(changed: Vector[FileChange]): Vector[(GapReason, String)] = changed.flatMap { change => change.kind match {
-    case ChangeKind.Deleted => Vector(GapReason.Absent -> (change.path + " is deleted. Its old text is in the diff only."))
-    case ChangeKind.Opaque => Vector(GapReason.Unreadable -> (change.path + " has a binary change"))
-    case _ => change.notes.map(note => GapReason.Partial -> (change.path + " " + note))
+  def omissions(changed: Vector[FileChange]): Vector[Lack] = changed.flatMap { change => change.kind match {
+    case ChangeKind.Deleted => Vector(Lack(GapReason.Absent, change.path + " is deleted. Only its removed text is given.", Effect.Note))
+    case ChangeKind.Opaque => Vector(Lack(GapReason.Unreadable, change.path + " has a binary change"))
+    case _ => change.notes.map(note => Lack(GapReason.Partial, change.path + " " + note, Effect.Note))
   } }
+
+  /** The text of a deleted file. An empty file has none. */
+  def removedFile(change: FileChange, serves: Vector[String], candidate: Candidate): Option[Item] =
+    Option.when(change.kind == ChangeKind.Deleted && change.hunks.nonEmpty)(
+      Item("change:" + change.path + ":deleted", serves, Origin.ToolFact, candidate, Fact.Removed(change.path, _removed_text(change)),
+        Some(Extension("sm-workflow.selection", Json.obj("relation" -> Json.fromString("change"))))))
+  private def _removed_text(change: FileChange): LanguageText =
+    LanguageText(languageOf(change.path), change.hunks.flatMap(_.removed.map(_._2)).mkString("\n"))
+
+  /** A gap before it is assigned to a requirement. */
+  final case class Lack(reason: GapReason, detail: String, effect: Effect = Effect.Blocks, files: Vector[String] = Vector.empty) {
+    def of(requirement: String, role: Option[Role] = None): Gap = Gap(requirement, role, reason, detail, effect, files)
+  }
+  /** Without its declarations a source can only be read as a whole. */
+  def undivided(path: String, reason: String): Lack =
+    Lack(GapReason.Unreadable, path + " cannot be divided into declarations: " + reason, files = Vector(path))
+  /** What such files hold is unknown, so nothing bounds the impact but their complete text. */
+  def unscanned(what: String, paths: Vector[String]): Option[Lack] = Option.when(paths.nonEmpty)(
+    Lack(GapReason.Partial, what + " may be missed in files that cannot be scanned: " + listed(paths), files = paths.distinct))
+
+  /** Adds the complete files that a requirement or one of its gaps needs. */
+  def withFiles(collection: Collection, index: Index): Collection = {
+    val needed = (collection.request.requirements.flatMap(r => r.files.map(_ -> r.identity)) ++
+      collection.gaps.flatMap(g => g.files.map(_ -> g.requirement))).groupBy(_._1).toVector.sortBy(_._1)
+      .map((path, values) => path -> values.map(_._2).distinct)
+    val files = needed.flatMap((path, serves) => index.source(path).map(s => Item("file:" + path, serves, Origin.ToolFact,
+      collection.request.candidate, Fact.File(path, LanguageText(s.language, s.file.text)), Some(confirmed("file", s.file.blob)))))
+    val absent = for {
+      (path, serves) <- needed
+      if index.source(path).isEmpty
+      requirement <- serves
+    } yield Gap(requirement, None, GapReason.Unreadable, path + " is needed complete and has no candidate text")
+    collection.copy(items = (collection.items.filterNot(i => files.exists(_.identity == i.identity)) ++ files).sortBy(_.identity),
+      gaps = collection.gaps ++ absent)
+  }
+
+  /** Text is authorized only when the index holds it at this place, or when the change removed it. The index has
+    * the readable files of one candidate. An item of another candidate is never authorized. */
+  def unauthorized(items: Vector[Item], candidate: Candidate, index: Index, changed: Vector[FileChange]): Vector[String] =
+    items.filter(i => i.candidate != candidate || _altered(i, index, changed)).map(_.identity)
+
+  private def _altered(item: Item, index: Index, changed: Vector[FileChange]): Boolean = item.fact match {
+    case Fact.Excerpt(Location(path, Some(range)), content) => _altered_removal(item, path, changed) || !index.source(path).exists(s =>
+      range.firstLine >= 1 && range.lastLine <= s.lines.size && s.lines.slice(range.firstLine - 1, range.lastLine).mkString("\n") == content.text)
+    case Fact.Excerpt(_, _) => true
+    case Fact.File(path, content) => !index.source(path).exists(_.file.text == content.text)
+    case Fact.Removed(path, content) => !changed.exists(c => c.path == path && c.kind == ChangeKind.Deleted && _removed_text(c) == content)
+    // The other signatures come from a tool. They have their basis.
+    case Fact.Symbol(_, signature, Some(Location(path, range))) if item.origin == Origin.Inference || item.identity.startsWith("definition:") =>
+      !index.source(path).exists(s => range.fold(ReviewEvidenceSelection.outline(s) == signature.text)(r =>
+        s.scan.all.exists(d => d.line == r.firstLine && d.signature == signature.text)))
+    case _ => false
+  }
+
+  /** The removed lines that an item carries, each with the candidate line that follows it. */
+  def removedLines(item: Item): Vector[(Int, String)] =
+    item.extension.toVector.flatMap(_.value.hcursor.get[Vector[(Int, String)]]("removed").toOption.toVector.flatten)
+
+  /** The removed lines beside an excerpt come from the change of the same file. */
+  private def _altered_removal(item: Item, path: String, changed: Vector[FileChange]): Boolean = {
+    val lines = removedLines(item).map(_._2)
+    lines.nonEmpty && lines.diff(changed.filter(_.path == path).flatMap(_.hunks.flatMap(_.removed.map(_._2)))).nonEmpty
+  }
+
+  /** The same item without the lines around it that belong to no enclosing declaration. */
+  def narrowed(item: Item): Option[Item] = (item.fact, item.extension) match {
+    case (Fact.Excerpt(Location(path, Some(range)), content), Some(Extension("sm-workflow.selection", value))) =>
+      val cursor = value.hcursor
+      val touched = cursor.get[String]("added").toOption.toVector.flatMap(_.split(",")).filter(_.nonEmpty).flatMap { part =>
+        val ends = part.split("-").map(_.toInt)
+        Vector(ends.head, ends.last)
+      } ++ cursor.get[Vector[Json]]("removed").toOption.toVector.flatten.flatMap(_.hcursor.downN(0).as[Int].toOption)
+      val held = cursor.get[Vector[String]]("declarations").exists(_.nonEmpty) || cursor.downField("inside").succeeded
+      val inside = touched.filter(n => range.firstLine <= n && n <= range.lastLine)
+      Option.when(cursor.get[String]("relation").contains("change") && !held && inside.nonEmpty &&
+        (inside.min > range.firstLine || inside.max < range.lastLine)) {
+        val text = content.text.split("\n", -1).toVector.slice(inside.min - range.firstLine, inside.max - range.firstLine + 1)
+        item.copy(fact = Fact.Excerpt(Location(path, Some(Range(inside.min, inside.max))), content.copy(text = text.mkString("\n"))))
+      }
+    case _ => None
+  }
+
+  /** The excerpt of a change before its context was removed, so that the context can be requested. */
+  def contextOf(item: Item): Option[Item] = narrowed(item).map(_ => item.copy(identity = "context:" + item.identity.stripPrefix("change:"),
+    extension = item.extension.map(e => e.copy(value = Json.obj("relation" -> Json.fromString("context"))))))
 
   private val _hunk = "^@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@.*$".r
 
@@ -422,12 +513,13 @@ private[smworkflow] object WorkflowEvidenceSelection {
     val deleted = header.exists(_.startsWith("deleted file mode "))
     val path = if (deleted) _path_("--- ", "a/").orElse(same) else _path_("+++ ", "b/").orElse(renamed).orElse(same)
     path.toRight("the diff names a path that cannot be read").flatMap { value =>
-      val kind = if (deleted) ChangeKind.Deleted
-        else if (header.exists(l => l.startsWith("Binary files ") || l == "GIT binary patch")) ChangeKind.Opaque
+      val kind = if (header.exists(l => l.startsWith("Binary files ") || l == "GIT binary patch")) ChangeKind.Opaque
+        else if (deleted) ChangeKind.Deleted
         else if (header.exists(_.startsWith("new file mode "))) ChangeKind.Added
         else ChangeKind.Modified
       val notes = Vector("rename from " -> "is renamed from ", "copy from " -> "is a copy of ", "new mode " -> "has the new file mode ")
-        .flatMap((prefix, text) => header.find(_.startsWith(prefix)).map(text + _.stripPrefix(prefix)))
+        .flatMap((prefix, text) => header.find(_.startsWith(prefix)).map(text + _.stripPrefix(prefix))) ++
+        Option.when(deleted && kind == ChangeKind.Opaque)("is deleted")
       _hunks(section.drop(header.size)).left.map(value + ": " + _).map { hunks =>
         FileChange(value, kind, hunks, if (hunks.isEmpty && notes.isEmpty)
           Vector(if (kind == ChangeKind.Added) "is a new empty file" else "has no changed line") else notes)
@@ -448,16 +540,17 @@ private[smworkflow] object WorkflowEvidenceSelection {
             else if (line.startsWith("-")) (a, r :+ (n -> line.drop(1)), n)
             else (a, r, n + 1)
         }
+        val old = content.filterNot(_.startsWith("+")).map(_.drop(1))
         val before = Option(oldcount).fold(1)(_.toInt)
         val after = Option(newcount).fold(1)(_.toInt)
         if (next - first != after || content.size - added.size != before) Left("a hunk does not match its line counts")
         else if (after == 0) {
           // Only removed lines. They stood after line `first` of the candidate.
           val at = math.max(first, 1)
-          _go_(rest.drop(body.size + 1), saved :+ Hunk(at, at, Vector.empty, removed.map((_, text) => (at, text))))
+          _go_(rest.drop(body.size + 1), saved :+ Hunk(at, at, Vector.empty, removed.map((_, text) => (at, text)), old, first, after))
         }
         else _go_(rest.drop(body.size + 1), saved :+ Hunk(first, next - 1, added,
-          removed.map((line, text) => (math.min(line, next - 1), text))))
+          removed.map((line, text) => (math.min(line, next - 1), text)), old, first, after))
       case _ => Left("text between hunks")
     }
     _go_(lines, Vector.empty)
@@ -520,7 +613,7 @@ private[smworkflow] object WorkflowEvidenceSelection {
         Vector.empty
       else {
         val owners = chain.filter(_.kind == DeclarationKind.Type).lastOption.fold(source.fold(Vector.empty)(_.namespace))(d => d.owners :+ d.name)
-        val text = lines.mkString("\n")
+        val text = lines.mkString("\n").stripSuffix("\r")
         val found = scan(text) match {
           case Scan.Parsed(values) => values.filterNot(_.local)
           case Scan.Unparsable(_) =>
@@ -556,6 +649,130 @@ private[smworkflow] object WorkflowEvidenceSelection {
     "final", "finally", "for", "given", "if", "implicit", "import", "lazy", "match", "new", "null", "object", "override",
     "package", "private", "protected", "return", "sealed", "super", "then", "this", "throw", "trait", "true", "try", "type",
     "val", "var", "while", "with", "yield", "using", "inline", "extension", "derives", "end", "opaque", "open")
+
+  private val _parameter = ("^\\s*(?:@[A-Za-z0-9_$.]+(?:\\([^()]*\\))?\\s*)*((?:(?:private|protected)(?:\\[[^\\]]*\\])?\\s+|(?:final|override|implicit|using|inline|lazy)\\s+)*)(val\\s+|var\\s+)?(" +
+    _word + ")\\s*:").r
+  private val _pattern = "(?<![A-Za-z0-9_$.])(?:val|var|case(?!\\s+(?:class|object)\\b))\\s+([^=;{]*)".r
+  private val _type_note = "(?<!:):(?!:)\\s*[A-Za-z_$][A-Za-z0-9_$.]*(?:\\s*\\[(?:[^\\[\\]]|\\[[^\\[\\]]*\\])*\\])?".r
+
+  /** The parameters in the parentheses of a header, each with its complete text and whether others can read it. */
+  private def _parameters(code: String, text: String, open: Boolean): Vector[(String, String)] = {
+    val found = ArrayBuffer.empty[(Int, Int)]
+    var depth = 0
+    var start = -1
+    var i = 0
+    var done = false
+    while (i < code.length && !done) {
+      val c = code(i)
+      if ("([{".contains(c)) {
+        if (depth == 0 && c == '{') done = true
+        if (depth == 0 && c == '(') start = i + 1
+        depth += 1
+      }
+      else if (")]}".contains(c)) {
+        depth -= 1
+        if (depth == 0 && start >= 0) { found += (start -> i); start = -1 }
+      }
+      else if (c == ',' && depth == 1 && start >= 0) { found += (start -> i); start = i + 1 }
+      else if (depth == 0 && (c == '=' || code.startsWith("extends", i) && i > 0 && code(i - 1).isWhitespace)) done = true
+      i += 1
+    }
+    found.toVector.flatMap((from, until) => _parameter.findFirstMatchIn(code.substring(from, until)).collect {
+      case m if (open || m.group(2) != null) && !m.group(1).startsWith("private ") => m.group(3) -> text.substring(from, until).replaceAll("\\s+", " ").trim })
+  }
+
+  /** The names that a `val`, a `var` or an enum case gives, also in a list or a pattern. */
+  private def _pattern_names(code: String): Set[String] = if (code.contains("=>")) Set.empty
+    else _pattern.findAllMatchIn(code).flatMap(m => _identifier.findAllIn(_type_note.replaceAllIn(m.group(1).split("\\bextends\\b").head, ""))).filterNot(_keywords).toSet
+
+  /** Names that others can use and that are no declaration of the scan: parameters of a case class, of an enum case
+    * or with `val`, the names of a list or a pattern, and what follows another declaration on its line. Each name has
+    * its owner and the text that declares it. */
+  private def _other_names(source: Source): Map[(Vector[String], String), Vector[String]] = {
+    val all = source.scan.all
+    val known = all.map(d => d.owners -> d.name).toSet
+    val text = linesOf(_line_ends(source.file.text))
+    def _part_(lines: Vector[String], first: Int, last: Int): String = lines.slice(first - 1, last).mkString("\n")
+    val visible = all.filter(d => !d.local && (d.kind == DeclarationKind.Type || d.kind == DeclarationKind.Member))
+    val values = visible.flatMap { d =>
+      val valued = d.kind == DeclarationKind.Member && Set("case", "val", "var")(d.keyword)
+      val inside = d.owners :+ d.name
+      val parameters = if (d.kind == DeclarationKind.Type || d.keyword == "case")
+        _parameters(_part_(source.code, d.line, d.lastLine), _part_(text, d.line, d.lastLine), d.keyword == "case" || d.signature.matches("(?:.*\\s)?case class\\s.*"))
+          .map((name, value) => (inside, name, value))
+        else Vector.empty
+      val line = source.code.lift(d.line - 1).getOrElse("")
+      val more = (if (valued) _pattern_names(_part_(source.code, d.line, d.lastLine)) else Set.empty) ++
+        _declared.findAllMatchIn(line).map(_.group(1)) ++ (if (d.kind == DeclarationKind.Type || line.contains(";")) _pattern_names(line) else Set.empty)
+      // A one-line extension member is called on a value or directly.
+      val holders = if (d.kind == DeclarationKind.Type) Vector(inside) else if (d.keyword == "extension") Vector(inside, d.owners) else Vector(d.owners)
+      val shown = _part_(text, d.line, if (d.kind == DeclarationKind.Type) d.line else d.lastLine)
+      parameters ++ (for { name <- (more - d.name).toVector; owner <- holders } yield (owner, name, shown))
+    }
+    values.filterNot((owner, name, _) => _keywords(name) || known(owner -> name)).groupMap((owner, name, _) => owner -> name)(_._3).map((k, v) => k -> v.sorted)
+  }
+
+  /** The file before a change. */
+  def before(change: FileChange, source: Option[Source]): Source = {
+    val lines = source.fold(Vector.empty)(_.lines)
+    val old = change.hunks.sortBy(-_.start).foldLeft(lines)((saved, hunk) => {
+      // A hunk without a new line stands after its line number.
+      val at = if (hunk.count == 0) hunk.start else hunk.start - 1
+      saved.take(at) ++ hunk.before ++ saved.drop(at + hunk.count)
+    })
+    Source(SourceFile(change.path, "", old.mkString("\n") + "\n"))
+  }
+
+  /** The owner of a name when the structure of the file before the change is not known. */
+  val unknownOwner = "?"
+
+  /** Members that did not change, of a type that has another parent now. Code with a value of the parent can reach them. */
+  def adoptedMembers(change: FileChange, source: Source): Vector[Definition] = {
+    val old = before(change, Some(source))
+    // A class and its companion object have the same path.
+    def _types_(value: Source): Map[(Vector[String], Boolean), Set[String]] = value.scan.all.filter(d => d.kind == DeclarationKind.Type && !d.local)
+      .map(d => (d.owners :+ d.name, d.keyword.endsWith("object")) -> value.supertypes(d).toSet).toMap
+    val parents = _types_(old)
+    val adopted = _types_(source).collect { case (key, values) if parents.get(key).exists(p => !values.subsetOf(p)) => key._1 }.toSet
+    source.scan.all.filter(d => d.kind == DeclarationKind.Member && !d.local && adopted(d.owners)).map(Definition(change.path, _)) ++
+      source.otherNames.toVector.collect { case ((owner, name), texts) if adopted(owner) =>
+        Definition(change.path, Declaration(DeclarationKind.Member, "field", name, owner, texts.mkString(" "), 0, 0, 0)) }.sortBy(_.declaration.qualified)
+  }
+
+  /** New names without a declaration of their own. They matter only where they override an inherited member. */
+  def addedNames(change: FileChange, source: Source): Vector[Definition] = {
+    val old = before(change, Some(source)).otherNames.keySet
+    source.otherNames.toVector.filterNot((key, _) => old(key)).sortBy { case ((owner, name), _) => (owner.mkString("."), name) }.map { case ((owner, name), texts) =>
+      Definition(change.path, Declaration(DeclarationKind.Member, "field", name, owner, texts.mkString(" "), 0, 0, 0)) }
+  }
+
+  /** Declarations that a change removes, and names without a declaration of their own that it removes or declares with
+    * another text. Unchanged code cannot use a new name. */
+  def changedNames(change: FileChange, source: Option[Source]): Vector[Definition] = if (change.hunks.isEmpty) Vector.empty else {
+    val old = before(change, source)
+    val names = old.scan match {
+      case Scan.Unparsable(_) => namesDeclared(change.hunks.flatMap(_.removed.map(_._2))).toVector.map(Vector(unknownOwner) -> _)
+      case _ =>
+        val now = source.fold(Map.empty)(_.otherNames)
+        old.otherNames.toVector.collect { case (key, texts) if !now.get(key).contains(texts) => key }
+    }
+    def _of_(value: Source): Vector[Declaration] = value.scan.all.filter(d => !d.local && d.name.matches(_word) &&
+      (d.kind == DeclarationKind.Type || d.kind == DeclarationKind.Member))
+    // A class and its companion object, or two overloads, can declare the same name. One of them can go.
+    val lost = _of_(old).map(d => d.owners -> d.name).diff(source.toVector.flatMap(_of_).map(d => d.owners -> d.name)).toSet
+    val gone = _of_(old).filter(d => lost(d.owners -> d.name)).map(_.copy(firstLine = 0, line = 0, lastLine = 0))
+    (gone ++ names.sortBy((owner, name) => (owner.mkString("."), name)).map((owner, name) =>
+      Declaration(DeclarationKind.Member, "field", name, owner, "", 0, 0, 0))).map(Definition(change.path, _))
+  }
+
+  private val _declared = ("\\b(?:(?:def|val|var|class|trait|object|enum|type|case)\\s+|given\\s+(?=" + _word +
+    "\\s*(?:\\[[^\\]]*\\]\\s*)?(?:\\([^=]*\\)\\s*)?:(?!:)))(" + _word + ")").r
+  /** The names that these lines declare, without any knowledge of their structure. A parameter can be a field. */
+  def namesDeclared(lines: Vector[String]): Set[String] = lines.flatMap(l => _declared.findAllMatchIn(l).map(_.group(1)).toVector ++
+    _pattern_names(l) ++ _typed_name.findAllMatchIn(l).map(_.group(1))).filterNot(_keywords).toSet
+  private val _typed_name = ("(?<![A-Za-z0-9_$.])(" + _word + ")\\s*:(?!:)").r
+  private val _declared_type = ("\\b(?:class|trait|object|enum|type)\\s+(" + _word + ")").r
+  def typesDeclared(lines: Vector[String]): Set[String] = lines.flatMap(l => _declared_type.findAllMatchIn(l).map(_.group(1))).filterNot(_keywords).toSet
 
   def identifiers(code: String): Vector[String] =
     _identifier.findAllIn(code).toVector.filterNot(_keywords).distinct
@@ -670,6 +887,9 @@ private[smworkflow] object WorkflowEvidenceSelection {
     lazy val scan: Scan = if (scala) WorkflowEvidenceSelection.scan(file.text)
       else if (file.path.endsWith(".md")) Scan.Parsed(_sections(lines))
       else Scan.Unparsable("no declarations are known for this kind of file")
+    lazy val otherNames: Map[(Vector[String], String), Vector[String]] = _other_names(this)
+    /** The code, or the text if code and comments cannot be told apart. */
+    def readable: Vector[String] = if (code.nonEmpty) code else lines
     lazy val code: Vector[String] = if (scala) mask(file.text).fold(Vector.empty)(linesOf) else Vector.empty
     /** The code with the names inside interpolations. */
     lazy val named: Vector[String] = if (scala) mask(file.text, interpolated = true).fold(Vector.empty)(linesOf) else Vector.empty
@@ -693,12 +913,16 @@ private[smworkflow] object WorkflowEvidenceSelection {
     def holds(name: String): Boolean =
       ("(?<![A-Za-z0-9_$.])" + java.util.regex.Pattern.quote(name) + "(?![A-Za-z0-9_$]|\\s*\\.)").r.findFirstIn(_outside).nonEmpty
     /** The stated types of a value, by simple name. The answer is empty when one of its places states none. */
-    def typesOf(name: String): Set[String] = {
+    def typesOf(name: String): Set[String] = _types.getOrElseUpdate(name, _types_of(name))
+    private val _types = _root_.scala.collection.mutable.HashMap.empty[String, Set[String]]
+    private def _types_of(name: String): Set[String] = {
       val quoted = "(?<![A-Za-z0-9_$.])" + java.util.regex.Pattern.quote(name)
       val untyped = ("(?:val|var|def|case)\\s+" + quoted + "\\s*[^:\\s]|" + quoted + "\\s*(?:<-|=>)|[(,]\\s*" + quoted + "\\s*[,)][^=\\n]*=").r
       if (untyped.findFirstIn(_outside).nonEmpty) Set.empty
       else (quoted + "\\s*:\\s*([A-Za-z_$][A-Za-z0-9_$.]*)").r.findAllMatchIn(_outside).flatMap(m => _type_names(m.group(1))).flatMap(_actual).toSet
     }
+    /** Names of type parameters and members with a bound. */
+    lazy val bounded: Set[String] = ("(" + _word + ")\\s*[<>]:").r.findAllMatchIn(_outside).map(_.group(1)).toSet
     lazy val module: String = _module(file.path)
     /** The packages and types whose members a name in this file can mean without a prefix. */
     private lazy val _scopes: Vector[String] = (namespace.scanLeft("")(_join_path) ++
@@ -731,14 +955,7 @@ private[smworkflow] object WorkflowEvidenceSelection {
       WorkflowEvidenceSelection.free(named.slice(from - 1, until).mkString("\n"), selected)
         .filterNot(r => r.qualifier.isEmpty && r.name.headOption.exists(_.isLower) && _parameter_(r.name))
     }.distinct
-    def language: String = file.path.substring(file.path.lastIndexOf('/') + 1).split('.').toVector match {
-      case values if values.size > 1 && values.last.nonEmpty => values.last match {
-        case "sbt" => "scala"
-        case "md" => "markdown"
-        case other => other
-      }
-      case _ => "text"
-    }
+    def language: String = languageOf(file.path)
     def excerpt(first: Int, last: Int): Fact.Excerpt = Fact.Excerpt(Location(file.path, Some(Range(first, last))),
       LanguageText(language, lines.slice(first - 1, last).mkString("\n")))
   }
@@ -822,8 +1039,11 @@ private[smworkflow] object WorkflowEvidenceSelection {
     /** Whether the type of a value can have this member. A stated type of the candidate decides, and a library type has none. */
     private def _can_have(from: Source, prefix: String, target: Definition): Boolean = !_package_level(target) && {
       val types = if (prefix.contains('.')) Set.empty[String] else from.typesOf(prefix)
-      def _open_(name: String): Boolean = name.length == 1 || _defined.getOrElse(name, Vector.empty).exists(_.declaration.keyword.contains("type"))
-      types.isEmpty || types.exists(_open_) || target.declaration.owners.lastOption.exists(_lineage(types))
+      def _open_(name: String): Boolean = name.length == 1 || from.bounded(name) || _defined.getOrElse(name, Vector.empty).exists(_.declaration.keyword.contains("type"))
+      def _reach_(names: Set[String]): Set[String] = _ancestors.getOrElseUpdate("types " + names.toVector.sorted.mkString(","), _lineage(names))
+      // A value of a supertype can hold the owner. The parents of an owner that is gone are not known.
+      types.isEmpty || types.exists(_open_) || target.declaration.owners.lastOption.exists(owner => _reach_(types)(owner) ||
+        !_defined.contains(owner) || target.declaration.keyword == "field" && _reach_(Set(owner)).exists(types))
     }
     /** Whether an import from a value can bring this declaration under this name. */
     private def _from_value(from: Source, name: String, target: Definition): Boolean = from.imports.named.get(name) match {
@@ -866,6 +1086,8 @@ private[smworkflow] object WorkflowEvidenceSelection {
             else if (value == last && last != simple && _inherited_(Set(last), "type " + last)) Some(true)
             else if (_package_level(target)) Some(false)
             else if (from.paths(value).exists(_type_paths)) Some(false)
+            // Many types have fields of the same name, so a stated type of the value decides.
+            else if (d.keyword == "field" && !_can_have(from, value, target)) Some(false)
             // A value can have an upper-case name, such as `val Current = new Order`.
             else if (last.headOption.exists(_.isUpper) && !_defined.getOrElse(last, Vector.empty).exists(_.declaration.kind == DeclarationKind.Member)) Some(false)
             else None
@@ -898,17 +1120,47 @@ private[smworkflow] object WorkflowEvidenceSelection {
       case _ => None
     }
     def unscanned(name: String): Vector[String] = _unparsable.filter(s => s.code.isEmpty || s.words(name)).map(_.file.path)
+    /** Whether a member stands for an inherited one, so that code with a value of a parent type can reach it. A parent
+      * outside the candidate is known only by the word `override`. */
+    def overrides(target: Definition): Boolean = {
+      val d = target.declaration
+      val parents = d.owners.lastOption.toVector.flatMap(_defined.getOrElse(_, Vector.empty))
+        .filter(t => t.path == target.path && t.declaration.owners :+ t.declaration.name == d.owners)
+        .flatMap(t => _sources.get(t.path).toVector.flatMap(_.supertypes(t.declaration))).toSet
+      val lineage = _lineage(parents)
+      d.signature.matches("(?s)(?:.*\\s)?override\\s.*") || _defined.getOrElse(d.name, Vector.empty).exists(_.declaration.owners.lastOption.exists(lineage)) ||
+        lineage.exists(_defined.getOrElse(_, Vector.empty).exists(t => _sources.get(t.path).exists(
+          _.otherNames.contains((t.declaration.owners :+ t.declaration.name) -> d.name))))
+    }
+    /** Files whose code cannot be told from comments and literals, so their lines cannot be searched. */
+    lazy val unreadable: Vector[String] = sources.filter(s => s.scala && s.code.isEmpty && s.file.text.nonEmpty).map(_.file.path)
+    /** Lines of other files that contain one of these names, also under the name that an import gives it. */
+    def mentions(names: Set[String], path: String): Vector[(Use, Set[String])] =
+      sources.filter(s => s.scala && s.file.path != path).flatMap { source =>
+        val aliases = source.imports.named.map((alias, paths) => alias -> paths.map(p => p.substring(p.lastIndexOf('.') + 1)).intersect(names)).filter(_._2.nonEmpty)
+        if (!source.words.exists(w => names(w) || aliases.contains(w))) Vector.empty
+        else source.named.zipWithIndex.filterNot((line, _) => _import.matches(line)).flatMap { (line, i) =>
+          val found = identifiers(line).flatMap(w => aliases.getOrElse(w, Set.empty) ++ Option.when(names(w))(w)).toSet
+          Option.when(found.nonEmpty)(Use(source.file.path, i + 1) -> found)
+        }
+      }
     /** Lines that name this declaration. The second list names a member of an unknown value. */
     def uses(target: Definition): (Vector[Use], Vector[Use]) = {
       val name = target.declaration.name
       // The name of a declaration is no use of it.
       val declares = ("\\b(?:def|val|var|class|trait|object|enum|type|given|case)\\s+" + java.util.regex.Pattern.quote(name) + "(?![A-Za-z0-9_$])").r
+      val namedargument = ("(?<![A-Za-z0-9_$.])" + java.util.regex.Pattern.quote(name) + "\\s*=(?![=>])").r
       val found = sources.filter(_.scala).flatMap { source =>
         val aliases = source.imports.named.collect { case (alias, paths) if alias != name && paths.exists(p => p == name || p.endsWith("." + name)) => alias }.toVector
+        val settable = target.declaration.keyword == "field" && (source.words("copy") ||
+          target.declaration.owners.lastOption.exists(o => o == unknownOwner || source.words(o)))
         if (!source.words(name) && !aliases.exists(source.words)) Vector.empty
         else source.named.zipWithIndex.filter((line, i) => (name +: aliases).exists(line.contains(_)) &&
           !_import.matches(line)).flatMap { (line, i) =>
-          val means = references(declares.replaceAllIn(line, " ")).filter(r => r.name == name || aliases.contains(r.name)).map(_means(source, _, target))
+          val stripped = declares.replaceAllIn(line, " ")
+          // A named argument sets a field in a constructor call or in `copy`. The text does not always show of which type.
+          val argument = Option.when(settable && namedargument.findFirstIn(stripped).nonEmpty)(Option.empty[Boolean])
+          val means = references(stripped).filter(r => r.name == name || aliases.contains(r.name)).map(_means(source, _, target)) ++ argument
           if (means.contains(Some(true))) Some(Use(source.file.path, i + 1) -> true)
           else Option.when(means.contains(None))(Use(source.file.path, i + 1) -> false)
         }
@@ -938,7 +1190,7 @@ private[smworkflow] object WorkflowEvidenceSelection {
     }) match {
       case Left(Missing(GapReason.Unknown, _)) => Right(Matched.Unconnected)
       case Left(missing) => Left(missing)
-      case Right(Found(facts, _)) if facts.isEmpty => Right(Matched.Nothing)
+      case Right(Found(facts, _, _)) if facts.isEmpty => Right(Matched.Nothing)
       case Right(found) => Right(if (found.open == 0) Matched.Named(index.definitionsOf(found)) else Matched.Possible(index.definitionsOf(found)))
     }
   }
@@ -955,6 +1207,15 @@ private[smworkflow] object WorkflowEvidenceSelection {
     values.take(40).mkString(", ") + (if (values.size > 40) " and " + (values.size - 40) + " more" else "")
   }
 
+  def languageOf(path: String): String = path.substring(path.lastIndexOf('/') + 1).split('.').toVector match {
+    case values if values.size > 1 && values.last.nonEmpty => values.last match {
+      case "sbt" => "scala"
+      case "md" => "markdown"
+      case other => other
+    }
+    case _ => "text"
+  }
+
   def isTest(path: String): Boolean = path.startsWith("src/test/") || path.contains("/src/test/")
 
   object Index {
@@ -965,8 +1226,9 @@ private[smworkflow] object WorkflowEvidenceSelection {
 
   /** Why a fact is missing. */
   final case class Missing(reason: GapReason, detail: String)
-  /** `open` counts lines that name a member of a value whose type the text does not show. */
-  final case class Found(facts: Vector[Fact], open: Int = 0)
+  /** `open` counts lines that name a member of a value whose type the text does not show, and other facts that need
+    * more knowledge. `possible` holds those that are not among the facts. */
+  final case class Found(facts: Vector[Fact], open: Int = 0, possible: Vector[Fact] = Vector.empty)
   type Names = Lookups[Found]
   final case class LookupKey(provider: String, fact: String)
   enum LookupEvent {
