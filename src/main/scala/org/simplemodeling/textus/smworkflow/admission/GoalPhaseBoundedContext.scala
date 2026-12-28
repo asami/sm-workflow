@@ -4,6 +4,8 @@
  */
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.Json
+import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import WorkflowEvidenceSelection.{ChangeKind, FileChange, Index}
 
@@ -11,6 +13,76 @@ import WorkflowEvidenceSelection.{ChangeKind, FileChange, Index}
 private[admission] object GoalPhaseBoundedContext {
   final case class Edit(path: String, expected: String, replacement: String)
   final case class Range(path: String, firstLine: Int, lastLine: Int, text: String)
+
+  private[admission] val stepStrategySchema = "sm-workflow.strategy-application.step.v1"
+
+  /** The strategy that a bounded request of one Step needs. The designs of the other Steps are left out and
+    * named. The digest identifies the complete strategy in the retained WorkOrder. Work of the whole Phase,
+    * and a strategy whose own Step cannot be found, keep the complete form. */
+  private[admission] def stepStrategy(application: GoalPhaseStepStrategy.Application): Json = {
+    val phase = "phase:" + application.phaseReference
+    val reduced = for {
+      step <- application.step
+      instruction <- Some(application.instructions.filter(_.identity == phase)).filter(_.size == 1).map(_.head)
+      design <- io.circe.parser.parse(instruction.text).toOption
+      (own, others) <- _own_step(design, step)
+      if others.nonEmpty
+    } yield {
+      val text = design.mapObject(_.add("steps", Json.arr(own))).noSpaces
+      val instructions = application.instructions.map(value => if (value.identity == phase) value.copy(text = text) else value)
+      application.copy(schema = stepStrategySchema, instructions = instructions).asJson.mapObject(_.remove("digest")
+        .add("completeDigest", application.digest.asJson).add("omittedStepDesigns", others.flatMap(_identity).asJson))
+    }
+    reduced.getOrElse(application.asJson)
+  }
+
+  /** The review contract of one Step: its own strategy, its own entry of the plan and one acceptance contract.
+    * Every other field, all conditions and all issues stay complete. */
+  private[admission] def stepContract(contract: Json): Json = {
+    val cursor = contract.hcursor
+    val reduced = for {
+      step <- cursor.get[String]("stepIdentity").toOption
+      plan <- cursor.downField("selectedPlan").focus
+      (own, others) <- _own_step(plan, step)
+    } yield {
+      val repeated = _same_conditions(cursor.downField("acceptance").focus, cursor.downField("effectiveAcceptance").focus)
+      val shortened = plan.mapObject { fields =>
+        val listed = fields.add("steps", Json.arr(own)).add("otherSteps", others.map(value => Json.obj(
+          "identity" -> value.hcursor.downField("identity").focus.asJson,
+          "purpose" -> value.hcursor.downField("purpose").focus.asJson)).asJson)
+        if (repeated) listed.remove("acceptance") else listed
+      }
+      contract.mapObject { fields =>
+        val base = fields.add("selectedPlan", shortened)
+        val single = if (repeated) base.remove("acceptance") else base
+        fields("strategyApplication").flatMap(_.as[GoalPhaseStepStrategy.Application].toOption)
+          .fold(single)(value => single.add("strategyApplication", stepStrategy(value)))
+      }
+    }
+    reduced.getOrElse(contract)
+  }
+
+  private def _identity(step: Json): Option[String] = step.hcursor.get[String]("identity").toOption
+
+  private def _own_step(value: Json, step: String): Option[(Json, Vector[Json])] =
+    value.hcursor.downField("steps").focus.flatMap(_.asArray).flatMap { steps =>
+      val (own, others) = steps.partition(_identity(_).contains(step))
+      Option.when(own.size == 1 && others.forall(_identity(_).nonEmpty))(own.head -> others)
+    }
+
+  /** The effective contract repeats every condition of the written one, so one of them is enough. */
+  private def _same_conditions(written: Option[Json], effective: Option[Json]): Boolean = {
+    val names = Vector("identity", "scope", "required", "description")
+    def _conditions_(value: Option[Json]): Option[Vector[Vector[Option[Json]]]] =
+      value.flatMap(_.hcursor.downField("conditions").focus).flatMap(_.asArray)
+        .map(_.map(condition => names.map(name => condition.hcursor.downField(name).focus)))
+    val known = Set("conditions", "usage")
+    val usage = Vector(written, effective).map(_.flatMap(_.hcursor.downField("usage").focus))
+    written.flatMap(_.asObject).exists(_.keys.forall(known)) && usage.distinct.size == 1 && (for {
+      first <- _conditions_(written)
+      second <- _conditions_(effective)
+    } yield first.forall(second.contains)).contains(true)
+  }
 
   def blobId(candidate: String, text: String): Option[String] = {
     val algorithm = candidate.length match {
@@ -25,6 +97,10 @@ private[admission] object GoalPhaseBoundedContext {
       digest.digest(bytes).map(b => f"${b & 0xff}%02x").mkString
     }
   }
+
+  /** The output without the lines of warnings, which locate no failure. */
+  private[admission] def withoutWarnings(output: String): String =
+    output.linesIterator.filterNot(_.trim.startsWith("[warn]")).mkString("\n")
 
   /** Select only attributable diagnostics against the retained candidate. An
     * absent, ambiguous, or out-of-range position is not sufficient context.
@@ -61,6 +137,8 @@ private[admission] object GoalPhaseBoundedContext {
 
   /** Resolve references against the candidate's owned files. The finding
     * remains the authority for the repair, including the original issue ID. */
+  private val _located_source = """(?<![\w./-])((?:[\w.-]+/)*[\w-]+\.\w+):(\d+)""".r
+
   private[admission] def reviewFindingRanges(files: Vector[(String, String)], findings: Vector[String],
     radius: Int): Option[Vector[Range]] = {
     def _declared_ranges_(finding: String): Option[Vector[Range]] = {
@@ -94,11 +172,18 @@ private[admission] object GoalPhaseBoundedContext {
         } yield existing ++ resolved
       }
     }
+    // A finding often names a source by the end of its path. One file must match, or the place stays open.
+    def _named_ranges_(finding: String): Option[Vector[Range]] = {
+      val places = _located_source.findAllMatchIn(finding).toVector.map(m => m.group(1) -> m.group(2)).distinct
+        .map((name, line) => files.map(_._1).filter(path => path == name || path.endsWith("/" + name)) -> line)
+      Option.when(places.forall(_._1.size <= 1))(places.collect { case (Vector(path), line) => path + ":" + line })
+        .filter(_.nonEmpty).flatMap(found => diagnosticRanges(files, found.mkString("\n"), radius).toOption)
+    }
     if (findings.isEmpty || findings.exists(f => f == null || f.trim.isEmpty)) None
     else findings.foldLeft(Option(Vector.empty[Range])) { (prior, finding) =>
       val located = diagnosticRanges(files, finding, radius) match {
         case Right(ranges) => Some(ranges)
-        case Left("diagnostic-location-unavailable") => _declared_ranges_(finding)
+        case Left("diagnostic-location-unavailable") => _declared_ranges_(finding).orElse(_named_ranges_(finding))
         case Left(_) => None
       }
       for {

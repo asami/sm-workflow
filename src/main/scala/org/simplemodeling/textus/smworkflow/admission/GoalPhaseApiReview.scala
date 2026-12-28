@@ -31,6 +31,8 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   * their existing owners; this operation never retries or completes the work. */
 private[smworkflow] object GoalPhaseApiReview {
   private val maximum = WorkflowAiDispatch.reviewMaximumBytes
+  /** The largest package that any route takes. The free route keeps `maximum`. */
+  private val packageCeiling = math.max(maximum, ClaudeCode.reviewCeiling)
   private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]}. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
     GoalPhaseReviewFollowup.instructions + "\n"
   /** The free-route input limit of one round. Preparation, dispatch, follow-up and splitting read this value.
@@ -645,7 +647,7 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private def _native_base_bytes_c(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
     reviewIssueScope: Option[Set[String]]): Consequence[Option[Int]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
@@ -679,7 +681,7 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(text) => Consequence.success(Ready(text))
       case None => _otherwise_(_selected_(localLimit, true))(_otherwise_(_selected_(commonLimit, true))(
         prepare(commonLimit, false).flatMap {
-          case ready @ Ready(text) if nativeReviewPrompt(text, commonLimit).isRight => Consequence.success(ready)
+          case ready @ Ready(text) if nativeReviewPrompt(text, commonLimit, ceiling = packageCeiling).isRight => Consequence.success(ready)
           case other => _otherwise_(_selected_(commonLimit, false))(Consequence.success(other))
         }))
     }
@@ -722,13 +724,13 @@ private[smworkflow] object GoalPhaseApiReview {
           else GoalPhaseBoundedContext.Budget.free(limit)
         for {
           base <- _selected_packet(work, context, workResource, reviewIssueScope)
-          (instructions, _) <- nativeReviewPrompt(base.noSpaces, maximum).toOption
+          (instructions, _) <- nativeReviewPrompt(base.noSpaces, limit, ceiling = packageCeiling).toOption
           prepared <- ReviewEvidenceSelection.prepare(request, instructions, budget).toOption
           if (if (complete) GoalPhaseBoundedContext.decidable(prepared.first)
             else GoalPhaseBoundedContext.closable(prepared.first, prepared.request, instructions))
           evidence <- io.circe.parser.parse(prepared.first.text).toOption
           text = base.mapObject(_.add("evidence", evidence)).noSpaces
-          if nativeReviewPrompt(text, limit).isRight
+          if nativeReviewPrompt(text, limit, ceiling = packageCeiling).isRight
         } yield {
           _issued += text -> prepared
           text
@@ -756,7 +758,8 @@ private[smworkflow] object GoalPhaseApiReview {
     diff <- field(review, "diff").asString
   } yield packet.mapObject(_.remove("files").add("schema", Json.fromString(_selected_package_schema))
     .add("review", Json.obj("diffSha256" -> Json.fromString(diffDigest(diff)), "changedPaths" -> field(review, "changedPaths"),
-      "checks" -> field(review, "checks"))).add("evidence", Json.Null))
+      "checks" -> field(review, "checks")))
+    .add("contract", GoalPhaseBoundedContext.stepContract(field(packet, "contract"))).add("evidence", Json.Null))
 
   private[admission] def diffDigest(diff: String): String = java.security.MessageDigest.getInstance("SHA-256")
     .digest(diff.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
@@ -791,7 +794,7 @@ private[smworkflow] object GoalPhaseApiReview {
   def nativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String,
     files: Vector[(String, String)], limit: Int, requiredPaths: Vector[String] = Vector.empty,
     reviewIssueScope: Option[Set[String]] = None): Consequence[Option[String]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
@@ -1574,6 +1577,7 @@ private[smworkflow] object GoalPhaseApiReview {
     "changed declarations, what they use, who uses them and the check results. evidence.gaps names what is missing. evidence.manifest.available " +
     "lists evidence that you can request once by its id. Do not assume that omitted evidence is absent from the candidate. " +
     "A condition with decidable false cannot be decided before the evidence that its gap names is supplied. " +
+    "When contract.selectedPlan.otherSteps is present, the plan and the strategy show only the assigned Step in full. " +
     "Never accept while such a condition remains. With a repair verdict report it as not-evaluated. " +
     "If you need more, return outcome insufficient-context, a brief summary, an empty findings array and missingEvidence with candidate, " +
     "continuation, criterion, checksReceipt and evidence, an array of all ids that you need. For the output of a check use checkIdentity, stream, " +
@@ -1631,15 +1635,15 @@ private[smworkflow] object GoalPhaseApiReview {
   }
 
   private[admission] def includedReviewPrompt(packageJson: String, limit: Int,
-    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    priorCorrection: Option[String] = None, ceiling: Int = maximum): Either[Long, (String, Boolean)] = {
     val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
     val prompt = _corrected_prompt(base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
-    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
   }
 
   private[admission] def nativeReviewPrompt(packageJson: String, limit: Int,
-    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    priorCorrection: Option[String] = None, ceiling: Int = maximum): Either[Long, (String, Boolean)] = {
     val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
     val criteria = coverageCriteria(packageJson).getOrElse(Vector.empty)
     val prefix = if (criteria.isEmpty) "" else {
@@ -1653,7 +1657,7 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     val prompt = _corrected_prompt(prefix + base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
-    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
   }
 
   private def _corrected_prompt(base: String, correction: Option[String]): String =

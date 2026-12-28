@@ -7342,12 +7342,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
       }
 
-    private def _claude_review_program(core: ActionCall.Core, prompt: String, packet: String): Either[String, String] = for {
+    private def _claude_review_program(core: ActionCall.Core, prompt: String, packet: String,
+      route: WorkflowAiDispatch.RouteProperties = ClaudeCode.reviewRoute): Either[String, String] = for {
       _ <- Either.cond(_suspended_review_policy.nonEmpty, (), "claude-review-evidence-storage-unavailable")
       _ <- Either.cond(!GoalPhaseNativeReviewPackage.hasSourceGaps(packet), (), "claude-review-package-source-gaps")
       text <- GoalPhaseApiReview.includedReviewSchema.toJsonStringC.toOption.toRight("claude-review-schema-unavailable")
       schema <- io.circe.parser.parse(text).left.map(_ => "claude-review-schema-unavailable")
-      request <- ClaudeCode.requestC(prompt, schema).toOption.toRight("claude-review-recipe-unavailable")
+      request <- ClaudeCode.reviewRequestC(prompt, schema, route).toOption.toRight("claude-review-recipe-unavailable")
       program <- ClaudeCode.registeredProgramC(core, request).toOption.toRight("claude-program-not-admitted")
     } yield program
 
@@ -7375,6 +7376,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       if (outcome.status == "configuration-error")
         GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
           "not-evaluated", outcome.reason, Some(evidence), outcome.receipt.map(_.facts))
+    }
+
+    /** The size excludes the API routes only. Claude Code records its own reason, or its own claim follows. */
+    private def _oversized_review_events(core: ActionCall.Core, opportunity: GoalPhaseRepairExecutionLog.Opportunity,
+      binding: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome, evidence: String,
+      claude: Either[String, String]): Unit = {
+      val (code, sizes) = GoalPhaseRepairExecutionLog.providerReason(outcome.reason, outcome.receipt.map(_.facts))
+      val details = sizes.copy(inputSizeMeasured = Some(sizes.encodedBytes.nonEmpty))
+      (("included-ai" -> "not-dispatched") +: Vector("local-ollama", "openai-daily", "openai-prepaid-credit")
+        .map(_ -> "not-evaluated")).foreach { (tool, event) =>
+        GoalPhaseRepairExecutionLog.record(core, d, binding.session, binding.step.getOrElse(binding.phase),
+          binding.candidate.tree, binding.continuation, binding.attempt, tool, event, code, Some(evidence),
+          Some(binding.kind), Some(binding.continuation), disposition = Some(event), details = details)
+      }
+      claude.left.foreach(reason => GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation,
+        binding.attempt, _claude_preparation_event(reason), reason, Some(evidence)))
     }
 
     private def _start_grouped_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
@@ -7620,14 +7637,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .map(criteria => (prompt, acceptance, criteria, text))
             .toRight(NativeReviewAttempt.skipped("complete-review-package-unavailable")) }
       }
+      oversized = input.left.exists(value => NativeReviewAttempt.packageOversizedOutcome(Some(value)))
+      claudeRoute = ClaudeCode.routeOfReview(oversized)
+      largePacket <- if (oversized && correction.isEmpty && independent && selection.toOption.exists(_._2) &&
+          cursor.reissuedUnknownReview.isEmpty && cursor.dailyReviewRetry.isEmpty)
+        _prepared_review_input_c(prepared, unselectedBinding, core, selection, claude = true, large = Some(claudeRoute)).map(_.packet)
+        else Consequence.success(packet)
       claude = if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
         Left("retained-review-route-excludes-claude")
       else if (!independent) Left("independent-disposition-unavailable")
       else if (!selection.toOption.exists(_._2)) Left("claude-review-requires-phase-provider-runner")
       else for {
-        packet <- input.left.map(NativeReviewAttempt.noSendDetail)
-        (prompt, _, _, text) = packet
-        program <- _claude_review_program(core, prompt, text)
+        text <- if (oversized) largePacket.map(_._2).left.map(NativeReviewAttempt.noSendDetail)
+          else input.map(_._4).left.map(NativeReviewAttempt.noSendDetail)
+        prompt <- if (oversized) GoalPhaseApiReview.includedReviewPrompt(text, claudeRoute.inputBytes,
+            ceiling = claudeRoute.inputBytes).map(_._1).left.map(bytes =>
+            s"claude-review-package-too-large: request=$bytes bytes, limit=${claudeRoute.inputBytes} bytes")
+          else input.map(_._1).left.map(NativeReviewAttempt.noSendDetail)
+        program <- _claude_review_program(core, prompt, text, claudeRoute)
       } yield program
       binding = unselectedBinding.copy(claudeProgram = claude.toOption,
         verifiedFreePolicy = Option.when(!codexonly && !unselectedBinding.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
@@ -7663,7 +7690,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       firstValue = initial.copy(outcome = Some(outcome))
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, firstValue)
       resultref = saved.identity.value + "@" + saved.revision.value
-      _ = if (input.isLeft)
+      _ = if (oversized) _oversized_review_events(core, opportunity, binding, outcome, resultref, claude)
+      else if (input.isLeft)
         GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
           outcome.reason, Some(resultref), block, outcome.receipt.map(_.facts))
       else _review_provider_outcome(core, opportunity, binding, outcome, resultref)
@@ -7731,8 +7759,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _native_review_input_c(plan: Prepared, binding: NativeReviewAttempt.Binding, core: ActionCall.Core,
       selection: Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)], released: Boolean = false,
-      claude: Boolean = false): Consequence[ReviewPacket] =
-      _prepared_review_input_c(plan, binding, core, selection, released, claude).map(_.packet)
+      claude: Boolean = false, large: Option[WorkflowAiDispatch.RouteProperties] = None): Consequence[ReviewPacket] =
+      _prepared_review_input_c(plan, binding, core, selection, released, claude, large).map(_.packet)
 
     /** The evidence of this review. The reader opens the frozen candidate only. */
     private def _selected_review(plan: Prepared, binding: NativeReviewAttempt.Binding, core: ActionCall.Core,
@@ -7754,7 +7782,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _prepared_review_input_c(plan: Prepared, binding: NativeReviewAttempt.Binding, core: ActionCall.Core,
       selection: Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)], released: Boolean = false,
-      claude: Boolean = false): Consequence[ReviewInput] = {
+      claude: Boolean = false, large: Option[WorkflowAiDispatch.RouteProperties] = None): Consequence[ReviewInput] = {
       import GoalPhaseApiReview.NativePackagePreparation
       def _skip_(reason: String) = Left(NativeReviewAttempt.skipped(reason))
       if (selection.isLeft && !claude) Consequence.success(ReviewInput(_skip_(selection.left.toOption.map(_.wire).getOrElse(WorkflowAiDispatch.RunnerRefusal.Unavailable.wire))))
@@ -7767,7 +7795,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         required <- (if (plan.input.kind == "ReviewPhase") Consequence.success(plan.input.selectedPlan.steps.flatMap(_.ownedPaths).distinct)
           else plan.input.selectedPlan.steps.find(step => plan.input.stepIdentity.contains(step.identity)).map(_.ownedPaths)
             .map(Consequence.success).getOrElse(F.invalid("native review has no selected Step source inventory")))
-        limit <- GoalPhaseApiReview.packageLimitC(core)
+        limit <- large.map(route => Consequence.success(route.inputBytes)).getOrElse(GoalPhaseApiReview.packageLimitC(core))
         actual <- NativeWorkflowOperationOutput.goalWorkRequestC(plan.work, core)
         resource <- _native_review_resource_c(plan, core)
         context <- plan.input.review.map(Consequence.success).getOrElse(F.invalid("native review has no issued source and checks"))
@@ -7775,7 +7803,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .filter(GoalPhaseFixIssues.relevant(plan.input, _))
           .map(_.identity).toSet)
         selected = Option.when(binding.selectsEvidence)(_selected_review(plan, binding, core, actual, resource, required, context,
-          issueScope, followup = !released && !binding.dailyOnly.contains(true)))
+          issueScope, followup = !released && !binding.dailyOnly.contains(true) && large.forall(_.followup)))
         prepare = (preparationLimit: Int, bounded: Boolean) =>
           GoalPhaseApiReview.measuredNativePackageC(actual, resource, preparationLimit, required, issueScope) { bytes =>
             GoalPhaseNativeReviewPackage.measuredMaterialC(core, binding.candidate.tree, context.changedPaths,
@@ -7800,7 +7828,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             contract = json.hcursor.downField("contract").focus.map(_.noSpaces).toVector
             scope = WorkflowAiDispatch.Scope(binding.continuation, kind, plan.input.purpose,
               Some(binding.candidate.tree), contract, plan.input.checksReceipt.toVector, "GoalPhaseWorkResult")
-            encoded <- WorkflowAiDispatch.finalizeNativeReview(scope, text, limit).toOption
+            encoded <- WorkflowAiDispatch.finalizeNativeReview(scope, text, limit,
+              if (large.nonEmpty) limit else WorkflowAiDispatch.reviewMaximumBytes).toOption
           } yield encoded.packet.noSpaces
           finalized.map(value => Right((request, value, limit))).getOrElse(_skip_("complete-review-package-unavailable"))
       }, selected.flatMap(evidence => used.flatMap(evidence.prepared)), selected.flatMap(_.decision(used)))
@@ -7871,6 +7900,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       retained <- plan.nativeReview.filter(_ => _claude_review_eligible(plan)).map(Consequence.success)
         .getOrElse(F.invalid("Claude review has no eligible retained provider outcome"))
       binding = retained.value.binding
+      oversized = retained.grouped.isEmpty && NativeReviewAttempt.packageOversizedOutcome(retained.value.outcome)
+      route = ClaudeCode.routeOfReview(oversized)
       program <- binding.claudeProgram.map(Consequence.success).getOrElse(F.invalid("Claude selection is missing"))
       policy <- ClaudeCode.ReviewStore.storage(d.configuration.workflowStore.name, d.continuations)
         .map(Consequence.success).getOrElse(F.invalid("Claude review needs the retained evidence store"))
@@ -7886,7 +7917,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       data <- retained.grouped match {
         case Some(grouped) => _claude_grouped_packets_c(plan, grouped, resource, core)
         case None => _native_review_input_c(plan, binding, core, WorkflowAiDispatch.selectTypedRunner(core),
-          released = true, claude = true).flatMap(_.fold(
+          released = true, claude = true, large = Option.when(oversized)(route)).flatMap(_.fold(
             value => F.invalid("Claude review packet unavailable: " + NativeReviewAttempt.noSendDetail(value)),
             value => Consequence.success(Vector(value._2 -> value._3))))
       }
@@ -7897,11 +7928,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         (text, limit) = packet
         _ <- if (!GoalPhaseNativeReviewPackage.hasSourceGaps(text)) Consequence.unit
           else F.invalid("Claude review packet has unresolved source gaps")
-        prompt <- GoalPhaseApiReview.includedReviewPrompt(text, limit).fold(
+        prompt <- GoalPhaseApiReview.includedReviewPrompt(text, limit,
+            ceiling = if (oversized) limit else WorkflowAiDispatch.reviewMaximumBytes).fold(
           _ => F.invalid("Claude review prompt exceeds its bound"), value => Consequence.success(value._1))
         criteria <- GoalPhaseApiReview.coverageCriteria(text).map(Consequence.success)
           .getOrElse(F.invalid("Claude review criteria are unavailable"))
-        request <- ClaudeCode.requestC(prompt, schema)
+        request <- ClaudeCode.reviewRequestC(prompt, schema, route)
         scope <- retained.grouped match {
           case Some(grouped) => ClaudeCode.ReviewStore.groupScopeC(resource, grouped.value, text, prompt, schema, criteria, program)
           case None => ClaudeCode.ReviewStore.scopeC(resource, retained.value, prompt, schema, criteria, program)

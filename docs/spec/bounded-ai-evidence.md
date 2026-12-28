@@ -4,9 +4,9 @@ This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
 the shared form (P36-06), the baselines (P36-01), the selection of evidence
 (P36-02), its sufficiency and size limits (P36-03), its use by the workflows
-(P36-04), the replay without sending (P36-05), and the joined records of
-earlier requests (P36-07). Routing, splitting and the adoption of answers
-follow in later Steps.
+(P36-04), the replay without sending (P36-05), the joined records of
+earlier requests (P36-07), and the routes with the reduced contract (P36-08).
+Splitting and the adoption of answers follow in later Steps.
 
 ## Shared form
 
@@ -371,6 +371,145 @@ before. Neither case adds a repair count or a second charge.
   is therefore refused with this reason. Raising the limit needs a change of
   textus-ai-core first.
 
+## Routes
+
+`WorkflowAiDispatch.RouteProperties` describes a route: identity, order, input
+limit, deadline, follow-up support and billing class. `routeFits` measures one
+request against each route in this order. A route that is too small does
+not refuse the request for the next one.
+
+- The Claude review selects its route with these properties. The order and the input limit
+  select the route, follow-up support decides how the evidence is prepared, and
+  the deadline and the limit bound the call. The billing class is a description.
+- The local and the free route have no properties in the product yet. textus-ai-core
+  selects them with its own limits and allowance, and `packageLimitC` bounds the input here.
+- A further Claude recipe needs its properties and its entry in the list of recipes
+  in `ClaudeCode`. The limits, the deadline and the accepted capabilities come from this
+  list. An oversized review takes the first route above the ordinary limit, and no
+  other one after it. A second larger recipe therefore also needs a change of
+  `routeOfReview`, which must select the same route again when a review resumes. A route of another provider also needs an adapter and a place
+  in the order of `GoalPhaseNativeWorkContinuation`. Neither changes the selection of
+  evidence or the admission. `WorkflowAiRouteEligibilitySpec` judges a fixture route.
+
+| Claude route | Input bytes | Deadline | Capability |
+| --- | ---: | ---: | --- |
+| `claude-code` | 524,288 | 180 s | The existing one |
+| `claude-code-large` | 1,048,576 | 600 s | `sm-workflow-claude-code-large-review-v1` |
+
+- The large route takes only a complete review that the free route refused for
+  its size. It runs without tools, as the ordinary route does.
+- It needs its own program in the process plan of the host. Without it, the review goes to the
+  caller with the reason `claude-program-not-admitted`. No host has registered
+  it yet, and the bridge script still stops at 524,288 bytes. P36-10 has to
+  change both before an installed command can use it.
+- Claude records its own reason for each oversized review. The size limit of the free
+  route is no longer its reason. The reviewer stays independent, the candidate is
+  checked again, and a dependent reviewer is refused.
+
+Both possible forms were measured on December 28, 2026 with one real review
+above the limit (P17-09-10). The calls ran outside the workflow, and their
+verdicts were not admitted.
+
+| | Complete input | Reduced input and read-only files |
+| --- | ---: | ---: |
+| Request bytes | 674,302 | 68,059 |
+| Files to read | none | 38 (2.4 MB), and the diff of 240 KB |
+| Seconds | 43 | 42 |
+| Turns | 2 | 8 |
+| Input tokens, new | 285,000 | 82,000 |
+| Input tokens, from the cache | 0 | 271,000 |
+| List price in USD | 2.37 | 0.80 |
+| Result | Verdict in the required form | Verdict in the required form |
+
+The raw answers are in ignored local storage. The complete input was selected, because it needs no file access and therefore
+no new permission. The other form costs less and stays an option. One case does
+not show the quality of either form.
+
+## Contract of the own Step
+
+A Step review with selected evidence and a repair of ranges carry the strategy,
+the plan entry and the acceptance contract of their own Step. The digest of the
+complete strategy names what is left out. The issued work keeps the complete text.
+
+- A review package with complete files, a repair with complete files, the units of a grouped
+  repair and a Phase review keep the complete contract.
+- Issued repair requests and complete review packages from before this rule stay valid. A Claude
+  review that was started or refused with the earlier selected evidence no longer
+  matches its package. It stops, and nothing is sent a second time.
+
+The frozen cases of the [replay](#replay-with-real-inputs) were built again.
+Nothing was sent.
+
+| 524,288 bytes, first request and one follow-up | Before | Now |
+| --- | ---: | ---: |
+| 76 Step reviews, free route | 41 | 54 |
+| 17 repairs with failed tests, free route | 16 | 16 |
+| 17 repairs with failed tests, local model | 0 | 7 |
+| 76 Step reviews, local model | 0 | 0 |
+| Median contract of a Step review in bytes | 136,164 | 67,208 |
+
+Lines of a warning are no longer the source of a repair. A request whose only
+source lines came from a warning is not built.
+
+## Reasons of a repair without a request
+
+- `repair-write-scope-unavailable`: the finding names no place in an owned file.
+- `package-size-limit`: the complete scope is known and too large. Both sizes are kept.
+- A refused proposal keeps the reason of its refusal.
+
+A finding may name a source by the end of its path, such as `Example.scala:12`.
+Exactly one owned file has to match. If two match, the place stays open. A name that
+matches no owned file gives no range. If the finding also names an owned file, the
+repair gets the range of that file only.
+
+All 14 repairs of Phase 34 without a scope were built again with their real candidate.
+Nothing was sent. 11 now have a scope, and their requests have 9,365 to 25,583
+bytes, which fits the local model. In three repairs a finding names no line.
+Whether the 60 lines around each place are enough for the repair was not tested.
+
+## References of delegated work by state
+
+Each reference that gives no context has a state. The state is kept with the attempt
+and shown in its reason, without the reference's content.
+
+| State | Meaning |
+| --- | --- |
+| absent | The named evidence or file does not exist. |
+| unreadable | It exists and cannot be read. |
+| stale | It exists in another revision. |
+| out-of-scope | The runtime has no reader for this kind of reference, or it belongs to other work. |
+
+This applies to reviews and repairs. [Phase 38](../phase/phase-38.md) (P38-06)
+delivers the references.
+
+The five logs hold 104 such delegated works from December 4 to 21 in 20 Sessions, and
+the stores of all 20 are kept. Every Session names sources of the chat or files, such as
+`codex-message:` and `file:`, and delegated work has no reader for them. The state is
+therefore `out-of-scope` for all of them, including the 57 of December 12 to 18.
+The single failures were not replayed, so a second reason behind this one is possible.
+
+## Work that no route takes
+
+The cohort of December 12 to 18 again, by what is missing and who owns it:
+
+| Reason | Count | What is missing | Owner |
+| --- | ---: | --- | --- |
+| `unsupported-work-kind`, implementation | 14 | A route that writes new source without a failed check | Phase 38 |
+| `unsupported-work-kind`, delivery acceptance | 11 | Nothing. The accepting actor has to decide this | The requester of the work |
+| `native-retained-constraint`, repair | 20 | A repair without the constraint kept with the work | The delegated work that keeps it |
+
+Claude gave no evaluation in 105 cases of that time. 52 of them are exits by size:
+
+| Reason | Count | Now |
+| --- | ---: | --- |
+| `complete-review-package-too-large` | 47 | Claude judges the request by its own limit and records its own reason. |
+| `claude-repair-has-no-admitted-bounded-recipe` | 2 | Unchanged. The repair needs a bounded request and a registered program. |
+| `package-size-limit`, repair | 5 | The selected evidence is tried first. A repair that is still too large keeps this common reason, because the repair recipe of Claude has the same limit of 524,288 bytes. |
+| Other reasons of an earlier route or of the scope | 51 | Unchanged. They do not depend on the size of the API input. |
+
+The 21 oversized reviews of Phase 34 had complete inputs of 678,381 to
+2,662,035 bytes or more. At most four of them fit the 1,048,576 bytes of the large route. Their size no longer stops the evaluation of Claude, and the selected evidence is tried first.
+
 ## Storage and reuse
 
 The encoded evidence has the form `sm-workflow.evidence.v1`. Reading it returns
@@ -636,6 +775,8 @@ the first two, and `WorkflowEvidenceBaseline.usage` the third.
   same work, and the number of works stays the same.
 - The first refusal explains a work. If the log has only the general label
   `provider-reason-unclassified`, the reason in the issued work is used.
+- Rows of one opportunity with the same time keep the order of the input. Another
+  order can then select another first refusal.
 - An opportunity without a work and works without a row are listed. The works
   without a row are shown with the last time before them and the first after.
 - The total usage is known only if every launched attempt was settled.
@@ -660,8 +801,9 @@ All 25 reviews and 29 repairs have rows, and every opportunity has its work.
   the two whose requested evidence was not available. 14 of the repairs have the reason
   `incomplete-context: review finding has no finite candidate scope within the
   package limit` in their issued work. `GoalPhaseRepairExecutionLog` knows three
-  other texts of this kind and not this one. The text does not say whether the
-  scope was absent or too large.
+  other texts of this kind and not this one. The replay in P36-08 shows that all
+  14 had no scope, and none was too large. The findings of 12 name a line
+  of a source without its full path, which the rule did not accept.
 - The other two repairs are the extra events of checks 342 and 422. The provider answered
   both, and the proposal was refused.
 - Two reviews were reissued: 470 as 475, and 1224 as 1229.
@@ -691,13 +833,16 @@ have rows in the log, from December 10 to 28.
 | Reviews and repairs of the five Sessions in the log | 343 | 343 |
 | Reviews and repairs of Phases 6.4, 6.5 and 6.6 | 63 | 0 |
 
-- The 63 belong to Sessions without any row. When they were issued was not found.
+- The 63 belong to Sessions without any row. The Git history shows the work of
+  Phases 6.4 to 6.6 in October 2026. The first row of the log is of December 3,
+  so no row is expected.
 - Two reviews of Phase 36, 33 and 63, have rows and no retained work. Both were
   answered, and their type was refused.
 - All 78 reviews and 27 repairs that stopped by size, and all 22 repairs that
   were sent, have their work. No case is unavailable.
 
-The ledger has 73 entries. The five logs launched 58 of them, and one of these,
+The counts were read on December 28, 2026, during P36-07. Later work adds
+entries. The ledger had 73 entries. The five logs launched 58 of them, and one of these,
 of December 23, has no settlement. The other 57 used 4,427,299 tokens. This is not
 the total usage. Of the 15 entries without a launch, six have no settlement.
 
@@ -719,10 +864,9 @@ and 22 on December 20 and 21, after P17-07.
 | Reference | Review | Repair |
 | --- | --- | --- |
 | Resolvable | `BoundedWorkIncludedAiSpec`, completed program repair and its review | The same case |
-| Unavailable | `BoundedWorkIncludedAiSpec`, required external source | No case. P36-08 adds it. |
+| Unavailable | `BoundedWorkIncludedAiSpec`, required external source | `WorkflowAiRouteEligibilitySpec`, by state |
 
-P36-08 owns this code. It has to tell apart a reference that is absent, unreadable,
-stale or out of scope, and Phase 38 delivers the references.
+The [states](#references-of-delegated-work-by-state) tell these failures apart from now on.
 
 ### Unknown causes
 

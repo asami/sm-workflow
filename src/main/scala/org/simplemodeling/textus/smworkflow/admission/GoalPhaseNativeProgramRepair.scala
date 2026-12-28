@@ -251,7 +251,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
         else if (grouped.exists(count => count != units.size || !units.forall(unitPrompt(_, material, assigned).nonEmpty)))
           Consequence.success(Left("incomplete-context: no complete set of independently attributable repair units"))
         else if (reviewfinding && scoped.forall(_.getBytes(UTF_8).length > limit))
-          Consequence.success(Left("incomplete-context: review finding has no finite candidate scope within the package limit"))
+          Consequence.success(Left(scopeRefusal(scoped, limit)))
         else {
           val (prompt, bounded) = selectFirstPrompt(_prompt(input, material, diff, managedDiagnostics), scoped, limit)
           val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"),
@@ -971,7 +971,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
   }
 
   private def _prompt(input: S.Request, material: Material, diff: String,
-    managedDiagnostics: Option[(String, String)]): String = {
+    managedDiagnostics: Option[(String, String)],
+    strategy: GoalPhaseStepStrategy.Application => Json = _.asJson): String = {
     val failure = input.checkFailure.flatMap(_.validation.receipts.lastOption).map { receipt =>
       val streams = _diagnostic_streams(receipt, managedDiagnostics)
       Json.obj("identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
@@ -980,7 +981,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     val acceptance = input.selectedPlan.effectiveAcceptance.map(value =>
       value.copy(conditions = GoalPhaseAcceptanceBoundary.applicable(value, "RepairStep")))
     val packet = Json.obj("step" -> input.stepIdentity.asJson, "purpose" -> input.purpose.asJson,
-      "strategyApplication" -> input.strategyContext.flatMap(_.application).asJson,
+      "strategyApplication" -> input.strategyContext.flatMap(_.application).map(strategy).asJson,
       "candidate" -> material.tree.asJson, "reason" -> input.repairDirective.map(_.reason).asJson,
       "findings" -> input.repairDirective.toVector.flatMap(_.findings).asJson,
       "assignedIssues" -> GoalPhaseFixIssues.assigned(input).asJson, "acceptance" -> acceptance.asJson,
@@ -1015,7 +1016,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
         issued <- _issued_ranges(material, json)
       } yield issued
       else _diagnostic_streams(receipt, managedDiagnostics).flatMap { case (stdout, stderr) =>
-        GoalPhaseBoundedContext.diagnosticRanges(files, stdout + "\n" + stderr, 30).toOption
+        // A warning is not the failure. A prompt issued before this rule carries the excerpts of its warnings.
+        val output = stdout + "\n" + stderr
+        val ranges = GoalPhaseBoundedContext.diagnosticRanges(files, GoalPhaseBoundedContext.withoutWarnings(output), 30)
+          .toOption
+        material.issuedPrompt.fold(ranges)(prompt => GoalPhaseBoundedContext.diagnosticRanges(files, output, 30).toOption
+          .filter(_.forall(range => prompt.contains(range.text.asJson.noSpaces))).orElse(ranges))
       }
     } yield ranges
     else if (input.review.nonEmpty)
@@ -1047,7 +1053,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     if failures.nonEmpty
   } yield FailedTestEvidence.prepare(FailedTestEvidence.Input(WorkflowEvidenceForm.Candidate("sm-workflow", material.tree),
     receipt.identity, "stdout", failures, diff, Vector.empty), sources, material.files.map(_.path).toSet,
-    _prompt(input, material.copy(files = Vector.empty), "", Some("" -> "")), limit)
+    _prompt(input, material.copy(files = Vector.empty), "", Some("" -> ""), GoalPhaseBoundedContext.stepStrategy), limit)
 
   private def _bounded_prompt(input: S.Request, material: Material, continuation: String,
     unit: Option[UnitInput] = None, managedDiagnostics: Option[(String, String)] = None,
@@ -1078,7 +1084,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
         prior.result.outcome == "repair").map(_.checksReceipt)
     context <- failure.orElse(reviewreceipt.map(reference => Json.obj("identity" -> reference.asJson)))
     packet = Json.obj("step" -> input.stepIdentity.asJson, "purpose" -> input.purpose.asJson,
-      "strategyApplication" -> input.strategyContext.flatMap(_.application).asJson,
+      "strategyApplication" -> input.strategyContext.flatMap(_.application).map(value =>
+        if (unit.nonEmpty) value.asJson else GoalPhaseBoundedContext.stepStrategy(value)).asJson,
       "candidate" -> material.tree.asJson, "continuation" -> continuation.asJson, "reason" -> input.repairDirective.map(_.reason).asJson,
       "findings" -> input.repairDirective.toVector.flatMap(_.findings).asJson,
       "assignedIssues" -> GoalPhaseFixIssues.assigned(input).asJson, "acceptance" -> acceptance.asJson,
@@ -1109,6 +1116,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
       }
     }
   }
+
+  /** A finding without a candidate scope and a complete scope above the limit are different refusals. The
+    * event log keeps both sizes of the second one. */
+  private[admission] def scopeRefusal(scoped: Option[String], limit: Int): String =
+    scoped.fold(BoundedWorkIncludedAi.Reason.RepairScopeUnavailable.code)(text =>
+      s"package-size-limit: request=${text.getBytes(UTF_8).length} bytes, limit=$limit bytes")
 
   private[admission] def selectFirstPrompt(full: => String, bounded: Option[String], limit: Int): (String, Boolean) =
     bounded.filter(_.getBytes(UTF_8).length <= limit).fold((full, false))(_ -> true)

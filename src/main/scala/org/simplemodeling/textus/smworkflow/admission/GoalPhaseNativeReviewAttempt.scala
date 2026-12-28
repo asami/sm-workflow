@@ -919,6 +919,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   def packageNonstart(value: Outcome): Boolean =
     value == skipped("complete-review-package-unavailable") || _package_size(value).nonEmpty
 
+  /** The review was not sent because it is larger than the limit of the free route. */
+  def packageOversizedOutcome(value: Option[Outcome]): Boolean = value.exists(_package_size(_).nonEmpty)
+
   def noSendDetail(value: Outcome): String =
     _package_size(value).fold(value.reason) { size =>
       val qualifier = if (size.measured) "" else "at least "

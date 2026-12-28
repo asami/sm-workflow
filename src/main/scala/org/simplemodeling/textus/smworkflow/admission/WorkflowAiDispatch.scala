@@ -31,6 +31,27 @@ private[smworkflow] object WorkflowAiDispatch {
   /** The largest input of one round that textus-ai-core accepts on the free route. The value that applies
     * comes from `GoalPhaseApiReview.packageLimitC`. A larger one needs a change of textus-ai-core first. */
   val reviewMaximumBytes = 512 * 1024
+
+  enum RouteBilling(val wire: String) {
+    case Local extends RouteBilling("local")
+    case VerifiedFree extends RouteBilling("verified-free")
+    case Subscription extends RouteBilling("subscription")
+  }
+  /** What a selection needs to know about one route. */
+  final case class RouteProperties(identity: String, order: Int, inputBytes: Int, deadlineMillis: Option[Long],
+    followup: Boolean, billing: RouteBilling)
+  enum RouteFit {
+    case Eligible(route: RouteProperties)
+    case TooLarge(route: RouteProperties, bytes: Long)
+  }
+  /** Each route is judged by its own input limit. A route that cannot take the input does not exclude another one. */
+  def routeFits(routes: Vector[RouteProperties], bytes: Long): Vector[RouteFit] =
+    routes.sortBy(route => (route.order, route.identity)).map { route =>
+      if (bytes <= route.inputBytes) RouteFit.Eligible(route) else RouteFit.TooLarge(route, bytes)
+    }
+  /** The first route in order that can take the input. */
+  def firstFit(routes: Vector[RouteProperties], bytes: Long): Option[RouteProperties] =
+    routeFits(routes, bytes).collectFirst { case RouteFit.Eligible(route) => route }
   val phaseRoutingCapability = "textus-ai.provider-routing.v1"
   private val _caller_selection_capability = "textus-ai.codex-caller-selection.v1"
   private val _legacy_routing_capability = "textus-ai.phase-25.4-routing.v1"
@@ -1234,7 +1255,8 @@ private[smworkflow] object WorkflowAiDispatch {
 
   /** Serialize an already admitted native review package without changing its
     * public schema. The owner has checked complete diff, facts and references. */
-  def finalizeNativeReview(scope: Scope, packageText: String, maximumBytes: Int): Either[String, Encoded] = for {
+  def finalizeNativeReview(scope: Scope, packageText: String, maximumBytes: Int,
+    ceiling: Int = reviewMaximumBytes): Either[String, Encoded] = for {
     _ <- Either.cond(scope != null && identifier(scope.identity) && present(scope.purpose) &&
       (scope.kind == WorkKind.ReviewStep || scope.kind == WorkKind.ReviewPhase) && scope.candidate != null && scope.candidate.exists(identifier) &&
       scope.acceptance != null && scope.acceptance.nonEmpty && scope.evidence != null && scope.evidence.nonEmpty,
@@ -1247,8 +1269,8 @@ private[smworkflow] object WorkflowAiDispatch {
       cursor.downField("contract").focus.exists(_.noSpaces == scope.acceptance.head) &&
       cursor.get[String]("checksReceipt").toOption.exists(scope.evidence.contains), (), "Native package crosses its issued scope")
     bytes = packet.noSpaces.getBytes(UTF_8).length
-    _ <- Either.cond(maximumBytes > 0 && bytes <= math.min(maximumBytes, reviewMaximumBytes), (),
-      s"Serialized AI packet exceeds limit: $bytes > ${math.min(maximumBytes, reviewMaximumBytes)} bytes")
+    _ <- Either.cond(maximumBytes > 0 && bytes <= math.min(maximumBytes, ceiling), (),
+      s"Serialized AI packet exceeds limit: $bytes > ${math.min(maximumBytes, ceiling)} bytes")
   } yield Encoded(Route("api", "gpt-6-astra", "runtime-configured"), scope, packet, bytes)
 
   def encodeMaterialized(scope: Scope, decision: Decision, content: Vector[String], maximumBytes: Int): Either[String, Encoded] = {
