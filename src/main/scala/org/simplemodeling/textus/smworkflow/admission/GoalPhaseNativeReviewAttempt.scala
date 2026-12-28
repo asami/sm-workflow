@@ -323,6 +323,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private[admission] def refusedLocalAnswer(outcome: Outcome): Boolean =
     outcome.reason == _result_not_admitted && outcome.receipt.flatMap(_.provider).contains("ollama")
 
+  /** The verified free allowance gave this answer. */
+  private[admission] def freeAnswer(outcome: Outcome): Boolean = outcome.receipt.exists { receipt =>
+    receipt.provider.contains("openai") && receipt.facts.hcursor.get[String]("ai.usage.reservation_basis")
+      .exists(Set(_daily_reservation, "verified-promotional-credit-reservation"))
+  }
+
   /** The binding of a send that may only use the verified free allowance. */
   private[admission] def freeBinding(binding: Binding): Binding =
     if (binding.verifiedFree) binding else binding.copy(prepaidRouting = None, verifiedFreePolicy = Some(true))

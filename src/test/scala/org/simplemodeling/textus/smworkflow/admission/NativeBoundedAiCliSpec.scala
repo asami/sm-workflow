@@ -41,18 +41,26 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         _.add("operation", Json.fromString("compile")))))))
 
   "A repair with an unusable local answer" should {
-    for (mode <- Mode.values.toVector.filterNot(_ == Mode.ReviewRefused); prepaid <- Vector(false, true)) {
-      s"ask the verified free allowance once: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+    val modes = Mode.values.toVector.filterNot(_reviews)
+    // The standard configuration has the provider routing only.
+    for (mode <- modes; prepaid <- Vector(false, true)) {
+      s"ask the verified free allowance once through the routing: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+    }
+    for (mode <- modes) {
+      s"ask the verified free allowance once through the included record contract: $mode" in _run(mode, true, contract = true)
     }
   }
 
   "A review with a refused local verdict" should {
     for (prepaid <- Vector(false, true)) {
       s"ask the verified free allowance once, prepaid route $prepaid" in _run(Mode.ReviewRefused, prepaid)
+      s"give the free allowance the evidence it asks for, prepaid route $prepaid" in _run(Mode.ReviewAsks, prepaid)
     }
   }
 
-  private def _run(mode: Mode, prepaid: Boolean): Unit = {
+  private def _reviews(mode: Mode): Boolean = mode == Mode.ReviewRefused || mode == Mode.ReviewAsks
+
+  private def _run(mode: Mode, prepaid: Boolean, contract: Boolean = false): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/unusable-local-answer").toAbsolutePath)
     val root = Files.createTempDirectory(parent, mode.toString.toLowerCase(java.util.Locale.ROOT) + "-").toRealPath()
     val checkout = root.resolve("repository")
@@ -102,12 +110,20 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id) ++
           wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _) ++
           wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
-        if (mode == Mode.ReviewRefused) _review_(prompt, id, wire, metadata)
+        if (_reviews(mode)) _review_(prompt, id, wire, metadata)
         // Independent review stays with its caller.
         else if (!packet.downField("failedCheck").succeeded)
           Consequence.success(AiRecordResponse(Record.empty, None, metadata ++ Map(
             "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
-        else {
+        else if (!_served_locally_(wire)) {
+          free :+= prompt
+          if (contract || !wire.get[String]("routingPolicy").contains("verified-free-v1")) unexpected :+= raw
+          Consequence.success(if (mode == Mode.Exhausted) AiRecordResponse(Record.empty, None, metadata ++ Map(
+            "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "known-exhausted"))
+            else _routed_(_answer_(packet, if (mode == Mode.BothRefused) None else Some("42")), metadata, id, wire, "openai-daily",
+              Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+                "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_free_answer")))
+        } else {
           local :+= prompt
           val answer = if (mode == Mode.AsksWithoutLines) Record.dataAuto("outcome" -> "insufficient-context",
             "summary" -> "The history of the defect is missing", "files" -> Vector.empty[Record], "issues" -> Vector.empty[Record])
@@ -117,9 +133,13 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         }
       }
 
+      /** The kinds of the local model in the standard configuration. No routing policy excludes it. */
+      private def _served_locally_(wire: io.circe.HCursor): Boolean = wire.get[String]("workKind").toOption.exists(
+        Set("review", "independent-review", "repair", "program-repair", "compiler-repair"))
+
       /** The local verdict has an outcome that does not exist, so it is refused. */
       private def _review_(prompt: String, id: String, wire: io.circe.HCursor, metadata: Map[String, String]): Consequence[AiRecordResponse] = {
-        val verified = wire.get[String]("routingPolicy").contains("verified-free-v1")
+        val verified = wire.get[String]("routingPolicy").contains("verified-free-v1") && !_served_locally_(wire)
         val verdict = Record.dataAuto("outcome" -> (if (local.isEmpty) "accepted" else "accept"),
           "summary" -> "The value is a number", "findings" -> Vector.empty[String])
         if (local.isEmpty) {
@@ -129,10 +149,24 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         } else {
           free :+= prompt
           if (!verified) unexpected :+= wire.value.noSpaces
-          Consequence.success(_routed_(verdict, metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
+          val answer = if (mode == Mode.ReviewAsks && free.size == 1) _asks_(_packet_(prompt)) else verdict
+          Consequence.success(_routed_(answer, metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
             "ai.execution.model" -> "gpt-5.6-terra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
             "openai.response_id" -> "resp_free_verdict")))
         }
+      }
+
+      /** A valid request for the first line that the check wrote. */
+      private def _asks_(packet: io.circe.HCursor): Record = {
+        val tree = packet.downField("candidate").get[String]("tree").toOption.getOrElse("absent")
+        def _text_(name: String): String = packet.get[String](name).toOption.getOrElse("absent")
+        val group = packet.downField("coverage").downField("groups").downArray
+        val criterion = group.get[Vector[String]]("criteria").toOption.flatMap(_.headOption)
+          .orElse(packet.downField("contract").get[String]("stepIdentity").toOption).getOrElse("absent")
+        Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "The output of the check has to be read",
+          "findings" -> Vector.empty[String], "missingEvidence" -> Record.dataAuto("candidate" -> tree,
+            "continuation" -> _text_("continuationId"), "criterion" -> criterion, "checksReceipt" -> _text_("checksReceipt"),
+            "checkIdentity" -> check.identity, "stream" -> "stdout", "firstLine" -> 1, "lastLine" -> 1))
       }
 
       private def _routed_(answer: Record, metadata: Map[String, String], id: String, wire: io.circe.HCursor, route: String,
@@ -181,7 +215,8 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       }
       socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
         SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
-          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.bounded-included-task.v1", "textus-ai.phase-25.4-routing.v1"), isDefault = true))))
+          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1") ++
+            Option.when(contract)("textus-ai.bounded-included-task.v1"), isDefault = true))))
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "unusable-local-answer-selection", "unusable-local-answer-start")
@@ -211,7 +246,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       val executor = if (placement == "DELEGATED") "unusable-local-answer-implementer" else origin
       val reference = Public.WorkflowArtifactReference("unusable-local-answer-implementation", "1")
       Files.createDirectories(checkout.resolve(path).getParent)
-      Files.writeString(checkout.resolve(path), if (mode == Mode.ReviewRefused) fixed else broken, UTF_8)
+      Files.writeString(checkout.resolve(path), if (_reviews(mode)) fixed else broken, UTF_8)
       val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing value", Vector.empty,
         None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       read_value[Public.GoalPhaseWorkSubmissionResult](take(_call_("submitGoalPhaseWorkResult", List(
@@ -220,16 +255,20 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         Property("executionEvidence", Public.WorkflowExecutionEvidence(Vector(reference), Some(executor), None,
           Some(Public.WorkflowExecutionObservation(placement, origin, executor, role))), None))))).accepted shouldBe true
 
-      if (mode == Mode.ReviewRefused) {
+      if (_reviews(mode)) {
         When("ordinary Advance checks the Step and has it reviewed")
         val views = (1 to 3).toVector.map(_ => _advance_())
 
         Then("the free allowance gives the verdict, and no caller reviews")
         withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
           views.flatMap(_.work).map(_.kind) should not contain "ReviewStep"
-          (local.size, free.size) shouldBe (1, 1)
+          (local.size, free.size) shouldBe (1, if (mode == Mode.ReviewAsks) 2 else 1)
         }
         unexpected shouldBe empty
+        if (mode == Mode.ReviewAsks) {
+          free.last should include (free.head)
+          free.last should include ("Previously requested evidence follows")
+        }
         free.head should include (local.head.linesIterator.toVector.last)
       } else {
         When("ordinary Advance compiles the Step and asks for the repair")
@@ -259,6 +298,66 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
 
 object NativeBoundedAiCliSpec {
   enum Mode derives CanEqual {
-    case RefusedThenAdopted, AsksWithoutLines, Exhausted, BothRefused, ReviewRefused
+    case RefusedThenAdopted, AsksWithoutLines, Exhausted, BothRefused, ReviewRefused, ReviewAsks
+  }
+}
+
+/** Decides which answers of the local model lead to the verified free allowance, and what that send may use.
+  * @since   Dec. 29, 2026
+  * @version Dec. 29, 2026
+  * @author  ASAMI, Tomoharu
+  */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
+final class LocalAnswerRouteSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  import GoalPhaseNativeReviewAttempt as A
+
+  private val _binding = A.Binding("session", 10, "ReviewStep", Some("step"), org.goldenport.cncf.workflow.ContextReference("plan", "2"),
+    "36", "repository", 1, GoalPhaseOrderedProgression.Snapshot("head", "tree"), "retained-checks",
+    "session:native-review-api:10", "session:ordered-review:12", 13, Some("issuing-context"), None)
+
+  private def _judge(provider: String, outcome: String): A.Outcome = {
+    val execution = Map("ai.execution.provider" -> provider, "ai.execution.model" -> "model") ++
+      Option.when(provider == "openai")("ai.usage.reservation_basis" -> "verified-daily-reservation")
+    val route = if (provider == "openai") "openai-daily" else "local-ollama"
+    val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> _binding.attempt.asJson,
+      "work_identity" -> _binding.continuation.asJson, "active_attempt_id" -> "route-1".asJson,
+      "attempts" -> Json.arr(Json.obj("route" -> route.asJson, "attempt_id" -> "route-1".asJson,
+        "disposition" -> "completed".asJson, "receipt" -> execution.asJson))).noSpaces
+    val facts = execution ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> _binding.attempt,
+      "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> routes) ++
+      Option.when(provider == "openai")("openai.response_id" -> "resp_native_test")
+    val record = Json.obj("outcome" -> outcome.asJson, "summary" -> "Reviewed".asJson, "findings" -> Json.arr())
+    A.genericObservation(_binding, WorkflowAiDispatch.GenericOutcome(WorkflowAiDispatch.Disposition.ApiCompleted, None, None, None,
+      GoalPhaseNativeMetadata.record(record), None, facts), requireAcceptance = false, expectedCriteria = None, packet = None,
+      retainRejected = (_, _) => None)
+  }
+
+  "A review answer" should {
+    "lead to the free allowance only when the local model gave it and it was refused" in {
+      Given("a verdict that exists and a verdict that does not, from the local model and from the free allowance")
+      val cases = for (provider <- Vector("ollama", "openai"); outcome <- Vector("accept", "accepted")) yield provider -> outcome
+      When("the answers are judged")
+      val led = cases.filter((provider, outcome) => A.refusedLocalAnswer(_judge(provider, outcome)))
+      Then("only the refused local answer leads there")
+      led shouldBe Vector("ollama" -> "accepted")
+    }
+  }
+
+  "The send to the free allowance" should {
+    "never keep a paid route, and change nothing in work that is already bound to the free routes" in {
+      Given("bindings with every combination of the prepaid route and the free policy")
+      val flags = org.scalacheck.Gen.oneOf(Option.empty[Boolean], Some(true), Some(false))
+      val property = org.scalacheck.Prop.forAll(flags, flags) { (prepaid, policy) =>
+        val binding = _binding.copy(prepaidRouting = prepaid, verifiedFreePolicy = policy)
+        val free = A.freeBinding(binding)
+        free.verifiedFree && (if (binding.verifiedFree) free == binding else free.prepaidRouting.isEmpty) &&
+          free.copy(prepaidRouting = prepaid, verifiedFreePolicy = policy) == binding && A.freeBinding(free) == free
+      }
+      When("the bindings are used for the send")
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default, property)
+      Then("each one is bound to the verified free allowance")
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+    }
   }
 }

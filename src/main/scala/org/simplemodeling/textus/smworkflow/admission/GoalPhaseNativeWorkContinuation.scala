@@ -6701,7 +6701,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       else prompt match {
         case None => Left("followup-evidence-unavailable")
         case Some(_) if !ProgramRepair.currentC(d, core, material, Vector.empty).isSuccess => Left("scope-unavailable")
-        case Some(input) => GoalPhaseApiReview.boundedRunner(core, includedOnly = true).toRight("bounded-runner-unavailable")
+        case Some(input) => IncludedAttempt.freeRunner(core).toRight("bounded-runner-unavailable")
           .map(_ -> ProgramRepair.task(binding, input).copy(
             requestedModel = Some(IncludedAttempt.repairTerraModel), verifiedDaily = true))
       }
@@ -6997,7 +6997,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     // The local model already had this failure, so the free allowance gets it directly.
                     attempt <- if (freeroute && _compile_repairs_reverted(cursor).contains(Restore.Route.Local))
                       IncludedAttempt.startC(source.storage, F.advanceOperation, d.configuration, core, cursor.from, bound,
-                        GoalPhaseApiReview.boundedRunner(core, includedOnly = true).toRight("bounded-runner-unavailable").map(_ -> task),
+                        IncludedAttempt.freeRunner(core).toRight("bounded-runner-unavailable").map(_ -> task),
                         onDispatch = dispatched, retainRejected = _retain_rejected_repair(source, step, core),
                         evidence = result => _own_repair_evidence(bound, initial, result, value.packet.noSpaces, core, limit))
                     else IncludedAttempt.startGenericC(source.storage, F.advanceOperation, d.configuration, core, cursor.from,
@@ -7067,7 +7067,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           IncludedAttempt.Outcome("not-dispatched", "followup-not-required")
         else if (!ProgramRepair.currentC(d, core, material, Vector.empty).isSuccess)
           IncludedAttempt.Outcome("not-dispatched", "scope-unavailable")
-        else if (directDaily) (GoalPhaseApiReview.boundedRunner(core, includedOnly = true), originalPacket) match {
+        else if (directDaily) (IncludedAttempt.freeRunner(core), originalPacket) match {
           case (Some(selected), Some(packet)) => _record_(packet.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong) {
             IncludedAttempt.invokeDailyRepairFollowup(core, selected, followup, packet,
               _retain_rejected_repair(source, step, core), result => _own_repair_evidence(followup.second, material, result, packet, core, limit))
@@ -8080,21 +8080,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       NativeReviewAttempt.answeredBy(suffix, sends.init.map(s => s._1 -> s._2), outcome) -> continuation
     }
 
-    /** The one round that supplies the requested evidence. */
+    /** The one round that supplies the requested evidence. A provider that does not keep its first answer gets the
+      * complete input again. After an answer of the free allowance, only that allowance may serve the second send. */
     private def _evidence_review_round(binding: NativeReviewAttempt.Binding, send: ReviewSend, first: NativeReviewAttempt.Outcome,
       material: Either[NativeReviewAttempt.Outcome, String], core: ActionCall.Core, selection: ReviewSelection,
       exchange: Option[WorkflowAiDispatch.ContinuationExchange]): NativeReviewAttempt.Outcome = {
       val metadata = first.receipt.flatMap(_.facts.asObject).toVector.flatMap(_.toVector)
         .flatMap((key, value) => value.asString.map(key -> _)).toMap
       val previous = exchange.flatMap(_.followup(metadata))
-      val local = metadata.get("ai.execution.provider").contains("ollama") && exchange.forall(_.completedWithoutPrevious)
-      if (previous.isEmpty && !local) NativeReviewAttempt.skipped("followup-evidence-unavailable")
+      val complete = previous.isEmpty && exchange.forall(_.completedWithoutPrevious)
+      val local = complete && metadata.get("ai.execution.provider").contains("ollama")
+      val free = complete && NativeReviewAttempt.freeAnswer(first) && selection.exists(_._2) &&
+        binding.profile.flatMap(_.dispatchDecision).nonEmpty
+      if (previous.isEmpty && !local && !free) NativeReviewAttempt.skipped("followup-evidence-unavailable")
       else send.prompt().toRight("followup-evidence-unavailable").flatMap(NativeReviewAttempt.followupPrompt(first,
         material.left.map(_.reason), _, send.limit, previous.nonEmpty)) match {
         case Left(reason) => NativeReviewAttempt.skipped(reason)
         case Right(prompt) =>
-          val observed = _invoke_native_review(binding.copy(attempt = binding.attempt + NativeReviewAttempt.followupSend), prompt,
-            send.requireAcceptance, send.criteria, send.packet, core, selection, previous, material.toOption, resolvable = send.resolvable)
+          val observed = _invoke_native_review((if (free) NativeReviewAttempt.freeBinding(binding) else binding)
+            .copy(attempt = binding.attempt + NativeReviewAttempt.followupSend), prompt, send.requireAcceptance, send.criteria,
+            send.packet, core, selection, previous, material.toOption, freeonly = free, resolvable = send.resolvable)
           if (observed.status == "context-request") NativeReviewAttempt.Outcome("terminated-failure",
             "review-context-incomplete", observed.receipt) else observed
       }
@@ -8190,11 +8195,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               fallback.flatMap(_.codexRoute),
               binding.profile.flatMap(_.dispatchDecision).flatMap(_.executionClass).getOrElse("standard-work"),
               86400000L, 0L, 65536, limit,
-              // The local route serves no request for a model of the free route.
               binding.profile.flatMap(_.dispatchDecision).flatMap(decision =>
                 if (usingPhaseRunner && !freeonly) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model)),
               phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
-              workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview), continuationExchange = exchange,
+              workKind = Option.when(usingPhaseRunner)(if (freeonly) WorkflowAiDispatch.freeWireKind(kind)
+                else WorkflowAiThinkingPolicy.WorkKind.IndependentReview), continuationExchange = exchange,
               verifiedFreeOnly = binding.verifiedFree)
             WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core)(using core.executionContext)
           }

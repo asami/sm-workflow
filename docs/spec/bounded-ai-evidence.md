@@ -412,7 +412,8 @@ reviewer, the scope and the verdict rules stay the same.
   again. After a reissue, only the groups without a result are sent.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
 - A prepaid route can cost money. It gets no split, no correction and no
-  additional round. When a prepaid route is configured, a review that is too large for one
+  additional round. A send that is bound to the verified free routes only is not such a route
+  and keeps all three. When a prepaid route is configured, a review that is too large for one
   input is therefore bound to the verified free routes only, and its groups are sent there.
   A retry keeps the routes of its first attempt.
 
@@ -563,6 +564,14 @@ An answer passes four points. Only the last one makes it an adopted result.
   free allowance, before the work goes to its caller. This send cannot use a paid route, so
   it also happens when a prepaid route is configured. If the allowance cannot be used, the
   reason of the local answer is reported. Repairs that are divided keep their own order.
+- The verified-free policy of textus-ai-core 0.2.3 excludes only the prepaid route, and a typed
+  request cannot name a model. A send that must pass the local model therefore states the work
+  kind `implementation` for a repair and `scoped-analysis` for a review. The local model is
+  not registered for them and declines. The issued work and its thinking model stay the
+  same. Any model of the verified allowance may answer.
+- An answer of the free allowance can ask for evidence, but the provider does not keep that
+  answer. The second send then has the complete input and the evidence, and again only the
+  verified free allowance may serve it.
 
 **Reasons of a review.** Before P36-10 every failed conversion had the one reason
 `typed-conversion`, and its correction named no field.
@@ -997,8 +1006,8 @@ prepaid route. The local deadline was 30 seconds, and the request had 30,872 byt
   The spec still compiles, because the use now names the method. Its suite is
   not part of test-admission, and the review did not report it.
 - The three refused local answers were wrong or contradictory. They were not refused for their form only.
-- The free route is not asked after a refused local proposal. Only a timeout, a failure or
-  a request for evidence leads there. The caller gets the repair instead.
+- In these runs the free route was not asked after a refused local proposal, and the caller
+  got the repair instead. P36-11 changed this. See [Unusable answers](#unusable-answers).
 - The review of run 3 was 1,947,683 bytes as one package and went to the caller. It
   was not divided, because a prepaid route was configured. That is corrected.
 - The review of run 6 was divided into groups of 389,861 and 193,328 bytes and a

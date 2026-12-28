@@ -457,12 +457,7 @@ private[admission] object NativeIncludedWorkAttempt {
 
   private def _daily_repair_receipt(value: RepairFollowup, outcome: Outcome): Boolean =
     !value.verifiedDailyTerra.contains(true) || !Set("returned", "caller-execution")(outcome.status) ||
-      (outcome.status == "returned" && outcome.evidence.exists { facts =>
-        val cursor = facts.hcursor
-        cursor.get[String]("ai.execution.provider").contains("openai") &&
-          cursor.get[String]("ai.execution.model").contains(repairTerraModel) &&
-          cursor.get[String]("ai.usage.reservation_basis").contains("verified-daily-reservation")
-      })
+      (outcome.status == "returned" && _included_receipt(outcome))
 
   /** The tokens of all sends of the slot. A send without usage makes the sum unknown. */
   private def _repairUsage(outcome: Outcome): Option[(Long, Long)] =
@@ -752,7 +747,7 @@ private[admission] object NativeIncludedWorkAttempt {
       _repair_preparation_scope(binding) && _proved_preparation_no_send(outcome)
     case "not-dispatched" => (_skip_reasons(outcome.reason) || _refusal_reasons(outcome.reason)) && outcome.result.isEmpty
     case "returned" => outcome.reason == "included-provider-result" && outcome.result.exists(_.isObject) &&
-      (if (binding.requestSuffix.exists(_daily_slot)) _verified_terra(outcome)
+      (if (binding.requestSuffix.exists(_daily_slot)) _included_receipt(outcome)
        else _included_receipt(outcome) || _phase_receipt(binding, outcome))
     case "returned-unusable" => _unusable_reasons(outcome.reason) &&
       (outcome.result.isEmpty || (outcome.reason == "provider-context-incomplete" &&
@@ -797,10 +792,7 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _generic_outcome(value: WorkflowAiDispatch.GenericOutcome, binding: Binding,
     retainRejected: RejectionCapture, suffix: String = ""): Outcome = {
     val requested = identity(binding) + suffix
-    val facts = Json.obj(value.metadata.iterator.filterNot { case (key, _) =>
-      key == "ai.provider.http.body" || key.startsWith("ai.provider.http.headers") ||
-        key == WorkflowRejectedProviderRecord.referenceKey || key == WorkflowRejectedProviderRecord.unavailableKey
-    }.map { case (key, entry) => key -> Json.fromString(entry) }.toVector*)
+    val facts = _facts(value)
     val evidence = Some(facts)
     val version = binding.input.hcursor.get[Int]("followupSlotsVersion").toOption
     val prepaid = _uses_prepaid(binding)
@@ -824,12 +816,7 @@ private[admission] object NativeIncludedWorkAttempt {
       case WorkflowAiDispatch.Disposition.ApiCompleted =>
         val bound = Outcome("uncertain", "provider-result-unbound", evidence)
         if (!_included_receipt(bound) && !value.metadata.contains("ai.task.route_attempts")) bound
-        else WorkflowRejectedProviderRecord.snapshot(value.record) match {
-          case Some(result) if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context") =>
-            contextIncomplete(binding, result, evidence, retainRejected)
-          case Some(result) => Outcome("returned", "included-provider-result", evidence, Some(result))
-          case None => Outcome("returned-unusable", "unsupported-provider-result", evidence)
-        }
+        else _completed(value, binding, evidence, retainRejected)
       case WorkflowAiDispatch.Disposition.Unavailable | WorkflowAiDispatch.Disposition.ApiDeclined =>
         Outcome("not-dispatched", "provider-declined", evidence)
       case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("returned-unusable", "provider-terminal-failure", evidence)
@@ -848,11 +835,6 @@ private[admission] object NativeIncludedWorkAttempt {
     WorkflowAiDispatch.phaseReceiptValid(metadata, answeringIdentity(binding, outcome), binding.continuation, metadata.get("ai.execution.model"))
   }
 
-  private def _verified_terra(outcome: Outcome): Boolean = _included_receipt(outcome) && outcome.evidence.exists { facts =>
-    facts.hcursor.get[String]("ai.execution.model").contains(repairTerraModel) &&
-      facts.hcursor.get[String]("ai.usage.reservation_basis").contains("verified-daily-reservation")
-  }
-
   private def _included_receipt(outcome: Outcome): Boolean = responseIdentity(outcome).nonEmpty && outcome.evidence.exists { facts =>
     val cursor = facts.hcursor
     cursor.get[String]("ai.execution.provider").toOption.contains("openai") &&
@@ -866,7 +848,71 @@ private[admission] object NativeIncludedWorkAttempt {
     sendRounds(binding, evidence)((suffix, addition) => _invoke(core, runner, task.copy(attempt = task.attempt + suffix,
       prompt = task.prompt + addition), binding, retainRejected))
 
+  /** The runner for a send to the verified free allowance. An assembly can offer the included record contract. The standard
+    * configuration does not, and then the provider routing sends the same request under its verified-free policy. */
+  private[admission] def freeRunner(core: ActionCall.Core): Option[AiRunner] =
+    GoalPhaseApiReview.boundedRunner(core, includedOnly = true)
+      .orElse(WorkflowAiDispatch.selectTypedRunner(core).toOption.collect { case (runner, true) => runner })
+
   private def _invoke(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding,
+    retainRejected: RejectionCapture): Outcome =
+    if (GoalPhaseApiReview.boundedRunner(core, includedOnly = true).exists(_ eq runner)) _invoke_record(core, runner, task, binding, retainRejected)
+    else _invoke_routing(core, runner, task, binding, retainRejected)
+
+  /** No paid route, no caller and no local model can serve this send. */
+  private def _invoke_routing(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding,
+    retainRejected: RejectionCapture): Outcome = try {
+    val scope = WorkflowAiDispatch.Scope(task.attempt, WorkflowAiThinkingPolicy.WorkKind.ProgramRepair, "Program repair",
+      Some(binding.candidate), Vector.empty, Vector.empty, "GoalPhaseWorkResult")
+    val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, task.schema, None,
+      task.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536, WorkflowAiDispatch.reviewMaximumBytes,
+      phaseRoutingCapability = Some(WorkflowAiDispatch.phaseRoutingCapability),
+      workKind = Some(WorkflowAiDispatch.freeWireKind(WorkflowAiThinkingPolicy.WorkKind.ProgramRepair)), verifiedFreeOnly = true)
+    WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), core)(using core.executionContext) match {
+      case Consequence.Success(value) => _free_outcome(value, task.attempt, binding, retainRejected)
+      case Consequence.Failure(conclusion) =>
+        val evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion))
+        if (_proved_preparation_no_send(Outcome("not-dispatched", _preparation_not_dispatched, evidence)))
+          Outcome("not-dispatched", "no-verified-candidate", evidence)
+        else Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    }
+  } catch {
+    case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed")
+  }
+
+  private def _free_outcome(value: WorkflowAiDispatch.GenericOutcome, requested: String, binding: Binding,
+    retainRejected: RejectionCapture): Outcome = {
+    val facts = _facts(value)
+    val evidence = Some(facts)
+    val refused = value.reason.map(_.wire).filter(Set("no-verified-candidate", "known-exhausted"))
+    if (value.disposition == WorkflowAiDispatch.Disposition.ApiCompleted) {
+      if (_included_receipt(Outcome("returned", "included-provider-result", evidence))) _completed(value, binding, evidence, retainRejected)
+      else Outcome("uncertain", "provider-result-unbound", evidence)
+    }
+    else if (WorkflowAiDispatch.unresolvedApi(value)) Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    else if (WorkflowAiDispatch.providerTimeout(facts, requested, binding.continuation, terminalOnly = true).nonEmpty)
+      Outcome("timed-out", "provider-timeout", evidence)
+    else value.disposition match {
+      case WorkflowAiDispatch.Disposition.Unavailable | WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", refused.getOrElse("provider-declined"), evidence)
+      case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("returned-unusable", "provider-terminal-failure", evidence)
+      case _ => Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    }
+  }
+
+  private def _facts(value: WorkflowAiDispatch.GenericOutcome): Json = Json.obj(value.metadata.iterator.filterNot { case (key, _) =>
+    key == "ai.provider.http.body" || key.startsWith("ai.provider.http.headers") ||
+      key == WorkflowRejectedProviderRecord.referenceKey || key == WorkflowRejectedProviderRecord.unavailableKey
+  }.map { case (key, entry) => key -> Json.fromString(entry) }.toVector*)
+
+  private def _completed(value: WorkflowAiDispatch.GenericOutcome, binding: Binding, evidence: Option[Json],
+    retainRejected: RejectionCapture): Outcome = WorkflowRejectedProviderRecord.snapshot(value.record) match {
+    case Some(result) if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context") =>
+      contextIncomplete(binding, result, evidence, retainRejected)
+    case Some(result) => Outcome("returned", "included-provider-result", evidence, Some(result))
+    case None => Outcome("returned-unusable", "unsupported-provider-result", evidence)
+  }
+
+  private def _invoke_record(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding,
     retainRejected: RejectionCapture): Outcome = try {
     var refusal = Option.empty[Json]
     def _capture_refusal_(failure: Conclusion): Unit = refusal = GoalPhaseApiReview.boundedFailureEvidence(failure)
