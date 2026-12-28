@@ -18,7 +18,7 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
   *  version Nov. 24, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -70,6 +70,23 @@ private[smworkflow] object WorkflowScalaLintAction {
     rule: String): Either[String, Rewrite] =
     _rewrite_selection(core, root, workspace, rule).left.map(_.reason)
 
+  private val _redundant_syntax = "RedundantSyntax"
+  private val _default_rewrite_versions = Set("2.12.18", "3.3.8")
+
+  /** The rewrites before a compilation, and their settings: the packaged defaults under
+    * the project's own. A rule that only the defaults select needs a Scala version that
+    * the fixed tool supports. */
+  private[admission] def syntaxRewrites(effective: ScalaLintProfiles.Effective, version: Option[String]): (Set[String], Config) = {
+    val defaults = WorkflowScalaLintParameters.rewriteDefaults()
+    val selected = effective.rules.contains(_redundant_syntax) ||
+      defaults.getStringList("rules").contains(_redundant_syntax) &&
+        !effective.removedRules.contains(_redundant_syntax) && version.exists(_default_rewrite_versions)
+    val settings = effective.config.withFallback(defaults)
+    val options = if (!selected) Set.empty[String]
+      else Set("finalObject", "stringInterpolator").filter(option => settings.getBoolean(_redundant_syntax + "." + option))
+    options -> (if (selected) settings else effective.config)
+  }
+
   private final case class RewriteRejection(reason: String, cause: Option[org.goldenport.Conclusion] = None)
 
   private def _rewrite_selection(core: ActionCall.Core, root: Path, workspace: String,
@@ -90,13 +107,9 @@ private[smworkflow] object WorkflowScalaLintAction {
       _ <- gate(if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
         else invalid("project configuration cannot override native lint context"), "scalafix-context-override")
       effective <- gate(WorkflowScalaLintParameters.resolveSelectionC(lint.selection, project), "scalafix-rule-selection-invalid")
-      syntax <- gate(scala.util.Try {
-        if (rule != "RedundantSyntax" || !effective.rules.contains(rule)) Set.empty[String]
-        else Set("finalObject", "stringInterpolator").filter { option =>
-          val key = rule + "." + option
-          effective.config.hasPath(key) && effective.config.getBoolean(key)
-        }
-      }.fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
+      rewrites <- gate(scala.util.Try(if (rule == _redundant_syntax) syntaxRewrites(effective, version)
+        else Set.empty[String] -> effective.config).fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
+      (syntax, settings) = rewrites
       // The fixed Scala 3 procedure migration previews against the pinned Scala 2 parser.
       // A project that selects no redundant-syntax rewrite needs no version for it.
       dialect <- version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
@@ -115,7 +128,7 @@ private[smworkflow] object WorkflowScalaLintAction {
         case _ => Some("unsupported-scalafix-rule")
       }).fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
       _ <- reason.map(code => Left(RewriteRejection(code))).getOrElse(Right(()))
-      configuration = effective.config.root.render(ConfigRenderOptions.concise().setJson(true))
+      configuration = settings.root.render(ConfigRenderOptions.concise().setJson(true))
       _ <- gate(if (configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
         else invalid("effective rewrite configuration exceeds lint input bounds"), "scalafix-configuration-too-large")
       roots <- if (Set("OrganizeImports", "RemoveUnused")(rule))

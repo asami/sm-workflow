@@ -39,6 +39,11 @@ private[smworkflow] object WorkflowScalaLintParameters {
       }
     }.fold(error => _invalid(error.getMessage), Consequence.success)
 
+  /** The rewrites that sm-workflow supplies. FixCheck does not use them. */
+  private[admission] def rewriteDefaults(): Config = ConfigFactory.parseURL(
+    Option(getClass.getClassLoader.getResource("scala-lint/scalafix/v1/default.conf"))
+      .getOrElse(throw new IllegalArgumentException("packaged Scalafix rewrite defaults are unavailable")))
+
   private def _formatter(project: Option[Config], dialect: Option[String], verifyVersionByEngine: Boolean): Config = {
     val resource = Option(getClass.getClassLoader.getResource("scala-lint/scalafmt/v1/default.conf"))
       .getOrElse(throw new IllegalArgumentException("packaged Scalafmt defaults are unavailable"))

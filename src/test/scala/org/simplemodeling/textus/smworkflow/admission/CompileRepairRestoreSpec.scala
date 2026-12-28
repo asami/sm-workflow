@@ -19,7 +19,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** What counts as progress of a compile repair, and what a restore records.
   * @since   Dec. 28, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -119,6 +119,33 @@ final class CompileRepairRestoreSpec extends AnyWordSpec with Matchers with Give
       Then("only the second purpose names them")
       CompileRepairRestore.requestPurpose("Repair.", Vector.empty) shouldBe "Repair."
       CompileRepairRestore.requestPurpose("Repair.", Vector(Route.Metals, Route.Local)) should include ("(metals, local)")
+    }
+  }
+
+  "The rewrite before a compilation" should {
+    "remove a redundant final by default, and follow what the project says" in {
+      Given("projects that say nothing, select the rule, set its options or remove it")
+      val versions = Gen.oneOf(None, Some("3.3.8"), Some("2.12.18"), Some("2.13.16"), Some("3.7.0"))
+      val options = Gen.option(Gen.oneOf(true, false))
+      val stances = Gen.oneOf("silent", "selected", "removed")
+      When("the rewrites are chosen")
+      Then("the default needs a version that the tool supports, and a statement of the project wins")
+      _check(Prop.forAll(versions, options, options, stances) { (version, finalobject, interpolator, stance) =>
+        val rules = Map("silent" -> "rules = [DisableSyntax]\n", "selected" -> "rules = [DisableSyntax, RedundantSyntax]\n",
+          "removed" -> "rules = [DisableSyntax, RedundantSyntax]\nsm-workflow.scala-lint.remove-rules = [RedundantSyntax]\n")(stance)
+        val text = rules + finalobject.fold("")(value => s"RedundantSyntax.finalObject = $value\n") +
+          interpolator.fold("")(value => s"RedundantSyntax.stringInterpolator = $value\n")
+        val effective = take(WorkflowScalaLintParameters.resolveSelectionC(
+          org.simplemodeling.scalalint.ScalaLintProfiles.selection(None, None), Some(com.typesafe.config.ConfigFactory.parseString(text))))
+        val stated = Vector("finalObject" -> finalobject, "stringInterpolator" -> interpolator).collect { case (name, Some(true)) => name }.toSet
+        val expected = stance match {
+          case "removed" => Set.empty[String]
+          case "silent" if !version.exists(Set("3.3.8", "2.12.18")) => Set.empty[String]
+          case _ => stated ++ Option.when(finalobject.isEmpty)("finalObject")
+        }
+        WorkflowScalaLintAction.syntaxRewrites(effective, version)._1 == expected &&
+          !effective.rules.diff(Vector("RedundantSyntax")).isEmpty && (stance == "selected") == effective.rules.contains("RedundantSyntax")
+      })
     }
   }
 
@@ -338,6 +365,14 @@ final class CompileRepairOrderSpec extends AnyWordSpec with Matchers with GivenW
         scalafix should include ("validation.scalafix.enabled")
         scalafmt should include ("scalafmt is switched on but does not work")
         scalafmt should include ("validation.scalafmt.enabled")
+        step.text shouldBe source
+
+        When("the project selects no rewrite of its own")
+        Files.delete(step.repository.resolve(".scalafix.conf"))
+        val default = _refusal_("build:\n  scalaVersion: \"3.3.8\"\n")
+        Then("the default rewrite needs the tool in the same way")
+        default should include ("scalafix is switched on but does not work")
+        default should include ("validation.scalafix.enabled")
         step.text shouldBe source
 
         When("the project switches Scalafix off and leaves scalafmt at its default")

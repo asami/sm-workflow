@@ -394,8 +394,8 @@ continues at the same place.
 
 - Before a candidate is recorded, Scalafix and Scalafmt each run once on a fixed
   correct source. A failure there is therefore a failure of the tool. Scalafix
-  takes part only when the project selects a rewrite, and then needs
-  `build.scalaVersion`.
+  takes part when a [rewrite applies](#ordinary-scala-cleanup). A rewrite that the
+  project selects needs `build.scalaVersion`.
 - Metals is tried when a compile error reaches it. A missing program or grant, a
   refused build connection and a failed start are such errors. An answer without
   an edit, a proposal that sm-workflow does not accept, a timeout for one source,
@@ -426,6 +426,22 @@ Set `validation.scalafix.enabled: false` in `project.yaml` to disable the
 workflow's Scalafix previews and rewrites.
 `validation.sharedScalaLint: false` continues to suppress these previews.
 FixCheck has its own policy.
+
+Scalafix has three uses. Each has its own default:
+
+| Use | Default | Setting |
+|---|---|---|
+| Rewrite before a compilation: `RedundantSyntax` | on | `validation.scalafix.enabled` |
+| Check of the own rules: FixCheck | on | `sm-workflow.fix-check` and its [narrower settings](goal-phase-validation-recovery.md) |
+| Rewrite of a whole code base by a dedicated rule | off | select only that rule in `.scalafix.conf`; it runs inside FixCheck |
+
+- sm-workflow owns the default rewrites in its packaged `scala-lint/scalafix/v1/default.conf`:
+  `RedundantSyntax` with `finalObject` on and `stringInterpolator` off. Each item in the
+  project's `.scalafix.conf` overrides it. FixCheck does not read this file.
+- A rule that only the default selects runs for Scala 3.3.8 and 2.12.18, and does nothing for
+  another or an unstated version. When the project itself selects the rule, that is an error.
+- `OrganizeImports` runs only when a project selects it, and `RemoveUnused` has no
+  stage of its own. Both need compiled information.
 
 For `OrganizeImports`, the Phase route currently admits Scala 3.3.8, explicit
 `OrganizeImports.removeUnused = false`, and a region of distinct named
