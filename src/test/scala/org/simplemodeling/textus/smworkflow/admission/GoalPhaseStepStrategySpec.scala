@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 24, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -8,7 +8,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.{Consequence, ConsequenceT}
-import org.goldenport.cncf.processexecution.{GitObjectId, GitPath, GitTreeChange}
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitPath, GitTreeChange}
 import org.scalacheck.{Gen, Prop, Test}
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
@@ -508,6 +508,48 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         GoalPhaseRepairPlanningContinuation.protectedSourceChangesC(Vector(change), protectedpaths).isSuccess shouldBe false)
     }
 
+    "admit only disjoint same-mode gitlink and executable modifications in accepted predecessor history" in {
+      Given("gitlink and executable modifications with distinct retained Git object IDs")
+      val oldobject = Some(take(GitObjectId.parseC("a" * 40)))
+      val newobject = Some(take(GitObjectId.parseC("b" * 40)))
+      val gitlink = GitTreeChange("160000", "160000", oldobject, newobject, "M",
+        take(GitPath.parseC("references/guide")))
+      val executable = GitTreeChange("100755", "100755", oldobject, newobject, "M",
+        take(GitPath.parseC("tools/check.sh")))
+      val protectedpaths = Vector("src/accepted", "docs/phase/current.md")
+      val document = GitTreeChange("100644", "100644", oldobject, newobject, "M",
+        take(GitPath.parseC("docs/phase/current.md")))
+
+      When("the accepted predecessor verifier classifies the rows alongside a protected document edit")
+      val classified = GoalPhaseRepairPlanningContinuation.protectedPredecessorChangesC(
+        Vector(gitlink, executable, document), protectedpaths)
+
+      Then("the protected document still requires assessment")
+      take(classified) shouldBe Vector(document)
+
+      When("a path overlaps protected inputs or a Git entry lacks proof of a same-mode modification")
+      val refused = Vector(
+        gitlink -> Vector("references"),
+        gitlink -> Vector("references/guide"),
+        executable -> Vector("tools/check.sh/detail"),
+        gitlink.copy(oldMode = "000000", oldBlob = None, status = "A") -> protectedpaths,
+        gitlink.copy(newMode = "000000", newBlob = None, status = "D") -> protectedpaths,
+        executable.copy(newMode = "100644") -> protectedpaths,
+        gitlink.copy(newMode = "120000", status = "T") -> protectedpaths,
+        gitlink.copy(oldMode = "120000", newMode = "120000") -> protectedpaths,
+        executable.copy(newBlob = None) -> protectedpaths,
+        gitlink.copy(newBlob = oldobject) -> protectedpaths)
+
+      Then("the strict verifier reports those entries as unsupported")
+      refused.foreach { (change, paths) =>
+        val result = GoalPhaseRepairPlanningContinuation.protectedPredecessorChangesC(Vector(change), paths)
+        result.isSuccess shouldBe false
+        result.toString should include ("Intervening commit has an unsupported source change: " + change.path.value)
+      }
+      GoalPhaseRepairPlanningContinuation.protectedSourceChangesC(Vector(gitlink), protectedpaths).isSuccess shouldBe false
+      GoalPhaseRepairPlanningContinuation.protectedSourceChangesC(Vector(executable), protectedpaths).isSuccess shouldBe false
+    }
+
     "admit only the retained document Plan revision across an accepted Step's Git gap" in {
       Given("a Phase document committed after adoption to record the next Plan revision")
       val plan = O.Plan("fixture-plan", "1", "fixture-phase", "fixture-repository", Vector(
@@ -618,6 +660,9 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         Given("a native Phase with an already adopted design and typed Git and Compile")
         val root = new_review_root("strategy-history-" + scenario)
         val repository = root.resolve("repository")
+        val git = Vector("-C", repository.toString)
+        val gitlink = "references/guide"
+        val executable = "tools/check.sh"
         var session = ""
         var reviewed = Option.empty[V.GoalPhaseAdvanceResult]
         var frontier = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
@@ -625,6 +670,7 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         var parent = Option.empty[O.Snapshot]
         var firstimpact = Option.empty[String]
         var earlier = Vector.empty[(String, String)]
+        var closedhead = Option.empty[String]
         def _commit_input_(inputs: (String, String)*): Unit = {
           inputs.foreach { (path, content) =>
             val file = repository.resolve(path)
@@ -652,6 +698,18 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           if (Set("narrative", "checklist")(scenario))
             _commit_input_("docs/phase/phase-current.md" -> "# Current Phase\n",
               "docs/phase/phase-current-checklist.md" -> "- [ ] item: Pending work\n")
+          if (scenario == "code") {
+            val initial = episode.observation().head
+            Files.createDirectories(repository.resolve(gitlink))
+            val script = repository.resolve(executable)
+            Files.createDirectories(script.getParent)
+            Files.writeString(script, "#!/bin/sh\n# Initial fixture script\n")
+            script.toFile.setExecutable(true, false) shouldBe true
+            take(_run_setup_command_(git ++ Vector("update-index", "--add", "--cacheinfo", s"160000,$initial,$gitlink")))
+            take(_run_setup_command_(git ++ Vector("add", "--chmod=+x", "--", executable)))
+            take(_run_setup_command_(git ++ Vector("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+              "commit", "-m", "Establish independent Git entries")))
+          }
           session = episode.start()
           (1 until _closing_ordinal).foreach { ordinal =>
             val issued = episode.advance(session)
@@ -671,6 +729,26 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
               "docs/journal/2026/12/2026-12-15-session-reconstruction.md" -> "# Session reconstruction\n")
             _commit_input_("docs/phase/phase-future.md" -> "# Future Phase\n")
           } else if (scenario == "code") {
+            When("an intervening commit updates the independent gitlink and executable after the accepted prefix")
+            val before = episode.observation()
+            Files.writeString(repository.resolve(executable), "#!/bin/sh\n# Updated fixture script\n")
+            take(_run_setup_command_(git ++ Vector("update-index", "--cacheinfo", s"160000,${before.head},$gitlink")))
+            take(_run_setup_command_(git ++ Vector("add", "--chmod=+x", "--", executable)))
+            take(_run_setup_command_(git ++ Vector("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+              "commit", "-m", "Update independent Git entries")))
+            val after = episode.observation()
+
+            Then("the typed tree delta records both as same-mode modifications with distinct object IDs")
+            episode.native.prepare(call => for {
+              oldtree <- GitObjectId.parseC(before.tree)
+              newtree <- GitObjectId.parseC(after.tree)
+              delta <- WorkflowManagedProcessExecution.executeGitC(call.core, GitOperation.TreeChanges(oldtree, newtree)).flatMap(_.valueC)
+            } yield {
+              delta.map(change => (change.path.value, change.status, change.oldMode, change.newMode)).toSet shouldBe
+                Set((gitlink, "M", "160000", "160000"), (executable, "M", "100755", "100755"))
+              delta.forall(change => change.oldBlob.nonEmpty && change.newBlob.nonEmpty && change.oldBlob != change.newBlob) shouldBe true
+              ()
+            })
             val source = "src/main/scala/CompileConsumer.scala"
             _merge_input_(episode.observation().branch,
               source -> (Files.readString(repository.resolve(source)) + "\n// Separate code change\n"))
@@ -706,6 +784,7 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           stopped.isSuccess shouldBe false
           stopped.toString should include ("goal-step-commit-recorded:step-3")
           val closed = episode.observation()
+          closedhead = Some(closed.head)
           val retained = episode.current(session)
           val git = Vector("-C", repository.toString)
           take(_run_setup_command_(git ++ Vector("replace", parent.get.head, earlier.last._2)))
@@ -745,6 +824,7 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             completed.last.commit.tree shouldBe reviewed.get.work.flatMap(_.candidate).get.tree
             completed.last.review shouldBe Some(acceptedref)
             episode.observation().head shouldBe completed.last.commit.identity
+            closedhead.foreach(identity => completed.last.commit.identity shouldBe identity)
             implementation = Some(next)
           } else {
             val ready = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",

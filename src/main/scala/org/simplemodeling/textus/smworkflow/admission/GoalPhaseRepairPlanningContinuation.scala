@@ -10,7 +10,10 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 
-/** History boundaries for retained diagnostics and accepted Steps. */
+/** History boundaries for retained diagnostics and accepted Steps.
+  * @since   Dec. 14, 2026
+  * @version Dec. 30, 2026
+  */
 private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
@@ -139,7 +142,7 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
         files <- _changes_c(core, parent.tree, next.tree)
         _ <- if (files.isEmpty == (parent.tree == next.tree)) Consequence.unit
           else F.invalid("Step strategy history has a contradictory Git tree delta")
-        protectedfiles <- protectedSourceChangesC(files, protectedinputs)
+        protectedfiles <- protectedPredecessorChangesC(files, protectedinputs)
         applicable = adoptedrevisions.filter(revision =>
           value.candidateRevision.exists(revision.adoptedAt <= _) && !used(revision.adoptedAt))
         adopted <- _adopted_source_change_c(core, files, protectedinputs, applicable)
@@ -227,6 +230,16 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       value.getBytes(StandardCharsets.UTF_8).toVector == blob.bytes).map(Consequence.success)
       .getOrElse(F.invalid("Adopted Phase document requires complete UTF-8 Git text"))
   } yield text
+
+  private[admission] def protectedPredecessorChangesC(files: Vector[GitTreeChange],
+    protectedPaths: Vector[String]): Consequence[Vector[GitTreeChange]] = {
+    val remaining = files.filterNot(change =>
+      change.status == "M" && change.oldMode == change.newMode &&
+        (change.newMode == "160000" || change.newMode == "100755") &&
+        change.oldBlob.nonEmpty && change.newBlob.nonEmpty && change.oldBlob != change.newBlob &&
+        _disjoint(change.path.value, protectedPaths))
+    protectedSourceChangesC(remaining, protectedPaths)
+  }
 
   private[admission] def protectedSourceChangesC(files: Vector[GitTreeChange],
     protectedPaths: Vector[String]): Consequence[Vector[GitTreeChange]] =

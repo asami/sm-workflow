@@ -106,6 +106,10 @@ against its first parent, including the result of a merge. The first-parent
 chain must reach the preceding accepted tip. If the retained candidate proof
 reached that tip through a secondary parent, the runtime separately observes
 the bounded first-parent chain. Disjoint regular-file changes qualify.
+An intervening modification of a gitlink or an executable file also qualifies
+when the path is disjoint from protected inputs, both Git object IDs are present
+and distinct, and the mode stays `160000` or `100755` respectively. The runtime
+uses the recorded object IDs for gitlinks without traversing their targets.
 The runtime assesses the complete interval before permitting advisory design
 for readable history with protected changes. Advisory design requires the
 exact clean committed Step base. Each affected commit binds the actual first
