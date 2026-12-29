@@ -174,9 +174,12 @@ private[smworkflow] object WorkflowAiDispatch {
   val reviewRoutingCapability = "textus-ai.work-routing.v1"
 
   def selectedSupportsReviewRouting(core: ActionCall.Core, runner: AiRunner): Boolean =
+    selectedSupportsCapability(core, runner, reviewRoutingCapability)
+
+  private[admission] def selectedSupportsCapability(core: ActionCall.Core, runner: AiRunner, capability: String): Boolean =
     _selected_socket(core, runner).exists { socket =>
       val members = socket.spiMembers.filter(member => member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef])
-      members.size == 1 && members.head.metadata.capabilities.contains(reviewRoutingCapability)
+      members.size == 1 && members.head.metadata.capabilities.contains(capability)
     }
 
   /** Whether the selected service asks the workflow about each answer before it chooses the next route. */
@@ -415,7 +418,7 @@ private[smworkflow] object WorkflowAiDispatch {
     if (code.isEmpty) "answer-not-admitted" else code
   }
 
-  private def _evaluation_property_of(judge: Judge): Property = {
+  private[admission] def evaluationProperty(judge: Judge): Property = {
     val carrier = new Function[Record, Json] {
       def apply(record: Record): Json = judge(record) match {
         case Judgement.Accepted => Json.obj("disposition" -> "accepted".asJson)
@@ -837,7 +840,7 @@ private[smworkflow] object WorkflowAiDispatch {
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
       intent.reviewRouting.toVector.flatMap(value => Vector(
         "workPurpose" -> value.purpose.wire.asJson, "executionClass" -> value.executionClass.wire.asJson,
-        "independenceRequired" -> Json.True, "claudeAllowed" -> Json.False)) ++
+        "independenceRequired" -> Json.True)) ++
       target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
       Option.when(intent.verifiedFreeOnly)("routingPolicy" -> "verified-free-v1".asJson) ++
       intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
@@ -857,7 +860,7 @@ private[smworkflow] object WorkflowAiDispatch {
       metadata = Map("ai.task.contract" -> contract, "ai.task.generic" -> Json.obj(fields*).noSpaces),
       properties = Vector(Property("textus-ai.generic-dispatch.encoder", supplier, None)) ++
         intent.continuationExchange.toVector.map(value => Property("textus-ai.generic-dispatch.continuation-exchange", value, None)) ++
-        judge.toVector.map(_evaluation_property_of))
+        judge.toVector.map(evaluationProperty))
     executeRecordC(runner, request).flatMap { response =>
       val metadata = response.metadata
       val disposition = metadata.get("ai.task.disposition")
@@ -1006,7 +1009,8 @@ private[smworkflow] object WorkflowAiDispatch {
 
   /** A completed result is admitted only for the active, identity-bound route
     * and the producer receipt must agree with the returned execution facts. */
-  def phaseReceiptValid(metadata: Map[String, String], request: String, work: String, model: Option[String]): Boolean =
+  def phaseReceiptValid(metadata: Map[String, String], request: String, work: String, model: Option[String],
+    allowClaude: Boolean = false): Boolean =
     metadata.get("ai.task.route_attempts").flatMap(raw => io.circe.parser.parse(raw).toOption).exists { json =>
       val cursor = json.hcursor
       val active = cursor.get[String]("active_attempt_id").toOption
@@ -1016,7 +1020,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val entriesValid = ids.size == entries.size && ids.forall(id => id.nonEmpty && id == id.trim && !id.exists(_.isControl)) &&
         ids.distinct.size == ids.size && entries.forall { entry =>
           val item = entry.hcursor
-          item.get[String]("route").toOption.exists(_provider_routes) &&
+          item.get[String]("route").toOption.exists(route => _provider_routes(route) || (allowClaude && route == "claude-cli")) &&
             item.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
         }
       entriesValid && cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
@@ -1035,8 +1039,9 @@ private[smworkflow] object WorkflowAiDispatch {
               (route.contains("openai-daily") && provider.contains("openai") && basis.contains("verified-daily-reservation")) ||
               (route.contains("openai-complimentary-monthly") && provider.contains("openai") &&
                 basis.contains("verified-promotional-credit-reservation")) ||
-              (route.contains("openai-prepaid-credit") && provider.contains("openai") &&
-                basis.contains("provider-prepaid-balance")))
+              (!allowClaude && route.contains("openai-prepaid-credit") && provider.contains("openai") &&
+                basis.contains("provider-prepaid-balance")) ||
+              (allowClaude && route.contains("claude-cli") && provider.contains("claude-code") && basis.isEmpty))
         }
     }
   enum DecisionSource(val wire: String) {

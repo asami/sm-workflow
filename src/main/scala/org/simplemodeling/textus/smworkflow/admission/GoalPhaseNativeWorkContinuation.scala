@@ -7625,6 +7625,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val codexonly = cursor.reissuedUnknownReview.isEmpty && cursor.dailyReviewRetry.isEmpty &&
           !NativeReviewAttempt.automaticReissue(cursor.from) && WorkflowAiDispatch.selectsCodexOnlyReview(core)
         if (block.nonEmpty || codexonly || cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty ||
+            _core_review_runner(core).nonEmpty ||
             !_is_review_kind(semantic.key.kind.toString))
           _start_single_native_review_c(source, cursor, semantic, core, block, codexonly)
         else _start_grouped_review_c(source, cursor, semantic, core).flatMap {
@@ -7632,6 +7633,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case None => _start_single_native_review_c(source, cursor, semantic, core, None)
         }
       }
+
+    private def _core_review_runner(core: ActionCall.Core): Option[org.goldenport.cncf.spi.ai.runner.AiRunner] =
+      WorkflowAiDispatch.selectTypedRunner(core).toOption.map(_._1).filter(GoalPhaseCoreReview.available(core, _))
 
     private def _claude_review_program(core: ActionCall.Core, prompt: String, packet: String,
       route: WorkflowAiDispatch.RouteProperties = ClaudeCode.reviewRoute): Either[String, String] = for {
@@ -7897,14 +7901,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       prepared = captured.copy(input = chosenInput, work = captured.work.copy(current = chosenOrder))
       order <- _work_order_c(prepared)
       initialBinding <- NativeReviewAttempt.bindingC(cursor.from, prepared.input, order)
+      coreRoute = choice.nonEmpty && block.isEmpty && cursor.reissuedUnknownReview.isEmpty && cursor.dailyReviewRetry.isEmpty &&
+        !NativeReviewAttempt.automaticReissue(cursor.from) && _core_review_runner(core).nonEmpty
       prepaid = if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
         _review_retry_prepaid(cursor, None)
-        else Option.when(!codexonly && selection.toOption.exists(_._2) && WorkflowAiDispatch.ordinaryPhasePrepaid(core))(true)
+        else Option.when(!coreRoute && !codexonly && selection.toOption.exists(_._2) && WorkflowAiDispatch.ordinaryPhasePrepaid(core))(true)
       evidenceenabled <- GoalPhaseApiReview.evidenceSelectionC(core)
       originalreview = cursor.reissuedUnknownReview.orElse(cursor.dailyReviewRetry)
       unselectedBinding = initialBinding.copy(prepaidRouting = prepaid,
         reviewRouting = originalreview.fold(initialBinding.reviewRouting)(_.value.binding.reviewRouting),
-        selectedEvidence = Option.when(evidenceenabled)(true))
+        selectedEvidence = Option.when(evidenceenabled)(true), coreRouting = Option.when(coreRoute)(true))
       _ <- if (unselectedBinding.usesPrepaidRouting && !selection.toOption.exists(_._2))
         Consequence.configurationInvalid("Retained prepaid native review requires the typed phase provider runner")
       else Consequence.unit
@@ -7933,11 +7939,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       oversized = input.left.exists(value => NativeReviewAttempt.packageOversizedOutcome(Some(value)))
       claudeRoute = ClaudeCode.routeOfReview(oversized)
-      largePacket <- if (oversized && correction.isEmpty && independent && selection.toOption.exists(_._2) &&
+      coreLimit = GoalPhaseCoreReview.largeLimit
+      coreLarge = WorkflowAiDispatch.RouteProperties(GoalPhaseCoreReview.largeCapability, 0, coreLimit,
+        None, true, WorkflowAiDispatch.RouteBilling.Subscription)
+      coreLargeInput <- if (coreRoute && oversized)
+        _prepared_review_input_c(prepared, unselectedBinding, core, selection, claude = true, large = Some(coreLarge)).map(Some(_))
+        else Consequence.success(None)
+      largePacket <- if (!coreRoute && oversized && correction.isEmpty && independent && selection.toOption.exists(_._2) &&
           cursor.reissuedUnknownReview.isEmpty && cursor.dailyReviewRetry.isEmpty)
         _prepared_review_input_c(prepared, unselectedBinding, core, selection, claude = true, large = Some(claudeRoute)).map(_.packet)
         else Consequence.success(packet)
-      claude = if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
+      claude = if (coreRoute || cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
         Left("retained-review-route-excludes-claude")
       else if (!independent) Left("independent-disposition-unavailable")
       else if (!selection.toOption.exists(_._2)) Left("claude-review-requires-phase-provider-runner")
@@ -7951,7 +7963,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         program <- _claude_review_program(core, prompt, text, claudeRoute)
       } yield program
       binding = unselectedBinding.copy(claudeProgram = claude.toOption,
-        verifiedFreePolicy = Option.when(!codexonly && !unselectedBinding.usesPrepaidRouting && selection.toOption.exists(_._2))(true))
+        verifiedFreePolicy = Option.when(coreRoute ||
+          (!codexonly && !unselectedBinding.usesPrepaidRouting && selection.toOption.exists(_._2)))(true))
       _ <- if (NativeReviewAttempt.automaticReissue(cursor.from) &&
           (choice.isEmpty || !NativeReviewAttempt.automaticReissueBinding(binding)))
         Consequence.configurationInvalid("Automatic daily review reissue requires the typed phase provider runner and an eligible API review selection")
@@ -7961,7 +7974,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else Consequence.unit
       limit <- GoalPhaseApiReview.packageLimitC(core)
       // The complete plan of a divided review is known and kept before its first send.
-      divided <- reviewinput.evidence.filter(_ => oversized && selection.exists(_._2)) match {
+      divided <- reviewinput.evidence.filter(_ => !coreRoute && oversized && selection.exists(_._2)) match {
         case None => Consequence.success(None)
         case Some(evidence) => GoalPhaseApiReview.splitTokensC(core).flatMap(tokens => if (tokens == 0) Consequence.success(None)
           else if (!ClaudeCode.ReviewStore.storage(d.configuration.workflowStore.name, d.continuations).exists(WorkflowEvidenceSplit.Store.available(core, _)))
@@ -7969,7 +7982,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else evidence.splitC(limit, tokens).map(Some(_)))
       }
       planned = divided.map(_.fold(reason => io.circe.Json.obj("refused" -> io.circe.Json.fromString(reason)), value => WorkflowEvidenceSplit.record(value.split)))
-      initial = NativeReviewAttempt.Attempt(binding, None, planned.map(WorkflowEvidenceSplit.recorded(reviewinput.decision, _)).orElse(reviewinput.decision))
+      initial = NativeReviewAttempt.Attempt(binding, None, planned.map(WorkflowEvidenceSplit.recorded(reviewinput.decision, _))
+        .orElse(coreLargeInput.flatMap(_.decision)).orElse(reviewinput.decision))
       intended <- NativeReviewAttempt.saveC(source, d.configuration, core, cursor.from, initial)
       evidence = intended.identity.value + "@" + intended.revision.value
       opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, binding.step.getOrElse(binding.phase),
@@ -7982,7 +7996,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       joining = rounds.flatMap(_.joining).map(_.copy(correction = correction))
       send = joining.orElse(input.toOption.map((_, requireacceptance, criteria, text) =>
         ReviewSend(text, limit, requireacceptance, criteria, reviewinput.selected, correction)))
-      observed = rounds.flatMap(_.stop).map(value => (value, None, None)).orElse(send.map { value =>
+      coreSend = coreLargeInput match {
+        case None => send
+        case Some(large) => large.packet.toOption.flatMap { case (_, text, _) => for {
+          (_, required) <- GoalPhaseApiReview.nativeReviewPrompt(text, coreLimit, ceiling = coreLimit).toOption
+          criteria <- GoalPhaseApiReview.coverageCriteria(text)
+        } yield ReviewSend(text, coreLimit, required, criteria, large.selected) }
+      }
+      coreFirst <- if (coreRoute) (coreSend, _core_review_runner(core)) match {
+        case (Some(value), Some(runner)) => _core_first_review_c(source, intended, binding, value, limit, core, runner).map(Some(_))
+        case _ => Consequence.success(Some(CoreReviewRound(NativeReviewAttempt.skipped("core-review-not-started"))))
+      } else Consequence.success(None)
+      observed = coreFirst.map(value => (value.outcome, None, None)).orElse(
+        rounds.flatMap(_.stop).map(value => (value, None, None))).orElse(send.map { value =>
         GoalPhaseRepairExecutionLog.withProviderDispatch(core, opportunity, binding.continuation, binding.attempt, evidence,
           value.prompt().fold(0L)(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong), Some(limit.toLong)) {
           _first_review_round(binding, value, core, selection, exchange)
@@ -8003,7 +8029,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ = if (!kept) _review_provider_outcome(core, opportunity, NativeReviewAttempt.answering(binding, answered), answered, resultref)
       _ = if (NativeReviewAttempt.packageOversizedOutcome(Some(outcome)))
         _oversized_review_events(core, opportunity, binding, outcome, resultref, claude)
-      else if (input.isLeft && rounds.isEmpty)
+      else if (!coreRoute && input.isLeft && rounds.isEmpty)
         GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
           outcome.reason, Some(resultref), block, outcome.receipt.map(_.facts))
       else _review_provider_outcome(core, opportunity, NativeReviewAttempt.answering(binding, outcome), outcome, resultref)
@@ -8012,6 +8038,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       followup <- NativeReviewAttempt.followupIntent(firstValue).fold(F.invalid, Consequence.success)
       followupSaved <- NativeReviewAttempt.saveFollowupC(source, d.configuration, core, first, saved, followup)
       followupOutcome <- if (outcome.status != "context-request") Consequence.success(NativeReviewAttempt.skippedFollowup(outcome))
+        else if (coreRoute) (coreFirst, coreSend, reviewinput.request, _core_review_runner(core)) match {
+          case (Some(previous), Some(value), Some(request), Some(runner)) =>
+            _core_evidence_review_c(source, followupSaved, binding, prepared.input, request.workResource,
+              value, previous, limit, core, runner)
+          case _ => Consequence.success(NativeReviewAttempt.skipped("followup-evidence-unavailable"))
+        }
         else (send, reviewinput.request, selection) match {
           case (Some(value), Some(request), Right(_)) =>
             _evidence_review_round(binding, prepared.input, request.workResource, value, outcome, core, selection,
@@ -8135,6 +8167,86 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
     private type ReviewSelection = Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)]
     private type NewExchange = String => Option[WorkflowAiDispatch.ContinuationExchange]
+
+    private final case class CoreReviewRound(outcome: NativeReviewAttempt.Outcome,
+      sent: Option[(String, GoalPhaseCoreReview.Entry, GoalPhaseReviewRouteAdmission.Effect)] = None)
+
+    private def _core_first_review_c(source: F.Session, checkpoint: InstanceRecord, binding: NativeReviewAttempt.Binding,
+      send: ReviewSend, limit: Int, core: ActionCall.Core, runner: org.goldenport.cncf.spi.ai.runner.AiRunner): Consequence[CoreReviewRound] =
+      GoalPhaseApiReview.nativeReviewPrompt(send.packet, send.limit, ceiling = send.limit).toOption match {
+        case Some((prompt, _)) => _core_send_review_c(source, checkpoint, binding, send, prompt, limit, core, runner)
+        case None => Consequence.success(CoreReviewRound(NativeReviewAttempt.skipped("core-review-not-started")))
+      }
+
+    private def _core_send_review_c(source: F.Session, checkpoint: InstanceRecord, binding: NativeReviewAttempt.Binding,
+      send: ReviewSend, prompt: String, limit: Int, core: ActionCall.Core, runner: org.goldenport.cncf.spi.ai.runner.AiRunner,
+      continuation: Option[GoalPhaseReviewRouteAdmission.Continuation] = None, prior: Option[GoalPhaseCoreReview.Entry] = None,
+      retainedSource: Option[String] = None): Consequence[CoreReviewRound] = {
+      val noSend = CoreReviewRound(NativeReviewAttempt.skipped("core-review-not-started"))
+      val route = for { storage <- _suspended_review_policy; routing <- binding.reviewRouting } yield (storage, routing)
+      route.fold(Consequence.success(noSend)) { (storage, routing) =>
+        val localContinuation = continuation.filter(_.route == "local-ollama")
+        val request = GoalPhaseReviewRouteAdmission.Request(GoalPhaseReviewRouteAdmission.Work(
+          binding.session, binding.continuation, binding.candidate.tree, binding.revision.toString),
+          localContinuation.fold(binding.attempt)(_.request), continuation)
+        val expected = NativeReviewAttempt.Expected(send.requireAcceptance, Some(send.criteria),
+          Some(send.packet), retainedSource, send.resolvable)
+        val schema = GoalPhaseApiReview.packageReviewSchema(send.packet)
+        GoalPhaseCoreReview.wireC(request, routing, prompt, send.criteria, binding.checksReceipt, schema)
+          .map(Some(_)).recoverWith(_ => Consequence.success(None)).flatMap {
+          case None => Consequence.success(noSend)
+          case Some(wire) =>
+            wire.entry(limit, prior).filter(entry => entry != GoalPhaseCoreReview.Entry.Large ||
+              WorkflowAiDispatch.selectedSupportsCapability(core, runner, GoalPhaseCoreReview.largeCapability)) match {
+              case None => Consequence.success(noSend)
+              case Some(entry) =>
+                val store = GoalPhaseReviewRouteAdmission.managed(core, storage)
+                val current = () => F.sessionC(source.current.identity.value, d, definition, core)
+                  .map(_.current.revision == checkpoint.revision)
+                val judge = NativeReviewAttempt.judge(binding, expected, lastRound = prior.nonEmpty)
+                val result = try GoalPhaseCoreReview.executeC(runner, wire, entry, limit, store, current, judge)(using core.executionContext)
+                  catch { case NonFatal(_) => F.invalid("AI Core review result is unconfirmed") }
+                result match {
+                  case Consequence.Success((response, effect)) =>
+                    val verified = NativeReviewAttempt.coreObservation(binding, response, effect, expected, localContinuation.nonEmpty)
+                    val outcome = if (prior.nonEmpty && verified.status == "context-request")
+                      NativeReviewAttempt.Outcome("terminated-failure", "provider-terminal-failure", verified.receipt)
+                      else verified
+                    Consequence.success(CoreReviewRound(outcome, effect.map(value => (prompt, entry, value))))
+                  case Consequence.Failure(_) =>
+                    Consequence.success(CoreReviewRound(NativeReviewAttempt.Outcome("uncertain", "provider-result-unconfirmed")))
+                }
+              }
+        }
+      }
+    }
+
+    private def _core_evidence_review_c(source: F.Session, checkpoint: InstanceRecord, binding: NativeReviewAttempt.Binding,
+      input: S.Request, resource: String, send: ReviewSend, first: CoreReviewRound, limit: Int, core: ActionCall.Core,
+      runner: org.goldenport.cncf.spi.ai.runner.AiRunner): Consequence[NativeReviewAttempt.Outcome] =
+      first.sent.filter(_._3.disposition == "needs-evidence").fold(
+        Consequence.success(NativeReviewAttempt.skipped("followup-evidence-unavailable"))) { (original, entry, effect) =>
+        val request = NativeReviewAttempt.followupRequestId(binding)
+        val continuation = GoalPhaseReviewRouteAdmission.Continuation(binding.attempt, effect.attempt, effect.route,
+          effect.model, request)
+        val ceiling = if (entry == GoalPhaseCoreReview.Entry.Large) GoalPhaseCoreReview.largeLimit else limit
+        val outcome = first.outcome
+        def _measure_(material: Either[String, String]): Either[String, NativeReviewAttempt.FollowupSend] =
+          NativeReviewAttempt.measuredFollowup(outcome, material, original, ceiling, retainedByProvider = false,
+            ceiling = ceiling)
+        val exact = if (outcome.missingSource.nonEmpty)
+          NativeReviewAttempt.prepareSourceFollowupC(core, binding, input, outcome, resource, send.packet, ceiling).map(_measure_)
+        else if (outcome.missingItems.nonEmpty)
+          Consequence.success(NativeReviewAttempt.prepareItemsFollowup(binding, input, outcome, resource, send.packet,
+            send.prepared, original, ceiling, retainedByProvider = false, ceiling = ceiling))
+        else Consequence.success(_measure_(NativeReviewAttempt.prepareCheckFollowup(binding, input, outcome, resource,
+          send.packet, Vector.empty, ceiling, Some(core))))
+        exact.flatMap {
+          case Left(reason) => Consequence.success(NativeReviewAttempt.skipped(reason))
+          case Right(value) => _core_send_review_c(source, checkpoint, binding.copy(attempt = request),
+            send, value.prompt, limit, core, runner, Some(continuation), Some(entry), Some(value.material)).map(_.outcome)
+        }
+      }
 
     /** The first round. An unusable request for evidence goes back once with the reason. */
     private def _first_review_round(binding: NativeReviewAttempt.Binding, send: ReviewSend, core: ActionCall.Core,
@@ -8560,7 +8672,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield result
 
     private def _suspended_review_eligible(plan: Prepared): Boolean =
-      plan.nativeReview.exists(_.value.outcome.exists(NativeReviewAttempt.packageNonstart))
+      plan.nativeReview.exists(value => !value.value.binding.usesCoreRouting && value.value.outcome.exists(NativeReviewAttempt.packageNonstart))
 
     private def _suspended_review_scope_c(plan: Prepared, core: ActionCall.Core):
       Consequence[GoalPhaseSuspendedReviewRoute.Scope] = for {

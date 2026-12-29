@@ -5,6 +5,7 @@
  */
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.Json
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.cli.RunMode
@@ -363,6 +364,119 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
   }
 
   "The shared AI encoding boundary" should {
+    "route the exact encoded WorkOrder at the inclusive byte boundaries" in {
+      Given("a review WorkOrder with an output shape and issued candidate")
+      val request = GoalPhaseReviewRouteAdmission.Request(
+        GoalPhaseReviewRouteAdmission.Work("fixture-session", "fixture-work", "fixture-candidate", "17"), "fixture-request")
+      val routing = WorkflowAiThinkingPolicy.nativeReviewRouting(WorkKind.ReviewPhase)
+      val schema = Record.dataAuto("type" -> "object")
+      def _work_(prompt: String) = GoalPhaseCoreReview.wireC(request, routing, prompt, Vector("AC-01"), "checks", schema)
+        .toOption.get
+      val cap = reviewMaximumBytes
+      val exact = _work_("a" * (cap - _work_("").boundedBytes))
+      val crossed = _work_("a" * (cap - _work_("").boundedBytes - 2) + "証")
+
+      When("the encoded WorkOrder fits at the boundary or gains one UTF-8 byte")
+      exact.boundedBytes shouldBe cap
+      crossed.boundedBytes shouldBe cap + 1
+
+      Then("both routes use the same WorkOrder, and their exact limits cannot authorize a route switch during follow-up")
+      exact.entry(cap, None) shouldBe Some(GoalPhaseCoreReview.Entry.Bounded)
+      crossed.entry(cap, None) shouldBe Some(GoalPhaseCoreReview.Entry.Large)
+      crossed.entry(cap, Some(GoalPhaseCoreReview.Entry.Bounded)) shouldBe None
+      exact.entry(cap, Some(GoalPhaseCoreReview.Entry.Large)) shouldBe Some(GoalPhaseCoreReview.Entry.Large)
+      exact.entry(cap - 1, None) shouldBe Some(GoalPhaseCoreReview.Entry.Large)
+      val escaped = _work_("\"" * cap)
+      escaped.largeBytes should be > escaped.boundedBytes
+      escaped.entry(cap, None) shouldBe None
+      io.circe.parser.parse(exact.text).toOption.get.hcursor.get[String]("candidateIdentity") shouldBe Right("fixture-candidate")
+      io.circe.parser.parse(exact.text).toOption.get.hcursor.downField("outputShape").focus shouldBe Some(exact.shape)
+    }
+
+    "admit an external review effect once and keep the exact route through its evidence round" in {
+      Given("an issued review and a store with unique admission keys")
+      import GoalPhaseReviewRouteAdmission.{Continuation, Request, Store, Work, callback}
+      val review = Work("fixture-session", "fixture-work", "fixture-tree", "17")
+      val rows = scala.collection.mutable.Map.empty[String, Json]
+      val store = new Store {
+        def loadC(key: String): Consequence[Option[Json]] = Consequence.success(rows.get(key))
+        def createC(key: String, record: Json): Consequence[Unit] = rows.synchronized {
+          if (rows.contains(key)) Consequence.stateConflict("existing reservation")
+          else {
+            rows(key) = record
+            Consequence.unit
+          }
+        }
+      }
+      var current = true
+      val initial = Request(review, "fixture-request")
+      def _admit_(request: Request, route: String, attempt: String): Json = Json.obj(
+        "contract" -> Json.fromString("textus-ai.review-state-owner.v1"),
+        "operation" -> Json.fromString("admit"), "request_id" -> Json.fromString(request.identity),
+        "work_identity" -> Json.fromString(request.work.work), "candidate_identity" -> Json.fromString(request.work.candidate),
+        "candidate_revision" -> Json.fromString(request.work.revision), "route" -> Json.fromString(route),
+        "model" -> Json.fromString("fixture-model"), "attempt_id" -> Json.fromString(attempt),
+        "evidence_continuation" -> request.continuation.fold(Json.Null)(value => Json.fromString(value.reference)))
+      def _observe_(message: Json, disposition: String): Json = message.mapObject(_.add("operation", Json.fromString("observe"))
+        .add("disposition", Json.fromString(disposition)).add("receipt", Json.Null))
+      def _owner_(request: Request) = callback(request, store, () => Consequence.success(current))
+      val a = _admit_(initial, "openai-daily", "attempt-a")
+      val b = _admit_(initial, "openai-complimentary-monthly", "attempt-b")
+      val owner = _owner_(initial)
+
+      When("one candidate is denied before send and the next requests evidence")
+      owner.apply(a.noSpaces) shouldBe """{"admitted":true}"""
+      owner.apply(a.noSpaces) shouldBe """{"admitted":false}"""
+      owner.apply(b.noSpaces) shouldBe """{"admitted":false}"""
+      owner.apply(_observe_(a, "not-started").noSpaces) shouldBe """{"recorded":true}"""
+      owner.apply(_admit_(initial, "openai-complimentary-monthly", "attempt-a").noSpaces) shouldBe
+        """{"admitted":false}"""
+      owner.apply(b.noSpaces) shouldBe """{"admitted":true}"""
+      owner.apply(_observe_(b, "needs-evidence").noSpaces) shouldBe """{"recorded":true}"""
+
+      Then("only the issued continuation on the same route is admitted and a late receipt does not release it")
+      val next = Request(review, "fixture-followup", Some(Continuation(initial.identity, "attempt-b",
+        "openai-complimentary-monthly", "fixture-model", "fixture-evidence")))
+      val followup = _owner_(next)
+      val sameRoute = _admit_(next, "openai-complimentary-monthly", "attempt-c")
+      val crossed = next.copy(continuation = next.continuation.map(_.copy(route = "claude-cli")))
+      _owner_(crossed).apply(_admit_(crossed, "claude-cli", "attempt-c").noSpaces) shouldBe """{"admitted":false}"""
+      followup.apply(_admit_(next, "claude-cli", "attempt-crossed").noSpaces) shouldBe """{"admitted":false}"""
+      followup.apply(sameRoute.mapObject(_.add("candidate_revision", Json.fromString("18"))).noSpaces) shouldBe
+        """{"admitted":false}"""
+      current = false
+      followup.apply(sameRoute.noSpaces) shouldBe """{"admitted":false}"""
+      current = true
+      followup.apply(sameRoute.noSpaces) shouldBe """{"admitted":true}"""
+      followup.apply(_observe_(sameRoute, "uncertain").noSpaces) shouldBe """{"recorded":true}"""
+      current = false
+      followup.apply(_observe_(sameRoute, "completed").noSpaces) shouldBe """{"recorded":true}"""
+      current = true
+      followup.apply(_admit_(next, "openai-complimentary-monthly", "attempt-d").noSpaces) shouldBe """{"admitted":false}"""
+
+      val local = initial.copy(work = review.copy(work = "local-work"))
+      val localAttempt = _admit_(local, "local-ollama", "local-original")
+      val localOwner = _owner_(local)
+      localOwner.apply(localAttempt.noSpaces) shouldBe """{"admitted":true}"""
+      localOwner.apply(_observe_(localAttempt, "needs-evidence").noSpaces) shouldBe """{"recorded":true}"""
+      val localNext = local.copy(continuation = Some(Continuation(local.identity, "local-original", "local-ollama",
+        "fixture-model", "local-evidence")))
+      GoalPhaseReviewRouteAdmission.effectC(localNext, store).TAKE shouldBe None
+      val continued = _admit_(localNext, "local-ollama", "local-followup")
+      _owner_(localNext).apply(continued.noSpaces) shouldBe """{"admitted":true}"""
+      _owner_(localNext).apply(_observe_(continued, "failed").noSpaces) shouldBe """{"recorded":true}"""
+      GoalPhaseReviewRouteAdmission.effectC(local, store).TAKE.map(_.attempt) shouldBe Some("local-original")
+      GoalPhaseReviewRouteAdmission.effectC(localNext, store).TAKE.map(_.attempt) shouldBe Some("local-followup")
+      localOwner.apply(_admit_(local, "openai-daily", "attempt-forbidden").noSpaces) shouldBe """{"admitted":false}"""
+
+      val fallback = initial.copy(work = review.copy(work = "initial-local-failure"))
+      val failedLocal = _admit_(fallback, "local-ollama", "attempt-local-failed")
+      val fallbackOwner = _owner_(fallback)
+      fallbackOwner.apply(failedLocal.noSpaces) shouldBe """{"admitted":true}"""
+      fallbackOwner.apply(_observe_(failedLocal, "failed").noSpaces) shouldBe """{"recorded":true}"""
+      fallbackOwner.apply(_admit_(fallback, "openai-daily", "attempt-after-local-failed").noSpaces) shouldBe """{"admitted":true}"""
+    }
+
     "send the issued review purpose and matching class on the original request and its continuation" in {
       Given("independent Step, focused, and Phase review requests for the same candidate")
       import WorkflowAiThinkingPolicy.{ExecutionClass, ReviewPurpose, ReviewRouting, nativeReviewRouting, reviewRouting}
@@ -402,14 +516,14 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       val legacyintent = _retained_work_c(legacy, Some(ThinkingModel.IndependentTechnicalReview)).toOption.get
       dispatchC(runner, legacyintent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe true
 
-      Then("the wire preserves independent review, excludes a second Claude owner and carries the same class twice")
+      Then("the wire preserves independent review and the same class twice without a Claude selection flag")
       wires.init.zip(cases.flatMap(value => Vector(value._2, value._2))).foreach { (wire, expected) =>
         wire.get[String]("workKind") shouldBe Right("independent-review")
         wire.get[String]("workPurpose") shouldBe Right(expected._1)
         wire.get[String]("executionClass") shouldBe Right(expected._2)
         wire.get[String]("reasoning") shouldBe Right(expected._2)
         wire.get[Boolean]("independenceRequired") shouldBe Right(true)
-        wire.get[Boolean]("claudeAllowed") shouldBe Right(false)
+        wire.downField("claudeAllowed").focus shouldBe None
       }
       wires.last.downField("workPurpose").focus shouldBe None
       wires.last.downField("claudeAllowed").focus shouldBe None
