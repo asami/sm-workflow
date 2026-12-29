@@ -2359,7 +2359,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       current <- _actual_record_c
       next <- GoalPhaseNativeHistory.nextC(current, saved.record)
       bounded <- readThrough.filter(_ == saved.record).filter(_ => completedDevelopmentReconstructionPrefix(saved) &&
-        (!completedPrelaunchRejectionPrefix(saved) || next.exists(_.causation.value == GoalPhaseDevelopmentReconstruction.causation)))
+        (completedMetadataPreparationPrefix(saved) || next.exists(_.causation.value == GoalPhaseDevelopmentReconstruction.causation)))
         .fold(Consequence.success(false))(record => GoalPhaseNativeHistory.prefixC(current, record.revision).map(_ == record))
       _ <- if (current == saved.record || next.exists(_.causation.value ==
           "ordered-validation-repair-adoption:" + saved.record.revision.value) ||
@@ -2795,7 +2795,21 @@ private[smworkflow] object GoalPhaseNativeValidation {
     }
 
   private[admission] def completedDevelopmentReconstructionPrefix(saved: Saved): Boolean =
-    completedMetadataPreparationPrefix(saved) || completedPrelaunchRejectionPrefix(saved)
+    completedMetadataPreparationPrefix(saved) || completedPrelaunchRejectionPrefix(saved) ||
+      completedSuccessfulStepPrefix(saved)
+
+  /** Only an authenticated result at the end of an ordinary successful prefix
+    * can replace the validation source revision as a reconstruction frontier. */
+  private[admission] def completedSuccessfulStepPrefix(saved: Saved): Boolean =
+    continuable(saved) && saved.record.currentProgression.contains(ProgressionReference("phase.Validation")) && {
+      val p = saved.payload
+      val count = p.receipts.size
+      count > 0 && count < p.selected.size && successful(p.receipts, p.selected) &&
+        saved.record.causation.value == "ordered-validation:" + _attempt_key("result", count - 1, 0) &&
+        p.qualification.isEmpty && p.metadata.isEmpty && p.stopped.isEmpty && p.admissionFailures.isEmpty &&
+        p.uncertainties.isEmpty && p.newAttempts.isEmpty && p.sbtIntent.isEmpty &&
+        p.admissionReuse.isEmpty && p.fixCheckResumption.isEmpty && p.reviewFollowupFailure.isEmpty
+    }
 
   /** The Store has admitted the actual chain; only its missing mechanical outcome may settle. */
   private[admission] def completedFailurePending(saved: Saved): Boolean =

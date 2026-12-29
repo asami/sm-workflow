@@ -317,7 +317,7 @@ private[admission] object GoalPhaseBoundedContext {
   final case class Manifest(changed: Vector[(ChangedSource, Vector[String])], conditions: Vector[(String, Sufficiency)],
     available: Vector[Available], repeated: Vector[(String, String)], withheld: Vector[Gap] = Vector.empty)
   final case class FirstInput(candidate: Candidate, text: String, bytes: Int, budget: Budget, supplied: Vector[String],
-    manifest: Manifest, reductions: Vector[Reduction]) {
+    manifest: Manifest, reductions: Vector[Reduction], evidence: Vector[Item]) {
     def room: Int = budget.inputBytes - bytes
   }
   /** `index` holds the files that this work may read. `judged` names evidence that an admitted earlier review of the
@@ -614,7 +614,7 @@ private[admission] object GoalPhaseBoundedContext {
       val state = reduce(request.collection, items, s => _measured_(_built_(s)._2).isRight)
       val (manifest, text) = _built_(state)
       _measured_(text).map(bytes => FirstInput(request.collection.request.candidate, text, bytes, budget, state.supplied.map(_.identity),
-        manifest, state.steps))
+        manifest, state.steps, state.supplied))
     }
   }
 
@@ -646,8 +646,10 @@ private[admission] object GoalPhaseBoundedContext {
         val answered = earlier.flatMap(_.ids) ++ ids
         val rest = first.manifest.available.filterNot(a => answered.contains(a.id))
         val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get).filterNot(i => request.judged(i.identity)))
-        // The new evidence can close the gap of a condition, so all of them are judged again.
-        val judged = _judged(collection, (first.supplied ++ answered.flatMap(lines.get).flatMap(_.items)).distinct.flatMap(known.get), gaps)
+        // The new evidence can close the gap of a condition, so all of them are judged again. The evidence of the first
+        // input counts as it was sent, because one item can also serve the conditions of the repeated ones it covers.
+        val requested = answered.flatMap(lines.get).flatMap(_.items).distinct.filterNot(first.supplied.contains)
+        val judged = _judged(collection, first.evidence ++ requested.flatMap(known.get), gaps)
         val all = collection.request.requirements.map(_.identity)
         val packet = io.circe.Json.obj("candidate" -> _text(candidate.revision), "requested" -> io.circe.Json.fromValues(ids.map(_text)),
           "conditions" -> io.circe.Json.fromValues(judged.map((id, state) => io.circe.Json.obj("id" -> _text(id),

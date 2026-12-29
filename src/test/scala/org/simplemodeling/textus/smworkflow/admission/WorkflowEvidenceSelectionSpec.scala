@@ -509,6 +509,25 @@ final class WorkflowEvidenceSelectionSpec extends AnyWordSpec with Matchers with
       followupById(first.copy(text = first.text + " "), request, _candidate, ids.takeRight(1), _instructions, retained = true, rounds.init) shouldBe Left("crossed-context")
     }
 
+    "keep decided a condition whose text was sent once for two conditions" in {
+      Given("a contract for one condition that contains the contract of another, and a use that is only listed")
+      val (outer, source) = _text_item("contract", "docs/Contract.md", 8, 10)
+      val inner = outer.copy(identity = "contract:docs/Contract.md:3", serves = Vector("AC-02"),
+        fact = Fact.Excerpt(Location("docs/Contract.md", Some(Range(3, 4))),
+          LanguageText("scala", source._2.linesIterator.slice(2, 4).mkString("\n"))))
+      val (use, other) = _text_item("use", "a/Other.scala", 5, 10)
+      val conditions = Request(TaskKind.Review, _candidate, Vector("AC-01", "AC-02").map(Requirement(_, "The rule holds", Vector.empty)))
+      val request = FirstRequest(Collection(conditions, Vector(outer, inner, use), Vector.empty), Vector.empty,
+        _index(Vector(source, other)), _instructions)
+      val first = _first(request)
+      first.supplied shouldBe Vector(outer.identity)
+      _decidable(first) shouldBe true
+      When("the use is requested")
+      val answer = followupById(first, request, _candidate, first.manifest.available.map(_.id), _instructions).fold(fail(_), _.encoded)
+      Then("both conditions stay decidable")
+      GoalPhaseBoundedContext.undecided(answer) shouldBe Some(Vector.empty)
+    }
+
     "show the removed line that explains a compiler error" in {
       Given("a deleted definition, and an error in the next line")
       val files = Vector(_order -> "package sample\n\nobject Order {\n  def total(sum: Int): Int = {\n    v + sum\n  }\n}\n")
@@ -796,6 +815,7 @@ final class WorkflowEvidenceSelectionSpec extends AnyWordSpec with Matchers with
       val changes = Vector(
         "source a.scala" -> basis.copy(sources = basis.sources.updated(0, SourceState("a.scala", "blob-new"))),
         "source b.scala" -> basis.copy(sources = basis.sources.take(1)),
+        "source c.scala" -> basis.copy(sources = basis.sources :+ SourceState("c.scala", "blob-c")),
         "target" -> basis.copy(target = "other"), "source set" -> basis.copy(sourceSet = "main"),
         "compiler options" -> basis.copy(compilerOptions = "options-2"), "class path" -> basis.copy(classpath = "classpath-2"),
         "tool versions" -> basis.copy(tools = Vector(ToolVersion("scala", "3.3.9"))))

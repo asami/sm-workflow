@@ -25,7 +25,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * review are specification-owned data, never live provider acceptance.
   * @since   Nov.  3, 2026
   *  version Nov. 19, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 28, 2026
   */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -235,7 +235,7 @@ final class NativeRepositoryRequiredLintContinuationCliSpec extends AnyWordSpec 
       .replace("__COMMANDS__", root.resolve("sbt-command-lines.txt").toString.asJson.noSpaces), StandardOpenOption.APPEND)
     git(root, "-C", repository.toString, "add", "--", "src", "project/plugins.sbt", ".scalafix.conf", "build.sbt")
     if (variant == "fresh-preflight") {
-      Files.writeString(repository.resolve("project.yaml"), "validation:\n  fixCheck: true\n")
+      Files.writeString(repository.resolve("project.yaml"), "validation:\n  fixCheck: true\n  metals:\n    enabled: false\n  scalafix:\n    enabled: false\n")
       git(root, "-C", repository.toString, "add", "--", "project.yaml")
     }
     git(root, "-C", repository.toString, "commit", "-m", "Tiny ordinary Compile Test and real scalafix inputs")

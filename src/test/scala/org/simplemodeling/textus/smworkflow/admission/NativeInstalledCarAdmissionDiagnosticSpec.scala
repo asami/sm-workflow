@@ -16,7 +16,7 @@ import org.scalatest.wordspec.AnyWordSpec
   * This diagnostic neither selects an installation nor operates on a Session.
   * @since   Oct. 22, 2026
   *  version Oct. 24, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -332,7 +332,7 @@ final class NativeInstalledClaudeDiagnosticSpec extends AnyWordSpec with Matcher
       Files.isRegularFile(car) shouldBe true
       val ai = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
         .map(Path.of(_)).getOrElse(Path.of(sys.props("user.home"),
-          ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+          ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car"))
       withClue("Published AiRuntime companion CAR ") { Files.isRegularFile(ai) shouldBe true }
       val prefix = Vector(producer.resolve("bin/launcher").toString, "--classpath-file",
         producer.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class", "org.goldenport.cncf.CncfMain",

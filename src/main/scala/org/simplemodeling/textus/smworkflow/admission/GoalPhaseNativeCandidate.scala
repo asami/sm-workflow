@@ -26,7 +26,7 @@ import GoalPhaseDependencyValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -768,9 +768,12 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         dependencySourceScope = previous.dependencySourceScope, primaryPublicationRepair = Some(saved.reuse))
     }
     _ <- store.reusedCaptureC(initial)
+    toolcleanup = !store.whole && store.primaryRepair.isEmpty && reused.isEmpty
+    _ <- if (toolcleanup) GoalPhaseNativeScalaCleanup.readyC(store.core, store.d.target.root,
+        store.from.identity.value + ":ordered-candidate:" + store.from.revision.value, historypaths)
+      else Consequence.unit
     selected <- store.saveC("inspection", store.from, initial)
     _ <- if (store.whole) store.acknowledgeC("goal-whole-phase-candidate-inspected") else Consequence.unit
-    toolcleanup = !store.whole && store.primaryRepair.isEmpty && reused.isEmpty
     trackcleanup = toolcleanup && store.from.causation.value == DeterministicRepair.applyResultCause &&
       GoalPhaseNativeScalaCleanup.configured(store.core)
     preflight = () => store.inspectPinnedC(parent).map(_ => ())

@@ -22,7 +22,8 @@ import GoalPhaseOrderedProgression as O
   * Description and authorization neither observe nor execute normalization.
   * @since   Oct. 21, 2026
   *  version Oct. 26, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseSourceHistoryRecovery {
@@ -141,7 +142,8 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     Vector(value.sourceRevision, value.frontierRevision, value.intentRecordRevision).forall(_revision) &&
     value.intentIndex >= 0 && value.completedPrefix != null && value.completedPrefix.size == value.intentIndex &&
     BigInt(value.sourceRevision) + 2 + BigInt(value.intentIndex) * 2 <= BigInt(Long.MaxValue) &&
-    BigInt(value.sourceRevision) + 2 + BigInt(value.intentIndex) * 2 == BigInt(value.intentRecordRevision) &&
+    _first_intent(value) >= BigInt(value.sourceRevision) + 2 &&
+    (_first_intent(value) - BigInt(value.sourceRevision)) % 2 == 0 &&
     value.intentRecordRevision == value.frontierRevision &&
     value.intentIdentity == _history_identity(value, "intent", value.intentIndex) &&
     value.inspection != null && value.intent != null &&
@@ -167,7 +169,7 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
             entry.intentIdentity == _history_identity(value, "intent", index) &&
             entry.resultIdentity == _history_identity(value, "result", index) &&
             Vector(entry.intentRecordRevision, entry.resultRecordRevision).forall(_revision) &&
-            BigInt(entry.intentRecordRevision) == BigInt(value.sourceRevision) + 2 + BigInt(index) * 2 &&
+            BigInt(entry.intentRecordRevision) == _first_intent(value) + BigInt(index) * 2 &&
             BigInt(entry.resultRecordRevision) == BigInt(entry.intentRecordRevision) + 1 &&
             entry.intent != null && entry.result != null && entry.intent.sourceRevision == value.sourceRevision &&
             entry.intent.step == value.step && entry.intent.style == value.intent.style &&
@@ -179,6 +181,11 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
             GoalPhaseNativeSourceHistory.codec.decode(GoalPhaseNativeSourceHistory.codec.encode(entry.result)).isRight &&
             WorkflowSourceHistoryRule.includesC(rule, entry.intent.path).toOption.contains(true)
         } && (value.completedPrefix.map(_.intent.path) :+ value.intent.path).distinct.size == value.intentIndex.toLong + 1)
+
+  /** The revision of the first source-history intent. A finished cleanup can stand between the inspection and it, and
+    * each cleanup step has two records. The history of the Session proves these records, not this number. */
+  private def _first_intent(value: RecoveryTarget): BigInt =
+    BigInt(value.intentRecordRevision) - BigInt(value.intentIndex) * 2
 
   /** Structural capture provenance never supplies an authenticated Saved fact
     * or its excluded-dirty budget. Actual readers still use Candidate.Store. */
@@ -356,7 +363,8 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     inspection <- GoalPhaseNativeCandidate.recoveryInspectionC(session, d, core, from, controller,
       documentPolicy, recordingPaths, completedCandidates, primaryRepair)
     inspected <- _adjacent_c(session.current, from, inspection.record, "ordered-candidate:inspection")
-    stopped <- _stopped_c(session, core, from, inspected)
+    prepared <- GoalPhaseNativeScalaCleanup.finishedAfterC(session.current, inspected)
+    stopped <- _stopped_c(session, core, from, prepared)
     selection <- WorkflowSourceHistoryParameters.resolveC(core.executionContext)
     rule <- selection.rule.filter(rule => selection.style == "goldenport").map(Consequence.success)
       .getOrElse(F.invalid("source history recovery requires the same enabled native history provider"))

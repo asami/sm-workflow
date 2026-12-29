@@ -118,6 +118,40 @@ final class GoalPhaseRepairExecutionLogSpec extends AnyWordSpec with Matchers wi
       events.mkString should not include "secret-response-content"
     }
 
+    "report how each answer was judged, without the answer" in {
+      Given("a refused local answer with much text, an answer that could not be judged, and an adopted one")
+      def _evaluation_(disposition: String, fields: (String, Json)*) = "evaluation" -> Json.obj(
+        (Vector("disposition" -> Json.fromString(disposition), "elapsed_millis" -> Json.fromLong(3)) ++ fields)*)
+      val answer = "answer" -> Json.obj("summary" -> Json.fromString("private-answer " * 6000))
+      val raw = _stream(
+        _entry("local-5", "local-ollama", "failed", _evaluation_("rejected", "reason_id" -> Json.fromString("no-edit"), answer)),
+        _entry("daily-5", "openai-daily", "failed", _evaluation_("failed", "reason_id" -> Json.fromString("invalid-evaluation"), answer)),
+        _entry("daily-6", "openai-daily", "completed", "receipt" -> Json.obj("ai.execution.provider" -> Json.fromString("openai")),
+          _evaluation_("accepted")))
+      When("the route facts are reduced to lifecycle events")
+      val events = providerEvents(raw)
+      Then("every judged route was launched, and its result has the judgement and the time")
+      events.groupBy(_.attempt).values.foreach(_.map(_.event) shouldBe Vector("candidate", "selected", "launched", "route-result"))
+      events.filter(_.event == "route-result").map(event => (event.reason, event.details.evaluation)) shouldBe Vector(
+        "provider-answer-refused" -> Some(Evaluation("rejected", Some("no-edit"), Some(3L))),
+        "evaluation-failed" -> Some(Evaluation("failed", Some("invalid-evaluation"), Some(3L))),
+        "completed" -> Some(Evaluation("accepted", None, Some(3L))))
+      events.mkString should not include "private-answer"
+    }
+
+    "name the refusal of an answer that does not have the requested form" in {
+      Given("each message of the provider's form check, and other text that only resembles one")
+      val refusals = Vector("missing required fields: acceptance", "findings[0] missing required fields: path,line",
+        "missing array field: files", "files must be an array", "files[2] must be an object",
+        "expected a Record value at $.private, found null")
+      val others = Vector("missing required fields", "the array is private", "")
+      When("the reasons are reduced to codes")
+      val codes = refusals.map(providerReason(_, None)._1)
+      Then("the form has its own code, other text stays unclassified, and no field name is logged")
+      codes.distinct shouldBe Vector("provider-structured-result-contract-failed")
+      others.map(providerReason(_, None)._1).distinct shouldBe Vector("provider-reason-unclassified")
+    }
+
     "retain ambiguous evidence while discarding arbitrary provider prose and malformed input" in {
       Given("a failed attempt with invalid HTTP evidence, a mismatched completed receipt, and invalid envelopes")
       val raw = _stream(
@@ -131,7 +165,7 @@ final class GoalPhaseRepairExecutionLogSpec extends AnyWordSpec with Matchers wi
 
       When("the valid, malformed, and excessive inputs are projected")
       val events = providerEvents(raw)
-      val rejected = Vector(providerEvents("{"), providerEvents(large), providerEvents(raw + (" " * 65536)))
+      val rejected = Vector(providerEvents("{"), providerEvents(large), providerEvents(raw + (" " * 1048576)))
 
       Then("only the two bounded attempts remain, and neither has a confirmed launch")
       events.map(_.event) shouldBe Vector("candidate", "launch-unconfirmed", "route-result",

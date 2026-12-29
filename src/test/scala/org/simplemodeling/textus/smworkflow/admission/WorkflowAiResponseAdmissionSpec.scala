@@ -14,7 +14,7 @@ import GoalPhaseOrderedProgression as O
 /** Tells a returned answer, a converted result and an admitted result apart, and names the reason of each refusal.
   * The records have the form of real answers that were refused in Phases 17, 34, 36 and 37.
   * @since   Dec. 28, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -132,6 +132,46 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
       _reason(status) should not be empty
     }
 
+    "be refused at once when the workflow could not admit it later" in {
+      Given("a Step review and a Phase review with one required condition and its issued package")
+      def _issued_(kind: String, split: Option[String] = None): String = _json(_packet(Vector("AC-01"))).mapObject(o =>
+        split.fold(o)(role => o.add("split", Json.obj("role" -> role.asJson))).add("kind", kind.asJson).add("contract", Json.obj(
+          "effectiveAcceptance" -> Json.obj("usage" -> Json.Null, "conditions" -> Json.arr(Json.obj("identity" -> "AC-01".asJson,
+            "scope" -> "all".asJson, "required" -> true.asJson, "description" -> "It works".asJson, "source" -> "adopted".asJson))),
+          "purposeRepair" -> (if (kind == "ReviewStep") Json.obj("identity" -> GoalPhasePurposeRepair.identity.asJson, "stepIdentity" -> "step".asJson,
+            "purpose" -> "Do it".asJson, "ownedPaths" -> Vector("src/Order.scala").asJson) else Json.Null)))).noSpaces
+      def _verdict_(record: Json, status: String): Json = _with(record, "acceptance" -> _report(_condition("AC-01", status)))
+      def _answer_(record: Json, status: String, kind: String, split: Option[String] = None): A.Outcome =
+        _judge(_verdict_(record, status), Vector("AC-01"), packet = Some(_issued_(kind, split)))
+      val sourced = _repair("HYGIENE")
+      val plain = sourced.mapObject(_.remove("repairFindingSources"))
+      When("a verdict breaks a rule of the later admission")
+      val refused = Vector(
+        _answer_(sourced, "satisfied", "ReviewPhase") -> ("finding-sources-in-phase-review" -> "Omit repairFindingSources"),
+        _answer_(sourced, "unsatisfied", "ReviewStep") -> ("finding-sources-not-admitted" -> "required-condition source"),
+        _answer_(plain, "satisfied", "ReviewPhase") -> ("verdict-differs-from-conditions" -> "exactly the details"),
+        _answer_(_accept, "unsatisfied", "ReviewStep") -> ("verdict-differs-from-conditions" -> "Accept only when"))
+      Then("it is no result, and its correction names the rule")
+      refused.foreach { case (outcome, (reason, correction)) =>
+        outcome.result shouldBe None
+        _reason(outcome) shouldBe Some(reason)
+        _correction(outcome) should include (correction)
+      }
+      And("the verdicts that keep the rules are results")
+      _answer_(sourced, "satisfied", "ReviewStep").status shouldBe "completed"
+      _answer_(_with(plain, "findings" -> Vector("The check passed").asJson), "unsatisfied", "ReviewPhase").status shouldBe "completed"
+      _answer_(_accept, "satisfied", "ReviewPhase").status shouldBe "completed"
+      And("the answer of one part is left to the review that joins the parts")
+      _answer_(plain, "satisfied", "ReviewPhase", Some("group")).status shouldBe "completed"
+      And("the form of a Phase review does not offer the sources")
+      def _offers_(kind: String): Boolean = _json(GoalPhaseApiReview.packageReviewSchema(_issued_(kind)).toJsonStringC.toOption.get)
+        .hcursor.downField("properties").downField("repairFindingSources").succeeded
+      _offers_("ReviewStep") shouldBe true
+      _offers_("ReviewPhase") shouldBe false
+      A.claudeReviewResult(_verdict_(sourced, "satisfied"), "attempt", "work", Vector("AC-01"), Some("ReviewPhase")) shouldBe
+        Left("finding-sources-in-phase-review")
+    }
+
     "have no report on conditions when none was issued" in {
       Given("answers to a review without an issued condition")
       val statuses = Vector("satisfied", "unsatisfied", "not-evaluated")
@@ -217,7 +257,7 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
 
     "exist only when the provider completed the call" in {
       Given("a valid verdict in the record of a call that failed, was declined, was unavailable or is uncertain")
-      val open = WorkflowAiDispatch.Disposition.values.toVector.filterNot(_ == WorkflowAiDispatch.Disposition.ApiCompleted)
+      val open = WorkflowAiDispatch.Disposition.values.toVector.filterNot(_.answered)
       When("the outcomes are read")
       Then("no such call has a result or counts as completed")
       open.foreach { disposition =>
@@ -260,19 +300,16 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
   }
 
   "A review that is too large for one input" should {
-    "be divided on the free routes only, also when a prepaid route is configured" in {
-      Given("a review with prepaid routing")
+    "keep the routes of its attempt when it is divided" in {
+      Given("a review with prepaid routing and one without it")
       val prepaid = _binding.copy(prepaidRouting = Some(true), followupSlotsVersion = None)
-      When("it is too large, fits, or is a retry")
-      val divided = A.oversizedBinding(prepaid, oversized = true, retried = false).copy(verifiedFreePolicy = Some(true))
-      Then("only the first attempt that is too large leaves the prepaid route")
-      divided.usesPrepaidRouting shouldBe false
-      divided.verifiedFree shouldBe true
-      A.codec.decode(A.codec.encode(A.Attempt(divided, None))).map(_.binding) shouldBe Right(divided)
-      A.oversizedBinding(prepaid, oversized = false, retried = false) shouldBe prepaid
-      A.oversizedBinding(prepaid, oversized = true, retried = true) shouldBe prepaid
-      And("a review without prepaid routing is not changed")
-      A.oversizedBinding(_binding, oversized = true, retried = false) shouldBe _binding
+      val free = _binding.copy(verifiedFreePolicy = Some(true), followupSlotsVersion = None)
+      When("the attempt of each is kept and read again")
+      Then("both keep their own routes")
+      Vector(prepaid, free).foreach { binding =>
+        A.codec.decode(A.codec.encode(A.Attempt(binding, None))).map(_.binding) shouldBe Right(binding)
+      }
+      A.automaticReissueBinding(prepaid) shouldBe A.automaticReissueBinding(free)
     }
   }
 
@@ -406,34 +443,100 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
         .map(value => _asked_(Some(value)))
       val valid = _asked_(Some(_ranges_((order, 1, 2))))
       val facts = Some(Json.obj("openai.response_id" -> "resp_a".asJson))
-      def _route_(first: Json, evidence: Json => Option[String]): (N.Outcome, Vector[String]) = {
+      def _route_(first: Json): (N.Outcome, Vector[String]) = {
         var sent = Vector.empty[String]
-        val outcome = N.sendRounds(binding, evidence) { (suffix, _) =>
+        val outcome = N.sendRounds(binding) { (suffix, _) =>
           sent :+= suffix
-          if (suffix == N.evidenceSend) N.Outcome("returned", "included-provider-result", facts, Some(answer))
-          else N.contextIncomplete(binding, if (suffix.isEmpty) first else valid, facts)
+          N.contextIncomplete(binding, if (suffix.isEmpty) first else valid, facts)
         }
         outcome -> sent
       }
       When("each one is answered, and the corrected request is valid")
-      Then("it is refused before its admission, corrected once, and completed with the evidence")
+      Then("it is refused before its admission, corrected once, and then usable for the follow-up slot")
       (missing ++ invalid).foreach { first =>
         N.missingEvidence(binding, first) shouldBe None
-        val (outcome, sent) = _route_(first, _ => Some("EVIDENCE"))
-        sent shouldBe Vector("", N.correctionSend, N.evidenceSend)
-        outcome.status shouldBe "returned"
-        _refusal_(outcome.result.get) shouldBe None
+        val (outcome, sent) = _route_(first)
+        sent shouldBe Vector("", N.correctionSend)
+        outcome.reason shouldBe "provider-context-incomplete"
+        outcome.result.flatMap(N.missingEvidence(binding, _)) should not be empty
       }
       And("no correction is sent when the original input left no room for it")
       val full = binding.copy(input = material.copy(maximumBytes = material.issuedPrompt.get.length + 10).asJson)
       var count = 0
-      N.sendRounds(full, _ => None) { (_, _) => count += 1; N.contextIncomplete(full, missing.head, facts) }.status shouldBe "returned-unusable"
+      N.sendRounds(full) { (_, _) => count += 1; N.contextIncomplete(full, missing.head, facts) }.status shouldBe "returned-unusable"
       count shouldBe 1
-      And("a valid request whose evidence is unavailable ends without a result, as in the two retained cases")
-      val (outcome, sent) = _route_(valid, _ => None)
-      sent shouldBe Vector("")
-      outcome.status shouldBe "returned-unusable"
-      outcome.reason shouldBe "provider-context-incomplete"
+      And("a request without a confirmed result ends the slot, and nothing is sent again")
+      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.listOfN(2, org.scalacheck.Gen.oneOf(true, false))) { lost =>
+        var sent = Vector.empty[String]
+        val outcome = N.sendRounds(binding) { (suffix, _) =>
+          sent :+= suffix
+          if (lost(sent.size - 1)) N.Outcome("uncertain", "provider-result-unconfirmed")
+          else if (suffix.startsWith(N.correctionSend)) N.Outcome("returned", "included-provider-result", facts, Some(answer))
+          else N.contextIncomplete(binding, missing.head, facts)
+        }
+        sent == (if (lost.head) Vector("") else Vector("", N.correctionSend)) &&
+          outcome.status == (if (lost.take(sent.size).contains(true)) "uncertain" else "returned") &&
+          outcome.answered == Option.when(sent.size > 1)(sent.last) && outcome.earlier.toVector.flatten.map(_.suffix) == sent.init
+      }
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default, property)
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+      And("a valid request ends the slot after one send")
+      _route_(valid)._2 shouldBe Vector("")
+    }
+  }
+
+  "A request that ended before the last one" should {
+    import NativeIncludedWorkAttempt as N
+    val material = GoalPhaseNativeProgramRepair.Material("head", "tree", 1, 1, Vector.empty, Vector.empty, "{}", 100)
+    val identities = Gen.choose(1, 8).flatMap(size => Gen.listOfN(size, Gen.alphaLowerChar).map(_.mkString("reason-", "", "")))
+    val routes = Gen.oneOf("local-ollama", "openai-daily", "openai-prepaid-credit")
+    /** The receipt of a request in which the workflow refused these answers. */
+    def _refused_(answers: Vector[(String, String)]): Json = Json.obj("ai.task.route_attempts" -> Json.obj(
+      "attempts" -> answers.zipWithIndex.map { case ((route, reason), index) => Json.obj("attempt_id" -> s"attempt-$index".asJson,
+        "route" -> route.asJson, "evaluation" -> Json.obj("disposition" -> "rejected".asJson, "reason_id" -> reason.asJson,
+          "answer" -> _accept)) }.asJson).noSpaces.asJson)
+    val refusals = Gen.choose(1, 3).flatMap(size => Gen.listOfN(size, Gen.zip(routes, identities)).map(_.toVector))
+    val unanswered = Gen.oneOf("not-dispatched", "timed-out", "terminated-failure", "uncertain")
+    def _check_(property: Prop): Unit = {
+      val checked = Test.check(Test.Parameters.default, property)
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+    }
+
+    "stay reported with its refused answers when the last request of a review gives no answer" in {
+      Given("a first request with refused answers, and any second request without an answer")
+      When("the review is summarized")
+      Then("it names the end of the first request and every refused answer in it")
+      _check_(Prop.forAll(refusals, unanswered) { (answers, status) =>
+        val first = A.Outcome("context-request", "review-evidence-requested", Some(A.Receipt(None, None, _refused_(answers))))
+        val text = A.summary(A.Attempt(_binding, Some(A.answeredBy(A.followupSend, Vector("" -> first), A.Outcome(status, "known-exhausted")))))
+        text.contains("The request before it ended (review-evidence-requested") &&
+          answers.forall((route, reason) => text.contains(s"$route answer refused: $reason"))
+      })
+      And("a review with an answer reports that answer only")
+      val first = A.Outcome("context-request", "review-evidence-requested")
+      A.summary(A.Attempt(_binding, Some(A.answeredBy(A.followupSend, Vector("" -> first), A.Outcome("completed", "included-provider-result"))))) should
+        not include "The request before it"
+    }
+
+    "stay reported for a repair, also when the follow-up is a slot of its own" in {
+      Given("an unusable first answer, and any correction or follow-up without an answer")
+      val binding = N.Binding("session", 1, "phase-repair", "continuation", "tree", material.asJson)
+      def _retained_(outcome: N.Outcome): N.Retained = N.Retained(null, binding, Some(outcome))
+      When("the notice for the next worker is written")
+      Then("it names the refused answers of the correction round")
+      _check_(Prop.forAll(refusals, unanswered) { (answers, status) =>
+        val outcome = N.Outcome(status, "known-exhausted", answered = Some(N.correctionSend),
+          earlier = Some(Vector(N.EarlierSend("", "returned-unusable", "provider-context-incomplete", Some(_refused_(answers)), None))))
+        val text = GoalPhaseNativeProgramRepair.Progress(_retained_(outcome), material).notice("step")
+        text.contains("The request before it ended (provider-context-incomplete") &&
+          answers.forall((route, reason) => text.contains(s"$route answer refused: $reason"))
+      })
+      And("it names the first answer before a follow-up that was not sent, and only then")
+      val first = N.Outcome("returned-unusable", "provider-context-incomplete")
+      def _notice_(second: N.Outcome): String = GoalPhaseNativeProgramRepair.Progress(_retained_(second), material,
+        followup = Some(N.RepairFollowup(binding, first, binding, "result", Some(second)))).notice("step")
+      _notice_(N.Outcome("not-dispatched", "known-exhausted")) should include ("returned-unusable (provider-context-incomplete")
+      _notice_(N.Outcome("returned", "included-provider-result")) should not include "returned-unusable"
     }
   }
 }

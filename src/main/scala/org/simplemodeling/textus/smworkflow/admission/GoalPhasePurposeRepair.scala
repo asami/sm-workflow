@@ -129,20 +129,26 @@ private[smworkflow] object GoalPhasePurposeRepair {
     _ <- validateRequestC(request)
     _ <- _check(result != null, "repair result is absent")
     _ <- validateSourcesC(result.repairFindingSources)
+    _ <- admitSourcesC(request.kind, request.purposeRepair, request.selectedPlan.effectiveAcceptance, result)
+  } yield ()
+
+  /** The sources of a repair verdict against the issued purpose and conditions. */
+  def admitSourcesC(kind: String, purpose: Option[Contract], effective: Option[GoalPhaseAcceptanceBoundary.Effective],
+    result: W.Result): Consequence[Unit] = for {
     _ <- result.repairFindingSources match {
       case None => Consequence.unit
       case Some(sources) => for {
-        _ <- _check(request.kind == "ReviewStep" && request.purposeRepair.nonEmpty && result.outcome == "repair" &&
+        _ <- _check(kind == "ReviewStep" && purpose.nonEmpty && result.outcome == "repair" &&
           result.findings != null && result.findings.size == sources.size && result.findings.forall(text) &&
           result.planRevision.isEmpty && result.dependencyProposal.isEmpty,
           "typed sources require an actual newly issued Step review repair")
-        contract = request.purposeRepair.get
+        contract = purpose.get
         _ <- _check(sources.collect { case value: StepPurpose => value }.forall(value =>
           value.stepIdentity == contract.stepIdentity && value.affectedPaths.forall(path =>
             contract.ownedPaths.exists(owner => path == owner || path.startsWith(owner + "/")))),
           "purpose finding crosses the actual issued Step ownership")
-        required = request.selectedPlan.effectiveAcceptance.toVector.flatMap(boundary =>
-          GoalPhaseAcceptanceBoundary.applicable(boundary, request.kind)).filter(_.required).map(_.identity)
+        required = effective.toVector.flatMap(boundary =>
+          GoalPhaseAcceptanceBoundary.applicable(boundary, kind)).filter(_.required).map(_.identity)
         observations = result.acceptance.toVector.flatMap(_.conditions)
         _ <- _check(required.forall(id => observations.exists(value => value.identity == id && value.status != "not-evaluated")),
           "typed repair requires every applicable required condition to be evaluated")

@@ -14,7 +14,7 @@ import org.simplemodeling.scalalint.ScalaLintProfiles
   * Optional discovery grants no file access and never executes a build definition.
   * @since   Nov.  9, 2026
   *  version Nov. 24, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowProjectDeclaration {
@@ -160,18 +160,19 @@ private[smworkflow] object WorkflowProjectDeclaration {
     value.fold(Consequence.success(LintPolicy.default))(_decode_yaml_c(_).flatMap(lintPolicyC))
 
   private[admission] def scalafixEnabledTextC(value: Option[String]): Consequence[Boolean] =
-    _toolEnabledTextC(value, "scalafix")
+    _toolEnabledTextC(value, "scalafix", absent = true)
 
+  /** A layout change hides the actual one in a diff, so a project asks for it. */
   private[admission] def scalafmtEnabledTextC(value: Option[String]): Consequence[Boolean] =
-    _toolEnabledTextC(value, "scalafmt")
+    _toolEnabledTextC(value, "scalafmt", absent = false)
 
-  private def _toolEnabledTextC(value: Option[String], tool: String): Consequence[Boolean] =
-    value.fold(Consequence.success(true)) { raw => _decode_yaml_c(raw).flatMap { project =>
+  private def _toolEnabledTextC(value: Option[String], tool: String, absent: Boolean): Consequence[Boolean] =
+    value.fold(Consequence.success(absent)) { raw => _decode_yaml_c(raw).flatMap { project =>
       val policy = project.hcursor.downField("validation").downField(tool).focus
       val enabled = policy match {
-        case None => Some(true)
+        case None => Some(absent)
         case Some(json) => json.asObject.filter(_.keys.forall(_ == "enabled")).flatMap { fields =>
-          fields("enabled").fold(Option(true))(_.asBoolean)
+          fields("enabled").fold(Option(absent))(_.asBoolean)
         }
       }
       enabled.map(Consequence.success).getOrElse(

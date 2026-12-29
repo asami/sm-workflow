@@ -7,7 +7,8 @@ import GoalPhaseOrderedProgression as O
 
 /** Explicit document data only; source selection and execution belong to the host.
   * @since   Oct. 17, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseDocumentPlan {
@@ -50,6 +51,14 @@ private[smworkflow] object GoalPhaseDocumentPlan {
     else _selected_blocks(document).flatMap(blocks =>
       _require(blocks.size <= 1, "duplicate top-level sm-workflow-plan blocks").map(_ => blocks.nonEmpty))
       .fold(Consequence.configurationInvalid(_), Consequence.success)
+
+  /** True when a document edit leaves the selected Plan block, or its absence, as it was. */
+  private[admission] def selectedPlanUnchanged(before: String, after: String): Boolean =
+    (_selected_blocks(before), _selected_blocks(after)) match {
+      case (Right(oldblocks), Right(newblocks)) =>
+        oldblocks.size <= 1 && oldblocks.map(_.text) == newblocks.map(_.text)
+      case _ => false
+    }
 
   /** Match a persisted document transition without granting authority over surrounding prose. */
   private[admission] def matchesRevisionC(before: String, after: String, previous: O.Plan, revised: O.Plan,

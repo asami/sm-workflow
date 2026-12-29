@@ -9,6 +9,7 @@ import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.{GitObjectId, GitPath, GitTreeChange}
+import org.scalacheck.{Gen, Prop, Test}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -551,16 +552,60 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         Some(documents.copy(items = Vector.empty)), 20L) shouldBe None
     }
 
+    "admit a prose edit of a Phase document that an accepted Step owns and keep its Plan and checklist protected" in {
+      Given("a Phase document with prose around an optional Plan block")
+      val change = GitTreeChange("100644", "100644", Some(take(GitObjectId.parseC("a" * 40))),
+        Some(take(GitObjectId.parseC("b" * 40))), "M", take(GitPath.parseC("docs/phase/phase-36.md")))
+      val block = "```sm-workflow-plan\n{\"plan\": 1}\n```\n"
+      def _admitted_(files: Vector[GitTreeChange], before: String, after: String): Boolean =
+        GoalPhaseRepairPlanningContinuation.phaseNarrativeChange(files, before, after)
+      When("prose is edited before or after the block")
+      val prose = Prop.forAll(Gen.alphaNumStr, Gen.alphaNumStr, Gen.oneOf("", block)) { (head, tail, plan) =>
+        _admitted_(Vector(change), "# Phase\n" + plan + "End\n",
+          "# Phase\n" + head + "\n" + plan + "End\n" + tail + "\n")
+      }
+      Then("the edit is admitted with the block present or absent")
+      Test.check(Test.Parameters.default, prose).passed shouldBe true
+      And("a changed, added, removed, repeated or unclosed block is refused")
+      Vector(
+        block -> block.replace("1", "2"),
+        "" -> block,
+        block -> "",
+        block -> (block + block),
+        (block + block) -> (block + block),
+        block -> "```sm-workflow-plan\n{\"plan\": 1}\n"
+      ).foreach { (before, after) =>
+        _admitted_(Vector(change), "# Phase\n" + before, "# Phase\n" + after) shouldBe false
+      }
+      And("the checklist, other files, file modes, additions and mixed commits are refused")
+      Vector("docs/phase/phase-36-checklist.md", "docs/phase/README.md", "docs/spec/current.md", "src/one.scala").foreach { path =>
+        val other = change.copy(path = take(GitPath.parseC(path)))
+        _admitted_(Vector(other), "Before\n", "After\n") shouldBe false
+        _admitted_(Vector(change, other), "Before\n", "After\n") shouldBe false
+      }
+      _admitted_(Vector(change.copy(newMode = "100755")), "Before\n", "After\n") shouldBe false
+      _admitted_(Vector(change.copy(oldMode = "000000", oldBlob = None, status = "A")), "", "After\n") shouldBe false
+    }
+
     "issue the next design after accepted work and a disjoint code commit without replaying prior work" in {
-      Vector("planning", "code", "protected").foreach { scenario => new GoalPhaseStepReviewRequestFixture {
+      Vector("planning", "code", "protected", "narrative", "checklist").foreach { scenario => new GoalPhaseStepReviewRequestFixture {
         override protected def recoveryStrategyFixture: Boolean = true
         private val _closing_ordinal = if (scenario == "code") 3 else 1
+        private def _documents: Vector[String] =
+          if (Set("narrative", "checklist")(scenario))
+            Vector("docs/phase/phase-current.md", "docs/phase/phase-current-checklist.md")
+          else Vector.empty
+        override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
+          val host = super.recoveryHost(root)
+          host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths ++ _documents))
+        }
         override protected def _recovery_plan: O.Plan = {
           val selected = super._recovery_plan
           val steps = if (scenario == "code")
             selected.steps :+ selected.steps.last.copy(identity = "step-4", dependencies = selected.steps.map(_.identity))
           else selected.steps.take(2)
-          selected.copy(steps = steps.map(_.copy(actionPolicy = None)))
+          val documented = steps.updated(0, steps.head.copy(ownedPaths = steps.head.ownedPaths ++ _documents))
+          selected.copy(steps = documented.map(_.copy(actionPolicy = None)))
         }
         Given("a native Phase with an already adopted design and typed Git and Compile")
         val root = new_review_root("strategy-history-" + scenario)
@@ -583,6 +628,9 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             "-c", "user.email=fixture@example.invalid", "commit", "--only", "-m", "Commit independent input", "--") ++ paths))
         }
         review_episode(root, initialize = true) { episode =>
+          if (Set("narrative", "checklist")(scenario))
+            _commit_input_("docs/phase/phase-current.md" -> "# Current Phase\n",
+              "docs/phase/phase-current-checklist.md" -> "- [ ] item: Pending work\n")
           session = episode.start()
           (1 until _closing_ordinal).foreach { ordinal =>
             val issued = episode.advance(session)
@@ -604,6 +652,10 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           } else if (scenario == "code") {
             val source = "src/main/scala/CompileConsumer.scala"
             _commit_input_(source -> (Files.readString(repository.resolve(source)) + "\n// Separate code change\n"))
+          } else if (scenario == "narrative") {
+            _commit_input_("docs/phase/phase-current.md" -> "# Current Phase\n\nWork added later.\n")
+          } else if (scenario == "checklist") {
+            _commit_input_("docs/phase/phase-current-checklist.md" -> "- [x] item: Pending work\n")
           } else {
             _commit_input_("value.txt" -> "Intervening committed change in the selected Step\n")
           }
@@ -642,7 +694,7 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           episode.observation().head shouldBe closed.head
         }
         review_episode(root) { episode =>
-          if (scenario != "protected") {
+          if (!Set("protected", "checklist")(scenario)) {
             val ready = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
               NativeWorkflowOperationInputFixture.advance(session))
             val nextstep = "step-" + (_closing_ordinal + 1)
@@ -673,7 +725,8 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           } else {
             val rejected = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
             rejected.isSuccess shouldBe false
-            rejected.toString should include ("Intervening commit changes a protected Step or document path: value.txt")
+            rejected.toString should include ("Intervening commit changes a protected Step or document path: " +
+              (if (scenario == "checklist") "docs/phase/phase-current-checklist.md" else "value.txt"))
             episode.current(session).history.drop(frontier.get.history.size).exists(entry =>
               GoalPhaseStrategy.isCause(entry.causation.value)) shouldBe false
           }

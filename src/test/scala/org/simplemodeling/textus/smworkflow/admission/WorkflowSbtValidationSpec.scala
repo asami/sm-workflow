@@ -15,7 +15,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -23,6 +23,13 @@ import SplitPhaseExplicitPartitionFixture.take
 final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   private final class AdmissionReporterFixture extends AnyWordSpec {
     "fixture" should { "pass" in { assert(true) } }
+  }
+  private final class FailingReporterFixtureSpec extends AnyWordSpec with Matchers {
+    "fixture" should {
+      "pass first" in { 1 shouldBe 1 }
+      "compare" in { 5 should be > 5 }
+      "stop" in { throw new IllegalStateException("fixture stopped") }
+    }
   }
   private val _classes = Vector("example.FirstSpec", "example.SecondSpec")
   private def _capture(text: String): ProcessExecutionCapture = {
@@ -222,6 +229,26 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
         .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))
       output.toString("UTF-8").linesIterator.toVector shouldBe Vector(
         "CNCF-ADMISSION-V1 succeeded " + token(fixture.getClass.getName) + ":" + token("fixture should pass"))
+    }
+    "print each failed Admission test so that its repair knows the test, the message and the line" in {
+      Given("a suite with a passed test, a failed comparison and an unexpected exception")
+      val fixture = new FailingReporterFixtureSpec
+      val output = new java.io.ByteArrayOutputStream()
+      When("the Admission reporter observes the run")
+      Console.withOut(new java.io.PrintStream(output, true, "UTF-8")) {
+        fixture.run(None, org.scalatest.Args(new org.simplemodeling.textus.smworkflow.testing.AdmissionSuccessReporter)).waitUntilCompleted()
+      }
+      val text = output.toString("UTF-8")
+      Then("the failures are read from the text, and no line repeats the ScalaTest summary")
+      val failures = IncrementalSbtFailureDiagnosis.consoleFailures(text)
+      failures.map(_.test) shouldBe Vector("fixture should compare", "fixture should stop")
+      failures.map(_.suite).distinct shouldBe Vector(fixture.getClass.getName)
+      failures.head.message should include ("5 was not greater than 5")
+      failures.head.site.map(_.file) shouldBe Some("WorkflowSbtValidationSpec.scala")
+      failures.last.calls.headOption.map(_.file) shouldBe Some("WorkflowSbtValidationSpec.scala")
+      failures.last.message should include ("fixture stopped")
+      text.linesIterator.count(_.startsWith("CNCF-ADMISSION-V1 succeeded ")) shouldBe 1
+      Vector("Run completed", "Tests: succeeded", "Suites: completed", "Total number of tests").foreach(text should not include _)
     }
     "retain and recheck the selected Admission scope without reusing legacy Full receipts" in {
       import GoalPhaseNativeValidation.Check

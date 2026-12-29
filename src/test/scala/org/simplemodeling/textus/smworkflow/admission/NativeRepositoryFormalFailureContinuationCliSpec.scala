@@ -24,6 +24,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * neither a success provider nor an authored process receipt participates.
   * @since Nov. 3, 2026
   * @version Nov. 20, 2026
+  * @version Dec. 29, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -113,7 +114,7 @@ private[admission] abstract class NativeRepositoryFormalFailureContinuationCases
       Files.writeString(descriptor, assembly.replace("security:\n",
         """  - namespace: org.simplemodeling.textus
           |    id: AiRuntime
-          |    version: 0.2.3-SNAPSHOT
+          |    version: 0.2.4-SNAPSHOT
           |    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1]
           |security:
           |""".stripMargin))

@@ -10,7 +10,8 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Independent profile resolution specifications.
   * @since   Nov. 19, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 final class ScalaLintProfilesSpec extends AnyWordSpec with Matchers {
@@ -40,8 +41,8 @@ final class ScalaLintProfilesSpec extends AnyWordSpec with Matchers {
         "NoUnimplementedPlaceholder", "NoDiscardedFailureResult", "NoArrayValueEquality", "NoInferredAny",
         "NoIncompatibleEquality", "NoImplicitArrayEqualityInCollections", "NoMutableEqualityKey",
         "NoEmbeddedCredentials", "NoUnsafeSqlConstruction", "NoTlsVerificationBypass",
-        "NoWeakCryptographicConfiguration", "NoUncheckedJavaDeserialization", "NoPredictableSecurityRandom",
-        "NoStructuralIndentation")
+        "NoWeakCryptographicConfiguration", "NoUncheckedJavaDeserialization", "NoPredictableSecurityRandom")
+      effective.rules should not contain "NoStructuralIndentation"
       effective.rules.distinct shouldBe effective.rules
       effective.config.getBoolean("DisableSyntax.noFinalize") shouldBe true
     }

@@ -40,49 +40,56 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       fields("sbtPrograms").getOrElse(fail("SBT program entries absent")).mapArray(_.map(_.mapObject(
         _.add("operation", Json.fromString("compile")))))))
 
-  "A repair with an unusable local answer" should {
-    val modes = Mode.values.toVector.filterNot(_reviews)
-    // The standard configuration has the provider routing only.
-    for (mode <- modes; prepaid <- Vector(false, true)) {
-      s"ask the verified free allowance once through the routing: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+  "An answer that cannot be used" should {
+    for (mode <- Vector(Mode.RepairRefused, Mode.RepairAsksWithoutLines, Mode.ReviewRefused); prepaid <- Vector(false, true)) {
+      s"go to the caller, because the provider owns the order of the routes: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+      s"go to the caller after every judged route: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
     }
-    for (mode <- modes) {
-      s"ask the verified free allowance once through the included record contract: $mode" in _run(mode, true, contract = true)
+    for (mode <- Vector(Mode.RepairRefusedLocally, Mode.ReviewRefusedLocally); prepaid <- Vector(false, true)) {
+      s"be followed by the next route in the same request: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
+    }
+    for (mode <- Mode.values.toVector.filter(_stopped)) {
+      s"go to the caller without another send when the request stopped: $mode" in _run(mode, prepaid = false, judged = true)
     }
   }
 
-  "A review with a refused local verdict" should {
-    for (prepaid <- Vector(false, true)) {
-      s"ask the verified free allowance once, prepaid route $prepaid" in _run(Mode.ReviewRefused, prepaid)
-      s"give the free allowance the evidence it asks for, prepaid route $prepaid" in _run(Mode.ReviewAsks, prepaid)
+  "A request without a confirmed result" should {
+    for (mode <- Mode.values.toVector.filter(_lost); prepaid <- Vector(false, true); judged <- Vector(false, true)) {
+      s"stop the work and not be sent again: $mode, prepaid route $prepaid, judged $judged" in _run(mode, prepaid, judged = judged)
     }
-    for (prepaid <- Vector(false, true)) {
-      s"report the reason of the local verdict when the allowance is used up, prepaid route $prepaid" in _run(Mode.ReviewExhausted, prepaid)
-    }
-    "return an unusable request of the free allowance once, only to that allowance" in _run(Mode.FreeAsksBadly, true)
   }
 
-  private def _reviews(mode: Mode): Boolean = mode == Mode.ReviewRefused || mode == Mode.ReviewAsks || mode == Mode.FreeAsksBadly || mode == Mode.ReviewExhausted
-
-  private def _exhausted(mode: Mode): Boolean = mode == Mode.Exhausted || mode == Mode.AsksExhausted
-
-  private def _asks_without_lines(mode: Mode): Boolean = mode == Mode.AsksWithoutLines || mode == Mode.AsksExhausted
-
-  private def _log(root: Path): Vector[String] = {
-    val file = root.resolve("repository").resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
-    if (Files.isRegularFile(file)) Files.readString(file, UTF_8).linesIterator.toVector else Vector.empty
+  "A request for evidence" should {
+    for (mode <- Mode.values.toVector.filter(_asks)) {
+      for (prepaid <- Vector(false, true)) {
+        s"be answered on the same common route: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+        s"be answered on the same judged route: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
+      }
+      s"be answered by the prepaid credit after the daily allowance: $mode" in _run(mode, true, credit = true)
+    }
   }
+
+  private def _reviews(mode: Mode): Boolean = mode.toString.startsWith("Review")
+  private def _lost(mode: Mode): Boolean = Set(Mode.ReviewLost, Mode.RepairLost)(mode)
+  /** The route ended the request before it had an answer that the workflow could use or refuse. */
+  private def _stopped(mode: Mode): Boolean = Set(Mode.ReviewUnjudged, Mode.RepairUnjudged, Mode.ReviewUnprepared, Mode.RepairUnprepared)(mode)
+  private def _adopted_later(mode: Mode): Boolean = Set(Mode.ReviewRefusedLocally, Mode.RepairRefusedLocally)(mode)
+  private def _asks(mode: Mode): Boolean = Set(Mode.ReviewAsks, Mode.ReviewAsksBadly, Mode.RepairAsks)(mode)
 
   private def _report(rationale: String): Public.GoalPhaseAcceptanceReport = Public.GoalPhaseAcceptanceReport(
     Vector(Public.GoalPhaseAcceptanceObservation("AC-01", "satisfied", rationale)), Vector.empty)
 
-  private def _run(mode: Mode, prepaid: Boolean, contract: Boolean = false): Unit = {
+  private def _run(mode: Mode, prepaid: Boolean, credit: Boolean = false, judged: Boolean = false): Unit = {
+    // The daily allowance is used up when the credit answers.
+    val route = if (credit) "openai-prepaid-credit" else "openai-daily"
+    val basis = if (credit) "provider-prepaid-balance" else "verified-daily-reservation"
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/unusable-local-answer").toAbsolutePath)
     val root = Files.createTempDirectory(parent, mode.toString.toLowerCase(java.util.Locale.ROOT) + "-").toRealPath()
     val checkout = root.resolve("repository")
     val path = "src/main/scala/Library.scala"
     // Only a review that is too large for the complete input gets selected evidence, which can be requested by its ID.
-    val notes = if (mode == Mode.FreeAsksBadly) (1 to 1600).map(i => s"  // $i " + "note " * 14 + "\n").mkString else ""
+    // A repair can only request lines that its first input did not have.
+    val notes = if (mode == Mode.ReviewAsksBadly || mode == Mode.RepairAsks) (1 to 1600).map(i => s"  // $i " + "note " * 14 + "\n").mkString else ""
     val broken = "object Library {\n  val value: Int = \"bad\"\n" + notes + "}\n"
     val fixed = broken.replace("\"bad\"", "42")
     val paths = Vector(path)
@@ -95,31 +102,19 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
     val plan = O.Plan(input.phaseIdentity, "1", input.phaseIdentity, input.repositoryIdentity,
       Vector(O.Step("step-1", "Give the library value its number", paths, Vector.empty, Vector(check.identity))),
       Vector(check.identity), repairLimit = 4,
-      acceptance = Option.when(mode == Mode.FreeAsksBadly)(GoalPhaseAcceptanceBoundary.Adoption("Fixture usage",
+      acceptance = Option.when(mode == Mode.ReviewAsksBadly)(GoalPhaseAcceptanceBoundary.Adoption("Fixture usage",
         Vector(GoalPhaseAcceptanceBoundary.Condition("AC-01", "step", true, "The library value is a number")))))
-    var local = Vector.empty[String]
-    var free = Vector.empty[String]
-    var unexpected = Vector.empty[String]
+    var sent = Vector.empty[(String, String)]
+    var kinds = Vector.empty[String]
+    var policies = Vector.empty[Option[String]]
+    var opened = Option.empty[io.circe.HCursor]
     val runner = new AiRunner {
       def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
         Consequence.operationInvalid("Unexpected fixture generate")
       def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
         Consequence.operationInvalid("Unexpected fixture chat")
       def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
-        req.metadata.get("ai.task.generic").fold(_free_(req))(_generic_(req, _))
-
-      /** The request that only the verified free allowance may serve. */
-      private def _free_(req: AiRecordRequest): Consequence[AiRecordResponse] = {
-        free :+= req.prompt
-        if (!req.metadata.get("ai.task.allowance-mode").contains("verified-daily")) unexpected :+= req.metadata.toString
-        if (_exhausted(mode)) Consequence.operationIllegal("ai.task.declined", "The daily allowance is used up")
-        else {
-          val replacement = if (mode == Mode.BothRefused) None else Some("42")
-          Consequence.success(AiRecordResponse(_answer_(_packet_(req.prompt), replacement), Some("gpt-5.6-terra"),
-            req.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
-              "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_free_answer")))
-        }
-      }
+        req.metadata.get("ai.task.generic").fold(Consequence.operationInvalid("Unexpected fixture contract"))(_generic_(req, _))
 
       private def _generic_(req: AiRecordRequest, raw: String): Consequence[AiRecordResponse] = {
         val wire = io.circe.parser.parse(raw).fold(error => fail(error.message), identity).hcursor
@@ -130,66 +125,95 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id) ++
           wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _) ++
           wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
-        if (_reviews(mode)) _review_(prompt, id, wire, metadata)
-        // Independent review stays with its caller.
-        else if (!packet.downField("failedCheck").succeeded)
+        val first = sent.isEmpty
+        val later = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+          "ai.usage.reservation_basis" -> basis, "openai.response_id" -> ("resp_answer_" + sent.size))
+        val local = Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "fixture-local")
+        def _answers_(answers: (String, Map[String, String], Record)*) = Consequence.success(
+          if (judged) _judged_answers_(req, answers.toVector, metadata, id, wire)
+          else _routed_(answers.last._3, metadata, id, wire, answers.last._1, answers.last._2))
+        def _reply_(answer: Record) = _answers_((route, later, answer))
+        def _local_reply_(answer: Record) = _answers_(("local-ollama", local, answer))
+        def _judged_(outcome: String): Record = Record.dataAuto("outcome" -> outcome, "summary" -> "The value is a number",
+          "findings" -> Vector.empty[String])
+        // The review after an adopted repair stays with its caller. The second request for a repair holds the first one.
+        if (!_reviews(mode) && !packet.downField("failedCheck").succeeded && !(mode == Mode.RepairAsks && sent.size == 1))
           Consequence.success(AiRecordResponse(Record.empty, None, metadata ++ Map(
             "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
-        else if (!_served_locally_(wire)) {
-          free :+= prompt
-          if (contract || !_served_daily_(wire)) unexpected :+= raw
-          Consequence.success(if (_exhausted(mode)) AiRecordResponse(Record.empty, None, metadata ++ Map(
-            "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "known-exhausted"))
-            else _routed_(_answer_(packet, if (mode == Mode.BothRefused) None else Some("42")), metadata, id, wire, "openai-daily",
-              Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
-                "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_free_answer")))
-        } else {
-          local :+= prompt
-          val answer = if (_asks_without_lines(mode)) Record.dataAuto("outcome" -> "insufficient-context",
-            "summary" -> "The history of the defect is missing", "files" -> Vector.empty[Record], "issues" -> Vector.empty[Record])
-            else _answer_(packet, None)
-          Consequence.success(_routed_(answer, metadata, id, wire, "local-ollama",
-            Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "fixture-local")))
+        else {
+          sent :+= id -> prompt
+          kinds :+= wire.get[String]("workKind").toOption.getOrElse("absent")
+          policies :+= wire.get[String]("routingPolicy").toOption
+          mode match {
+            case Mode.ReviewLost | Mode.RepairLost => Consequence.operationInvalid("The connection ended before the answer")
+            case Mode.ReviewRefusedLocally => _answers_(("local-ollama", local, _judged_("accepted")), (route, later, _judged_("accept")))
+            case Mode.RepairRefusedLocally =>
+              _answers_(("local-ollama", local, _answer_(packet, None)), (route, later, _answer_(packet, Some("42"))))
+            case Mode.ReviewUnjudged | Mode.RepairUnjudged | Mode.ReviewUnprepared | Mode.RepairUnprepared =>
+              val unprepared = mode == Mode.ReviewUnprepared || mode == Mode.RepairUnprepared
+              val answer = if (_reviews(mode)) _judged_("accepted") else _answer_(packet, None)
+              val reason = if (unprepared) "Daily route configuration is invalid" else "evaluator-exception"
+              val evaluation = Json.obj("disposition" -> (if (unprepared) "rejected" else "failed").asJson,
+                "elapsed_millis" -> 1.asJson, "reason_id" -> (if (unprepared) "answer-not-admitted" else reason).asJson,
+                "answer" -> Json.obj("outcome" -> answer.getString("outcome").get.asJson))
+              Consequence.success(_ended_(metadata, if (unprepared) "route-preparation-failed" else "evaluation-failed", Some(reason), id, wire,
+                Vector(_attempt_("route-1", "local-ollama", "failed", local, Some(evaluation)))))
+            // This outcome does not exist, so the verdict is refused.
+            case Mode.ReviewRefused => _local_reply_(_judged_("accepted"))
+            case Mode.ReviewAsks => _reply_(if (first) _asks_(packet) else _judged_("accept"))
+            case Mode.ReviewAsksBadly => _reply_(if (first) _judged_("insufficient-context")
+              else Record.create(_judged_("accept").asMap.toVector :+ ("acceptance" -> _report("Read").toRecord())))
+            case Mode.RepairRefused => _local_reply_(_answer_(packet, None))
+            case Mode.RepairAsksWithoutLines => _local_reply_(Record.dataAuto("outcome" -> "insufficient-context",
+              "summary" -> "The history of the defect is missing", "files" -> Vector.empty[Record], "issues" -> Vector.empty[Record]))
+            case Mode.RepairAsks if first =>
+              opened = Some(packet)
+              _reply_(Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "A note has to be read",
+                "missingEvidence" -> Record.dataAuto("candidate" -> packet.get[String]("candidate").toOption.get,
+                  "continuation" -> wire.get[String]("workIdentity").toOption.get, "reason" -> "A note has to be read",
+                  "ranges" -> Vector(Record.dataAuto("path" -> path, "firstLine" -> 1000, "lastLine" -> 1001)))))
+            case Mode.RepairAsks => _reply_(_answer_(opened.get, Some("42")))
+          }
         }
       }
 
-      /** The kinds of the local model in the standard configuration. No routing policy excludes it. */
-      private def _served_locally_(wire: io.circe.HCursor): Boolean = wire.get[String]("workKind").toOption.exists(
-        Set("review", "independent-review", "repair", "program-repair", "compiler-repair"))
+      private def _attempt_(id: String, route: String, disposition: String, observed: Map[String, String], evaluation: Option[Json]): Json =
+        Json.obj((Vector("attempt_id" -> id.asJson, "route" -> route.asJson, "disposition" -> disposition.asJson) ++
+          evaluation.map("evaluation" -> _) :+ ("receipt" -> (observed + ("ai.usage.total_tokens" -> "5")).asJson))*)
 
-      /** The daily route has an output limit for these kinds only. Without one it has no candidate. */
-      private def _served_daily_(wire: io.circe.HCursor): Boolean = wire.get[String]("routingPolicy").contains("verified-free-v1") &&
-        !_served_locally_(wire) && wire.get[String]("workKind").toOption.exists(Set("review", "independent-review", "strategic-design",
-          "compiler-repair", "program-repair", "classification", "extraction", "scoped-analysis", "task-instruction-generation"))
+      /** A request without an answer that the workflow can use. */
+      private def _ended_(metadata: Map[String, String], disposition: String, reason: Option[String], id: String,
+        wire: io.circe.HCursor, attempts: Vector[Json]): AiRecordResponse =
+        AiRecordResponse(Record.empty, None, metadata ++ reason.map("ai.task.reason" -> _) ++ Map("ai.task.disposition" -> disposition,
+          "ai.task.route_attempts" -> _envelope_(id, wire, None, attempts).noSpaces))
 
-      /** The local verdict has an outcome that does not exist, so it is refused. */
-      private def _review_(prompt: String, id: String, wire: io.circe.HCursor, metadata: Map[String, String]): Consequence[AiRecordResponse] = {
-        val verified = _served_daily_(wire)
-        val verdict = Record.dataAuto("outcome" -> (if (local.isEmpty && mode != Mode.FreeAsksBadly) "accepted" else "accept"),
-          "summary" -> "The value is a number", "findings" -> Vector.empty[String])
-        if (mode == Mode.FreeAsksBadly && free.isEmpty) {
-          free :+= prompt
-          Consequence.success(_routed_(Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "More has to be read",
-            "findings" -> Vector.empty[String]), metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
-              "ai.execution.model" -> "gpt-5.6-terra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
-              "openai.response_id" -> "resp_free_request")))
-        } else if (local.isEmpty && mode != Mode.FreeAsksBadly) {
-          local :+= prompt
-          Consequence.success(_routed_(verdict, metadata, id, wire, "local-ollama",
-            Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "fixture-local")))
-        } else {
-          free :+= prompt
-          if (!verified) unexpected :+= wire.value.noSpaces
-          if (mode == Mode.ReviewExhausted) Consequence.success(AiRecordResponse(Record.empty, None, metadata ++ Map(
-            "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "known-exhausted")))
-          else {
-            val answer = if (mode == Mode.ReviewAsks && free.size == 1) _asks_(_packet_(prompt))
-              else if (mode == Mode.FreeAsksBadly) Record.create(verdict.asMap.toVector :+ ("acceptance" -> _report("Read").toRecord()))
-              else verdict
-            Consequence.success(_routed_(answer, metadata, id, wire, "openai-daily", Map("ai.execution.provider" -> "openai",
-              "ai.execution.model" -> "gpt-5.6-terra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
-              "openai.response_id" -> "resp_free_verdict")))
-          }
+      private def _envelope_(id: String, wire: io.circe.HCursor, active: Option[String], attempts: Vector[Json]): Json =
+        Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> id.asJson,
+          "work_identity" -> wire.get[String]("workIdentity").toOption.get.asJson, "active_attempt_id" -> active.asJson,
+          "attempts" -> Json.fromValues(attempts))
+
+      /** Asks the workflow about each answer, as a service with the capability does, and stops at the first usable one. */
+      private def _judged_answers_(req: AiRecordRequest, answers: Vector[(String, Map[String, String], Record)],
+        metadata: Map[String, String], id: String, wire: io.circe.HCursor): AiRecordResponse = {
+        val evaluator = req.properties.find(_.name == "textus-ai.generic-dispatch.result-evaluator").getOrElse(fail("No evaluator was sent"))
+          .value.asInstanceOf[java.util.function.Function[Record, Json]]
+        val judgements = answers.map(value => value -> evaluator(value._3))
+        def _disposition_(value: Json) = value.hcursor.get[String]("disposition").toOption.get
+        val (refused, rest) = judgements.span((_, value) => _disposition_(value) == "rejected")
+        val attempts = refused.zipWithIndex.map { case (((name, observed, answer), value), index) =>
+          _attempt_("route-" + (index + 1), name, "failed", observed, Some(value.deepMerge(Json.obj("elapsed_millis" -> 1.asJson,
+            "answer" -> io.circe.parser.parse(take(answer.toJsonStringC)).toOption.get))))
+        }
+        rest.headOption match {
+          case None => _ended_(metadata, "no-usable-answer", None, id, wire, attempts)
+          case Some(((name, observed, answer), value)) =>
+            val disposition = _disposition_(value)
+            val reply = _routed_(answer, metadata, id, wire, name, observed)
+            val active = "route-" + (attempts.size + 1)
+            reply.copy(metadata = reply.metadata ++ Map(
+              "ai.task.disposition" -> (if (disposition == "accepted") "api-completed" else disposition),
+              "ai.task.route_attempts" -> _envelope_(id, wire, Some(active), attempts :+ _attempt_(active, name, "completed", observed,
+                Some(value.deepMerge(Json.obj("elapsed_millis" -> 1.asJson))))).noSpaces))
         }
       }
 
@@ -208,10 +232,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
 
       private def _routed_(answer: Record, metadata: Map[String, String], id: String, wire: io.circe.HCursor, route: String,
         observed: Map[String, String]): AiRecordResponse = {
-        val attempts = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> id.asJson,
-          "work_identity" -> wire.get[String]("workIdentity").toOption.get.asJson, "active_attempt_id" -> "route-1".asJson,
-          "attempts" -> Json.arr(Json.obj("attempt_id" -> "route-1".asJson, "route" -> route.asJson,
-            "disposition" -> "completed".asJson, "receipt" -> observed.asJson)))
+        val attempts = _envelope_(id, wire, Some("route-1"), Vector(_attempt_("route-1", route, "completed", observed, None)))
         AiRecordResponse(answer, observed.get("ai.execution.model"), metadata ++ observed ++ Map(
           "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> attempts.noSpaces) ++
           // The daily route reports only the total of its tokens.
@@ -255,7 +276,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
         SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
           capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1") ++
-            Option.when(contract)("textus-ai.bounded-included-task.v1"), isDefault = true))))
+            Option.when(judged)("textus-ai.generic-result-evaluation.v1"), isDefault = true))))
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "unusable-local-answer-selection", "unusable-local-answer-start")
@@ -288,118 +309,106 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       Files.writeString(checkout.resolve(path), if (_reviews(mode)) fixed else broken, UTF_8)
       val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing value", Vector.empty,
         None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
-        .copy(acceptance = Option.when(mode == Mode.FreeAsksBadly)(_report("The value is a number")))
+        .copy(acceptance = Option.when(mode == Mode.ReviewAsksBadly)(_report("The value is a number")))
       read_value[Public.GoalPhaseWorkSubmissionResult](take(_call_("submitGoalPhaseWorkResult", List(
         Property("sessionId", session, None), Property("result", result.toRecord(), None),
         Property("resultReference", reference.toRecord(), None),
         Property("executionEvidence", Public.WorkflowExecutionEvidence(Vector(reference), Some(executor), None,
           Some(Public.WorkflowExecutionObservation(placement, origin, executor, role))), None))))).accepted shouldBe true
 
-      if (_reviews(mode)) {
-        When("ordinary Advance checks the Step and has it reviewed")
+      if (_lost(mode)) {
+        When("ordinary Advance sends the request and its result stays unknown")
         val views = (1 to 3).toVector.map(_ => _advance_())
-
-        if (mode == Mode.ReviewExhausted) {
-          Then("the review goes to its caller, and the reason of the local verdict is reported")
-          val review = views.find(_.work.exists(_.kind == "ReviewStep")).getOrElse(fail(views.map(_.message).mkString("\n")))
-          (local.size, free.size) shouldBe (1, 1)
-          unexpected shouldBe empty
-          views.map(_.message).mkString("\n") should include ("known-exhausted")
-          views.map(_.message).mkString("\n") should include ("rejection reason=invalid-public-outcome")
-
-          And("the log has the refused send and the one that was not dispatched")
-          val log = _log(root).filter(_.contains("ReviewStep"))
-          log.exists(_.contains("outcome-unknown")) shouldBe true
-          log.exists(line => line.contains(":free:1") && line.contains("not-dispatched")) shouldBe true
-          review.work.map(_.kind) shouldBe Some("ReviewStep")
-        } else {
-        Then("the free allowance gives the verdict, and no caller reviews")
+        Then("the work stops, and nothing is sent again without a request of the user")
         withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
-          views.flatMap(_.work).map(_.kind) should not contain "ReviewStep"
-          (local.size, free.size) shouldBe (if (mode == Mode.FreeAsksBadly) 0 else 1, if (mode == Mode.ReviewRefused) 1 else 2)
+          sent.size shouldBe 1
+          views.last.kind shouldBe "Wait"
+          views.last.message should include ("provider-result-unconfirmed")
         }
-        unexpected shouldBe empty
-        if (mode == Mode.ReviewAsks) {
-          free.last should include (free.head)
-          free.last should include ("Previously requested evidence follows")
+      } else if (_adopted_later(mode)) {
+        When("ordinary Advance sends the work and the workflow refuses the local answer")
+        val views = (1 to 3).toVector.map(_ => _advance_())
+        Then("the answer of the next route is adopted from the same request, and no caller does the work")
+        withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
+          sent.size shouldBe 1
+          views.flatMap(_.work).map(_.kind) should not contain (if (_reviews(mode)) "ReviewStep" else "RepairStep")
         }
-        if (mode == Mode.FreeAsksBadly) free.last should include ("Your request for evidence could not be used")
-        else free.head should include (local.head.linesIterator.toVector.last)
+        Files.readString(checkout.resolve(path), UTF_8) shouldBe fixed
+        And("the refused answer, its reason and its receipt stay in the evidence of the adopted one")
+        val refused = _receipts(_payloads(root)).flatMap(WorkflowAiDispatch.refusedAnswers(_))
+        refused.map(_.route).distinct shouldBe Vector("local-ollama")
+        refused.forall(value => value.reason.nonEmpty && value.answer.hcursor.get[String]("outcome").isRight) shouldBe true
+        _refusals(checkout) should not be empty
+      } else if (_asks(mode)) {
+        When("ordinary Advance sends the work and a route asks for evidence")
+        val views = (1 to 3).toVector.map(_ => _advance_())
+        Then("the second request has the complete input and the answer, and no caller does the work")
+        withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
+          sent.size shouldBe 2
+          views.flatMap(_.work).map(_.kind) should not contain (if (_reviews(mode)) "ReviewStep" else "RepairStep")
         }
+        Files.readString(checkout.resolve(path), UTF_8) shouldBe fixed
+        sent.last._2 should include (mode match {
+          case Mode.ReviewAsks => "Previously requested evidence follows"
+          case Mode.ReviewAsksBadly => "Your request for evidence could not be used"
+          case _ => "// 998 note"
+        })
+        if (mode == Mode.ReviewAsks) sent.last._2 should include (sent.head._2)
       } else {
-        When("ordinary Advance compiles the Step and asks for the repair")
-        val adopted = mode == Mode.RefusedThenAdopted || mode == Mode.AsksWithoutLines
-        val expected = if (adopted) "ReviewStep" else "RepairStep"
+        When("ordinary Advance sends the work and the answer cannot be used")
+        val expected = if (_reviews(mode)) "ReviewStep" else "RepairStep"
         var last = _advance_()
         var count = 1
         while (!last.work.map(_.kind).contains(expected) && count < 8) { last = _advance_(); count += 1 }
         withClue(s"Last result: ${last.kind} ${last.message}: ")(last.work.map(_.kind) shouldBe Some(expected))
-
-        Then("the free allowance gets the same input once, and no other route is asked")
-        // Without a prepaid route an unusable request is returned to the local model once before that.
-        val asked = if (_asks_without_lines(mode) && !prepaid) 2 else 1
-        (local.size, free.size) shouldBe (asked, 1)
-        free.head should include (local.head.linesIterator.toVector.last)
-        unexpected shouldBe empty
-        Files.readString(checkout.resolve(path), UTF_8) shouldBe (if (adopted) fixed else broken)
-
+        Then("the caller gets the work, and only an unusable request was returned once before that")
+        val asked = if (mode == Mode.RepairAsksWithoutLines) 2 else 1
+        sent.size shouldBe asked
+        Files.readString(checkout.resolve(path), UTF_8) shouldBe (if (_reviews(mode)) fixed else broken)
         And("another Advance sends nothing again")
         _advance_().work.map(_.kind) shouldBe Some(expected)
-        (local.size, free.size) shouldBe (asked, 1)
-        if (mode == Mode.Exhausted) last.message should include ("API result not admitted at repair proposal (edit-1:")
-        if (mode == Mode.AsksExhausted) {
-          last.message should include (if (contract) "provider-declined" else "known-exhausted")
-          last.message should include ("provider-context-incomplete")
-        }
+        sent.size shouldBe asked
       }
+      And("every request names its real kind and the same policy")
+      kinds.distinct shouldBe Vector(if (_reviews(mode)) "independent-review" else "program-repair")
+      policies.distinct shouldBe Vector(Option.when(!prepaid)("verified-free-v1"))
     }
   }
+
+  /** The payloads that the workflow retained in its own store. */
+  private def _payloads(root: Path): Vector[Json] = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try {
+      val rows = connection.createStatement().executeQuery("SELECT mechanicalPayload FROM continuations WHERE mechanicalPayload IS NOT NULL")
+      Iterator.continually(rows).takeWhile(_.next()).map(_.getString(1)).toVector
+        .flatMap(text => io.circe.parser.parse(text.stripPrefix("cncf.workflow-json.v1:")).toOption)
+    } finally connection.close()
+  }
+
+  /** Every object below a payload that records the attempts of a request. */
+  private def _receipts(values: Vector[Json]): Vector[Json] = values.flatMap { value =>
+    val own = Option.when(value.hcursor.get[String]("ai.task.route_attempts").isRight)(value).toVector
+    own ++ _receipts(value.asObject.toVector.flatMap(_.values) ++ value.asArray.toVector.flatten)
+  }
+
+  /** The reasons of refused answers in the log of the checkout. */
+  private def _refusals(checkout: Path): Vector[String] =
+    Files.readString(checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)).linesIterator.toVector
+      .flatMap(io.circe.parser.parse(_).toOption).map(_.hcursor.downField("details").downField("evaluation"))
+      .filter(_.get[String]("disposition").contains("rejected")).flatMap(_.get[String]("reason").toOption)
 }
 
 object NativeBoundedAiCliSpec {
   enum Mode derives CanEqual {
-    case RefusedThenAdopted, AsksWithoutLines, Exhausted, AsksExhausted, BothRefused, ReviewRefused, ReviewAsks, FreeAsksBadly, ReviewExhausted
+    case RepairRefused, RepairAsksWithoutLines, RepairAsks, RepairLost, RepairRefusedLocally, RepairUnjudged, RepairUnprepared,
+      ReviewRefused, ReviewAsks, ReviewAsksBadly, ReviewLost, ReviewRefusedLocally, ReviewUnjudged, ReviewUnprepared
   }
 }
 
-/** Decides which answers of the local model lead to the verified free allowance, and what that send may use.
-  */
+/** Fits requested evidence into the room of the next request, and reads the tokens of a send. */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
-final class LocalAnswerRouteSpec extends AnyWordSpec with Matchers with GivenWhenThen {
-  import GoalPhaseNativeReviewAttempt as A
-
-  private val _binding = A.Binding("session", 10, "ReviewStep", Some("step"), org.goldenport.cncf.workflow.ContextReference("plan", "2"),
-    "36", "repository", 1, GoalPhaseOrderedProgression.Snapshot("head", "tree"), "retained-checks",
-    "session:native-review-api:10", "session:ordered-review:12", 13, Some("issuing-context"), None)
-
-  private def _judge(provider: String, outcome: String): A.Outcome = {
-    val execution = Map("ai.execution.provider" -> provider, "ai.execution.model" -> "model") ++
-      Option.when(provider == "openai")("ai.usage.reservation_basis" -> "verified-daily-reservation")
-    val route = if (provider == "openai") "openai-daily" else "local-ollama"
-    val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> _binding.attempt.asJson,
-      "work_identity" -> _binding.continuation.asJson, "active_attempt_id" -> "route-1".asJson,
-      "attempts" -> Json.arr(Json.obj("route" -> route.asJson, "attempt_id" -> "route-1".asJson,
-        "disposition" -> "completed".asJson, "receipt" -> execution.asJson))).noSpaces
-    val facts = execution ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> _binding.attempt,
-      "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> routes) ++
-      Option.when(provider == "openai")("openai.response_id" -> "resp_native_test")
-    val record = Json.obj("outcome" -> outcome.asJson, "summary" -> "Reviewed".asJson, "findings" -> Json.arr())
-    A.genericObservation(_binding, WorkflowAiDispatch.GenericOutcome(WorkflowAiDispatch.Disposition.ApiCompleted, None, None, None,
-      GoalPhaseNativeMetadata.record(record), None, facts), requireAcceptance = false, expectedCriteria = None, packet = None,
-      retainRejected = (_, _) => None)
-  }
-
-  "A review answer" should {
-    "lead to the free allowance only when the local model gave it and it was refused" in {
-      Given("a verdict that exists and a verdict that does not, from the local model and from the free allowance")
-      val cases = for (provider <- Vector("ollama", "openai"); outcome <- Vector("accept", "accepted")) yield provider -> outcome
-      When("the answers are judged")
-      val led = cases.filter((provider, outcome) => A.refusedLocalAnswer(_judge(provider, outcome)))
-      Then("only the refused local answer leads there")
-      led shouldBe Vector("ollama" -> "accepted")
-    }
-  }
+final class NextRequestSpec extends AnyWordSpec with Matchers with GivenWhenThen {
 
   "A request for more evidence than fits" should {
     "get the entries that fit in the requested order, and the names of the others" in {
@@ -471,23 +480,6 @@ final class LocalAnswerRouteSpec extends AnyWordSpec with Matchers with GivenWhe
       When("the tokens are read")
       val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(500), property)
       Then("only a consistent observation counts")
-      withClue(checked.status.toString)(checked.passed shouldBe true)
-    }
-  }
-
-  "The send to the free allowance" should {
-    "never keep a paid route, and change nothing in work that is already bound to the free routes" in {
-      Given("bindings with every combination of the prepaid route and the free policy")
-      val flags = org.scalacheck.Gen.oneOf(Option.empty[Boolean], Some(true), Some(false))
-      val property = org.scalacheck.Prop.forAll(flags, flags) { (prepaid, policy) =>
-        val binding = _binding.copy(prepaidRouting = prepaid, verifiedFreePolicy = policy)
-        val free = A.freeBinding(binding)
-        free.verifiedFree && (if (binding.verifiedFree) free == binding else free.prepaidRouting.isEmpty) &&
-          free.copy(prepaidRouting = prepaid, verifiedFreePolicy = policy) == binding && A.freeBinding(free) == free
-      }
-      When("the bindings are used for the send")
-      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default, property)
-      Then("each one is bound to the verified free allowance")
       withClue(checked.status.toString)(checked.passed shouldBe true)
     }
   }

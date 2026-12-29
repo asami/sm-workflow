@@ -23,7 +23,7 @@ import WorkflowScalaToolProcess as Tool
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -33,6 +33,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   private val _format_provider = Tool.capability
   private val _lint_provider = "sm-workflow-scalafix-preview"
   private val _source_limit = 1048576
+  private val _inspection = "ordered-candidate:inspection"
   private val _tool_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafix-imports|scalafmt):[0-9]+:apply)-result".r
   private val _preview_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafix-imports|scalafmt):[0-9]+:preview)-result".r
   private val _zero_batch_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafmt):zero-batch)-result".r
@@ -49,7 +50,43 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   }
 
   def recordedAfter(original: InstanceRecord, current: InstanceRecord): Boolean =
-    current.history.drop(original.history.size).exists(_.causation.value.startsWith("ordered-candidate:scala-cleanup:"))
+    current.history.drop(original.history.size).exists(entry => _is_cleanup(entry.causation.value))
+
+  /** Whether the inspection stopped inside its cleanup. A finished cleanup that is followed by the first source-history
+    * effect does not count: the source-history owner then knows the stopped effect and its recovery. */
+  def stoppedInside(original: InstanceRecord, current: InstanceRecord): Boolean = {
+    val causes = _own_inspection(current.history.drop(original.history.size).map(_.causation.value))
+    val following = causes.drop(causes.indexWhere(_is_cleanup))
+    causes.exists(_is_cleanup) && !(_finished_steps(following).exists(size =>
+      following.lift(size).contains("ordered-candidate:source-history-intent-0") && !following.drop(size).exists(_is_cleanup)))
+  }
+
+  /** The record after the finished cleanup that directly follows an inspection, or the inspection itself. */
+  def finishedAfterC(current: InstanceRecord, inspected: InstanceRecord): Consequence[InstanceRecord] = {
+    val following = current.history.drop(inspected.history.size)
+    _finished_steps(following.map(_.causation.value)) match {
+      case Some(0) => Consequence.success(inspected)
+      case Some(size) => GoalPhaseNativeHistory.prefixC(current, following(size - 1).revision)
+      case None => F.invalid("Scala cleanup has a step without its result")
+    }
+  }
+
+  /** The records up to the next inspection. A later inspection has its own cleanup, which says nothing about this one. */
+  private def _own_inspection(causes: Vector[String]): Vector[String] = {
+    val next = causes.indexOf(_inspection, causes.indexOf(_inspection) + 1)
+    if (next < 0) causes else causes.take(next)
+  }
+
+  private def _is_cleanup(cause: String): Boolean = cause.startsWith("ordered-candidate:scala-cleanup:")
+
+  /** The number of leading cleanup records, if every intent is directly followed by its own result. */
+  private def _finished_steps(causes: Vector[String]): Option[Int] = {
+    val steps = causes.takeWhile(_is_cleanup)
+    Option.when(steps.grouped(2).forall {
+      case Vector(intent, result) => intent.endsWith("intent") && result == intent.stripSuffix("intent") + "result"
+      case _ => false
+    })(steps.size)
+  }
 
   def configured(core: ActionCall.Core): Boolean = _registered(core, _format_provider) || _registered(core, _lint_provider) ||
     _managed_formatter_c(core, "sm-workflow-repository").toOption.contains(true)
@@ -329,8 +366,69 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       !path.split('/').exists(Set("generated", "src_managed", "target"))
 
   private[admission] def boundedFormatterPath(path: String): Boolean = path != null && _handwritten(path)
-  private[admission] def boundedFormatterConfiguredC(core: ActionCall.Core, workspace: String): Consequence[Boolean] =
-    _managed_formatter_c(core, workspace)
+  private[admission] def boundedFormatterConfiguredC(core: ActionCall.Core, root: java.nio.file.Path,
+    workspace: String): Consequence[Boolean] = for {
+    managed <- _managed_formatter_c(core, workspace)
+    enabled <- if (managed) Consequence.success(false)
+      else WorkflowScalaLintAction.formatterEnabledC(core, root, workspace)
+    _ <- if (enabled) _not_working("scalafmt", "scalafmt-effective-preview and scalafmt-apply are not registered for this workspace")
+      else Consequence.unit
+  } yield managed
+
+  private val _probe_path = "src/main/scala/ToolProbe.scala"
+  private val _probe_source = "object ToolProbe {}\n"
+
+  private def _not_working[A](tool: String, reason: String): Consequence[A] =
+    Consequence.configurationInvalid(tool + " is switched on but does not work: " + reason.take(1024) +
+      ". Repair it and advance again, or set validation." + tool + ".enabled to false in project.yaml.")
+
+  private def _reason[A](value: Consequence[A]): String = value match {
+    case Consequence.Failure(conclusion) => conclusion.show
+    case Consequence.Success(_) => "no reason was reported"
+  }
+
+  private def _probed_c(tool: String, preview: Consequence[Tool.Preview]): Consequence[Unit] = preview match {
+    case Consequence.Success(value) if Set(Tool.PreviewStatus.Applied, Tool.PreviewStatus.Unchanged)(value.status) => Consequence.unit
+    case Consequence.Success(value) => _not_working(tool, value.diagnostic.filter(_.trim.nonEmpty).getOrElse(value.status.toString))
+    case failure => _not_working(tool, _reason(failure))
+  }
+
+  /** Runs each selected tool on a fixed correct source before any work of this
+    * candidate is recorded. A failure is therefore about the tool, never about a
+    * source with a syntax error. A project without `project.yaml` selects no tool. */
+  def readyC(core: ActionCall.Core, root: java.nio.file.Path, candidate: String, paths: Vector[String]): Consequence[Unit] = {
+    val workspace = "sm-workflow-repository"
+    paths.find(_handwritten).fold(Consequence.unit) { path => for {
+      declared <- WorkflowScalaLintAction.projectDeclaredC(core, root, workspace)
+      _ <- if (declared) _scalafix_ready_c(core, root, workspace) else Consequence.unit
+      _ <- if (declared) _scalafmt_ready_c(core, root, workspace, candidate, path) else Consequence.unit
+    } yield () }
+  }
+
+  private def _scalafix_ready_c(core: ActionCall.Core, root: java.nio.file.Path, workspace: String): Consequence[Unit] =
+    WorkflowScalaLintAction.rewriteEligibilityC(core, root, workspace, _cleanup_rule) match {
+      case Left("scala-dialect-unset") => _not_working("scalafix", "project.yaml has no build.scalaVersion")
+      // Any other refusal means that the project selected no such cleanup, or is reported by the cleanup itself.
+      case Left(_) => Consequence.unit
+      case Right(config) => _probed_c("scalafix", Tool.scalafixC(core,
+        Tool.Input(_probe_path, _probe_source, Map(_lint_path -> config.configuration)), "RedundantSyntax.configured", config.scalaVersion))
+    }
+
+  private def _scalafmt_ready_c(core: ActionCall.Core, root: java.nio.file.Path, workspace: String,
+    candidate: String, path: String): Consequence[Unit] = for {
+    enabled <- WorkflowScalaLintAction.formatterEnabledC(core, root, workspace)
+    managed <- if (enabled) _managed_formatter_c(core, workspace) else Consequence.success(false)
+    _ <- if (!enabled) Consequence.unit
+      else if (managed) boundedFormatterTargetC(core, root, workspace, candidate, path) match {
+        case Consequence.Success(_) => Consequence.unit
+        case failure => _not_working("scalafmt", _reason(failure))
+      }
+      else WorkflowScalaLintAction.explicitFormatterConfigurationC(core, root, workspace).flatMap {
+        case None => _not_working("scalafmt", "the project has no runner.dialect in .scalafmt.conf, and no build target discovery is registered")
+        case Some(config) => _probed_c("scalafmt", Tool.previewC(core,
+          Tool.Input(_probe_path, _probe_source, Map(_config_path -> config))))
+      }
+  } yield ()
 
   /** Read-only target preparation for owners with their own checkpoint protocol.
     * The returned target is bound to the admitted workspace and source bytes;

@@ -172,7 +172,10 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         binding = Attempt.Binding(session, failure.revision.value, Repair.kind, Repair.continuation(failure, Some(7)),
           snapshot.tree, material.asJson)
         attempt <- Attempt.startC(storage, Native.advanceOperation, _configuration_, call.core, failure, binding,
-          Right(provider -> Repair.task(binding, "Offline historic proposal attempt")))
+          Right(Attempt.Send(provider, WorkflowAiDispatch.GenericWork(WorkflowAiDispatch.Scope(Attempt.identity(binding),
+            WorkflowAiThinkingPolicy.WorkKind.ProgramRepair, "Program repair", Some(binding.candidate), Vector.empty, Vector.empty,
+            "GoalPhaseWorkResult"), binding.continuation, Repair.task(binding, "").schema, None, "standard-work", 86400000L, 0L, 65536,
+            WorkflowAiDispatch.reviewMaximumBytes), "Offline historic proposal attempt")))
       } yield { observed = Some(failure -> attempt); () }
     }
     observed.get

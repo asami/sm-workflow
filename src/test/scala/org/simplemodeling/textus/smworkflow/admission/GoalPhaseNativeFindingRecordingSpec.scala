@@ -34,7 +34,7 @@ import SplitPhaseExplicitPartitionFixture.take
   *  version Oct. 27, 2026
   *  version Nov. 21, 2026
   *  version Dec. 11, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 25, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -506,11 +506,53 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       val redisplayed = e.advance(id)
       // Closure reports its correction once; redisplay retains the same pending work.
       next.message shouldBe redisplayed.message +
-        " Commit hygiene mode=auto-fix; corrected: Supported CML or docs Markdown correction rechecked cleanly."
+        " Commit hygiene mode=auto-fix; corrected: Supported whitespace correction rechecked cleanly."
       redisplayed.copy(message = next.message) shouldBe next
       e.work(id) shouldBe pending
       _checks(directory) shouldBe checks
       e.observe().head shouldBe committed
+    }
+  }
+
+  private[admission] def qualifyTrailingWhitespace(): Unit = _qualify_trailing(corrected = false)
+  private[admission] def qualifyCorrectedTrailingWhitespace(): Unit = _qualify_trailing(corrected = true)
+
+  /** The hand-corrected form starts from the retained diagnostic of mode=error. */
+  private def _qualify_trailing(corrected: Boolean): Unit = {
+    Given("a normal two-Step episode whose reviewed source has trailing whitespace")
+    val directory = _root()
+    _episode(directory, initialize = true, selected = _plan(two = true), selectedPolicy = None, hygiene = true,
+      hygieneMode = Some(if (corrected) "error" else "auto-fix")) { e =>
+      val id = e.start()
+      e.advance(id)
+      val implementation = e.work(id)
+      val file = directory.resolve("repository/step-1.txt")
+      Files.writeString(file, "Assigned source.  \nSecond line\t\nThird line\n \n")
+      e.submit(implementation)
+      val review = e.advance(id)
+      e.submit(e.work(id), Some(review), "accept")
+      val waiting = e.advance(id)
+      e.authority(id, waiting)
+      val before = e.observe().head
+      val checks = _checks(directory)
+      if (corrected) {
+        val refused = e.advance(id)
+        refused.condition shouldBe Some("phase.Closing")
+        refused.message should include ("step-1.txt:1: trailing whitespace")
+        e.observe().head shouldBe before
+        Files.writeString(file, "Assigned source.\nSecond line\nThird line\n")
+        new ProcessBuilder("git", "add", "--", "step-1.txt").directory(directory.resolve("repository").toFile)
+          .inheritIO().start().waitFor() shouldBe 0
+      }
+      When("ordinary Advance closes the reviewed Step")
+      val next = e.advance(id)
+      Then("one commit holds the text without trailing whitespace and starts the next Step without another check or review")
+      next.work.get.kind shouldBe "ImplementStep"
+      next.work.get.stepIdentity shouldBe Some("step-2")
+      e.commit(e.observe().head).parents shouldBe Vector(before)
+      Files.readString(file) shouldBe "Assigned source.\nSecond line\nThird line\n"
+      e.observe().dirty.map(_.path) should not contain "step-1.txt"
+      _checks(directory) shouldBe checks
     }
   }
 

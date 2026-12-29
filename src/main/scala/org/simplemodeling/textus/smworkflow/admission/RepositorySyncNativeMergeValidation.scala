@@ -26,7 +26,7 @@ import WorkflowValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -443,7 +443,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
             case None => for {
               _ <- preconditionsC(store, pending)
               workspace = RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository")
-              configured <- GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(store.core, workspace)
+              configured <- GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(store.core,
+                java.nio.file.Path.of(pending.payload.root), workspace)
               result <- if (!configured) Consequence.success(pending) else for {
                 plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(store.core)
                 workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => N.invalid(e.message), Consequence.success)

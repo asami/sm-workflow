@@ -169,7 +169,16 @@ private[smworkflow] object WorkflowAiDispatch {
   }
 
   def selectedSupportsContinuation(core: ActionCall.Core, runner: AiRunner): Boolean =
-    core.component.exists { component =>
+    _selected_socket(core, runner).exists(supportsContinuation(_, runner))
+
+  /** Whether the selected service asks the workflow about each answer before it chooses the next route. */
+  private[admission] def supportsEvaluation(socket: AiRunnerSocketSet, runner: AiRunner): Boolean = {
+    val members = socket.spiMembers.filter(member => member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef])
+    members.size == 1 && members.head.metadata.capabilities.contains(evaluationCapability)
+  }
+
+  private def _selected_socket(core: ActionCall.Core, runner: AiRunner): Option[AiRunnerSocketSet] =
+    core.component.flatMap { component =>
       val routing: Option[AiRunnerSocketSet] = component.port.get[ProviderRoutingSocket].filter(_.spiMembers.exists(member =>
         (member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef]) &&
           member.metadata.capabilities.contains(_generic_capability) &&
@@ -177,7 +186,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val socket = routing.orElse(component.port.entries.collectFirst {
         case candidate: AiRunnerSocketSet if candidate.spiContract.name == "ai-runner" => candidate
       })
-      socket.exists(supportsContinuation(_, runner))
+      socket
     }
 
   private val _air_claude_profiles = Set("air-full", "air-local-claude")
@@ -368,11 +377,88 @@ private[smworkflow] object WorkflowAiDispatch {
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
-    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None)
+    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None) {
+    /** The same work as a new complete request. textus-ai-core owns the order of the routes. */
+    def again(identity: String): GenericWork = copy(scope = scope.copy(identity = identity), continuationExchange = None)
+  }
+
+  /** The latency of work that has no time limit of its own. The settings of textus-ai-core then decide. */
+  private[admission] val noLatencyLimitMillis: Long = 86400000L
+
+  private[admission] val evaluationCapability = "textus-ai.generic-result-evaluation.v1"
+  private val _evaluation_property = "textus-ai.generic-dispatch.result-evaluator"
+
+  /** What the workflow says about one answer, before textus-ai-core ends the request or takes the next route. */
+  enum Judgement {
+    case Accepted
+    case NeedsContext
+    case Rejected(reason: String)
+  }
+
+  /** Judges only the record of an answer. It has no effect and does not know which route gave the answer. */
+  type Judge = Record => Judgement
+
+  /** The producer admits only short reason codes. */
+  private[admission] def reasonCode(value: String): String = {
+    val code = Option(value).getOrElse("").replaceAll("[^A-Za-z0-9._:-]+", "-").dropWhile(!_.isLetterOrDigit).take(128)
+    if (code.isEmpty) "answer-not-admitted" else code
+  }
+
+  private def _evaluation_property_of(judge: Judge): Property = {
+    val carrier = new Function[Record, Json] {
+      def apply(record: Record): Json = judge(record) match {
+        case Judgement.Accepted => Json.obj("disposition" -> "accepted".asJson)
+        case Judgement.NeedsContext => Json.obj("disposition" -> "needs-additional-context".asJson)
+        case Judgement.Rejected(reason) => Json.obj("disposition" -> "rejected".asJson, "reason_id" -> reasonCode(reason).asJson)
+      }
+    }
+    Property(_evaluation_property, carrier, None)
+  }
+
+  /** One answer that the workflow refused, with its reason code. */
+  final case class RefusedAnswer(attempt: String, route: String, reason: String, answer: Json)
+
+  private[admission] def refusedAnswers(value: GenericOutcome): Vector[RefusedAnswer] = refusedAnswers(value.metadata.asJson)
+
+  private[admission] def refusedAnswers(facts: Json): Vector[RefusedAnswer] =
+    _route_attempts(facts).flatMap { entry =>
+        val evaluation = entry.downField("evaluation")
+        for {
+          _ <- evaluation.get[String]("disposition").toOption.filter(_ == "rejected")
+          attempt <- entry.get[String]("attempt_id").toOption
+          route <- entry.get[String]("route").toOption
+          reason <- evaluation.get[String]("reason_id").toOption
+          answer <- evaluation.downField("answer").focus
+        } yield RefusedAnswer(attempt, route, reason, answer)
+      }
+
+  /** The reasons of requests that ended before the last one, with every answer that the workflow refused in them. */
+  private[admission] def earlierRequests(sends: Vector[(String, Option[Json])]): String = sends.map { (reason, facts) =>
+    val refused = facts.toVector.flatMap(refusedAnswers).map(answer => s"${answer.route} answer refused: ${answer.reason}")
+    " The request before it ended (" + (reason +: refused).mkString(", ") + ")."
+  }.mkString
 
   /** The tokens that the receipt of one send reports. The daily route reports only
     * the observed total. Parts that disagree with their total are no report. */
   private[admission] def reportedTokens(facts: Json): Option[Long] = {
+    val refused = _refused_receipts(facts).map(_reported_tokens)
+    // A request without a usable answer has no receipt of its own.
+    val own = Option.when(refused.isEmpty || facts.hcursor.get[String]("ai.task.disposition").toOption.exists(answered))(
+      _reported_tokens(facts))
+    val counted = refused ++ own
+    Option.when(counted.forall(_.nonEmpty))(counted.flatten.sum)
+  }
+
+  /** The receipts of the answers that the workflow refused. They used tokens too. */
+  private def _refused_receipts(facts: Json): Vector[Json] =
+    _route_attempts(facts).filter(_.downField("evaluation").get[String]("disposition").toOption.exists(Set("rejected", "failed")))
+      .flatMap(_.downField("receipt").focus)
+
+  private def _route_attempts(facts: Json): Vector[io.circe.HCursor] =
+    facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)
+      .flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption).toVector.flatten.map(_.hcursor)
+
+  private def _reported_tokens(facts: Json): Option[Long] = {
     def count(name: String): Option[Long] =
       facts.hcursor.get[String]("ai.usage." + name).toOption.flatMap(_.toLongOption).filter(_ >= 0)
     def stated(name: String): Boolean = facts.hcursor.downField("ai.usage." + name).focus.nonEmpty
@@ -385,12 +471,6 @@ private[smworkflow] object WorkflowAiDispatch {
       if !stated("total_tokens") || count("total_tokens").contains(total)
     } yield total
   }
-
-  /** The work kind on the wire for a send that must pass the local model. The verified-free policy excludes only the paid
-    * route, and a typed request cannot name a model. The local model is registered for reviews and repairs, so it
-    * declines this kind before it reads the input. The daily route has an output limit for it, but none for
-    * `implementation`. The scope keeps the real kind, which selects the thinking model. */
-  private[admission] val freeWireKind: WorkKind = WorkKind.ScopedAnalysis
 
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
@@ -430,7 +510,7 @@ private[smworkflow] object WorkflowAiDispatch {
   }
   final case class Limits private[WorkflowAiDispatch] (maxLatency: FiniteDuration, costBudget: CostBudgetMicrounits,
     outputLimit: OutputCharacterLimit, inputLimit: InputByteLimit) {
-    require(maxLatency != null && maxLatency.toMillis > 0 && maxLatency.toMillis <= 86400000L)
+    require(maxLatency != null && maxLatency.toMillis > 0 && maxLatency.toMillis <= noLatencyLimitMillis)
   }
   enum ContextAccess(val wire: String) {
     case SuppliedContent extends ContextAccess("supplied-content")
@@ -444,7 +524,21 @@ private[smworkflow] object WorkflowAiDispatch {
     case ApiDeclined extends Disposition("api-declined")
     case ApiFailed extends Disposition("api-failed")
     case ApiUncertain extends Disposition("api-uncertain")
+    /** The answer asks for more input. Its record is the request. */
+    case NeedsAdditionalContext extends Disposition("needs-additional-context")
+    /** Every eligible route was used, and the workflow refused each answer that it gave. */
+    case NoUsableAnswer extends Disposition("no-usable-answer")
+    /** The workflow could not judge an answer. */
+    case EvaluationFailed extends Disposition("evaluation-failed")
+    /** A route could not be prepared because of its configuration. */
+    case RoutePreparationFailed extends Disposition("route-preparation-failed")
+
+    /** The record holds an answer of an identified route. */
+    def answered: Boolean = this == ApiCompleted || this == NeedsAdditionalContext
   }
+
+  private[admission] def answered(disposition: String): Boolean =
+    Disposition.values.exists(value => value.wire == disposition && value.answered)
 
   enum ApiDisposition(val wire: String) {
     case Declined extends ApiDisposition("api-declined")
@@ -481,7 +575,7 @@ private[smworkflow] object WorkflowAiDispatch {
         (work.requiredCapabilities ++ work.requiredTools).forall(ExternalId.isValidValue) &&
         work.caller.forall(r => r != null && r.provider == "codex" && ExternalId.isValidValue(r.model) && _valid_wire_text(r.effort)) &&
         work.requestedModel.forall(ExternalId.isValidValue) && ContextAccess.values.exists(_.wire == work.contextAccess) &&
-        work.maxLatencyMillis > 0 && work.maxLatencyMillis <= 86400000L && work.budgetMicrounits >= 0 &&
+        work.maxLatencyMillis > 0 && work.maxLatencyMillis <= noLatencyLimitMillis && work.budgetMicrounits >= 0 &&
         work.maxOutputCharacters > 0 && work.maxInputBytes > 0 && work.maxInputBytes <= reviewMaximumBytes)
       WorkflowAiOutputSchema._read_c(work.schema, diagnostic).map(schema => Work(
         requestId = RequestId(work.scope.identity),
@@ -525,14 +619,6 @@ private[smworkflow] object WorkflowAiDispatch {
   private def _daily_preparation_failure(value: Conclusion): Boolean =
     value.causes.exists(cause => cause.observation.taxonomy.category == Taxonomy.Category.Configuration &&
       cause.observation.getMessage.contains(_daily_unconfigured))
-
-  /** The included-only single-route protocol returns this exact configuration
-    * cause from group preparation, before creating any candidate or dispatch. */
-  def dailyBoundedPreparationFailure(value: Conclusion): Option[Conclusion] =
-    Option.when(_daily_preparation_failure(value))(
-      value ++ Consequence.operationIllegal(_preparation_code, "Daily group preparation failed").conclusion ++
-        Consequence.operationIllegal(preparationNoSendCode, "The verified daily route was not dispatched").conclusion ++
-        Consequence.operationIllegal(_adapter_code, "Included review dispatch failed").conclusion)
 
   final case class PreparationCause(category: String, symptom: String, code: String)
   object PreparationCause {
@@ -682,10 +768,13 @@ private[smworkflow] object WorkflowAiDispatch {
     * deliberately lazy: only the selected producer may materialize content.
     * A failure or uncertain outcome is never retried by this entry point. */
   def dispatchRetainedC(runner: AiRunner, work: GenericWork, encode: () => Consequence[String],
-      core: org.goldenport.cncf.action.ActionCall.Core)(using ExecutionContext): Consequence[GenericOutcome] =
+      core: org.goldenport.cncf.action.ActionCall.Core, judge: Option[Judge] = None)
+      (using ExecutionContext): Consequence[GenericOutcome] =
     Consequence.run {
+      // A service without the capability gives its answer as before, and the workflow judges it afterwards.
+      val evaluator = judge.filter(_ => _selected_socket(core, runner).exists(supportsEvaluation(_, runner)))
       WorkflowAiThinkingPolicy._select_c(core, work).flatMap(thinking => _retained_work_c(work, thinking))
-        .flatMap(request => dispatchC(runner, request, () => encode().flatMap(InputPayload.fromWireC)))
+        .flatMap(request => _dispatch_with_context_c(runner, request, () => encode().flatMap(InputPayload.fromWireC), None, evaluator))
     }
 
   def dispatchRetainedC(runner: AiRunner, work: GenericWork, encode: () => Consequence[String])
@@ -694,23 +783,26 @@ private[smworkflow] object WorkflowAiDispatch {
 
   def dispatchC(runner: AiRunner, request: Work, encode: () => Consequence[InputPayload])
       (using ExecutionContext): Consequence[GenericOutcome] =
-    _dispatch_with_context_c(runner, request, encode, None)
+    _dispatch_with_context_c(runner, request, encode, None, None)
 
   private[admission] def diagnosticRecordC(runner: AiRunner, request: Work, input: InputPayload,
       target: AiRecordDiagnosticService.Target)(using ExecutionContext): Consequence[GenericOutcome] =
     if (!request.phaseRouting || request.thinking.isEmpty || request.caller.nonEmpty ||
         request.contextAccess != ContextAccess.SuppliedContent || request.continuationExchange.nonEmpty)
       Consequence.operationIllegal("ai.task.invalid", "Invalid structured diagnostic dispatch")
-    else _dispatch_with_context_c(runner, request, () => Consequence.success(input), Some(target))
+    else _dispatch_with_context_c(runner, request, () => Consequence.success(input), Some(target), None)
 
   private def _dispatch_with_context_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload],
-      target: Option[AiRecordDiagnosticService.Target])(using ExecutionContext): Consequence[GenericOutcome] = Consequence.run {
-    _dispatch_wire_c(runner, intent, encode, target)
+      target: Option[AiRecordDiagnosticService.Target], judge: Option[Judge])
+      (using ExecutionContext): Consequence[GenericOutcome] = Consequence.run {
+    _dispatch_wire_c(runner, intent, encode, target,
+      judge.filter(_ => intent.phaseRouting && intent.contextAccess == ContextAccess.SuppliedContent))
   }.leftMap(original => original ++ Consequence.operationIllegal[Unit]("ai.dispatch.adapter",
     "Generic workflow dispatch failed").conclusion)
 
   private def _dispatch_wire_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload],
-      target: Option[AiRecordDiagnosticService.Target])(using ExecutionContext): Consequence[GenericOutcome] = {
+      target: Option[AiRecordDiagnosticService.Target], judge: Option[Judge])
+      (using ExecutionContext): Consequence[GenericOutcome] = {
     val thinking = intent.thinking
     def _invalid_ = Consequence.operationIllegal("ai.task.invalid", "Invalid generic workflow dispatch or response")
     def _valid_(s: String) = _valid_wire_text(s)
@@ -743,10 +835,12 @@ private[smworkflow] object WorkflowAiDispatch {
     val request = AiRecordRequest("", intent.schema._wire_record, requirement = AiRunnerRequirement(purpose = Some("software-analysis")),
       metadata = Map("ai.task.contract" -> contract, "ai.task.generic" -> Json.obj(fields*).noSpaces),
       properties = Vector(Property("textus-ai.generic-dispatch.encoder", supplier, None)) ++
-        intent.continuationExchange.toVector.map(value => Property("textus-ai.generic-dispatch.continuation-exchange", value, None)))
+        intent.continuationExchange.toVector.map(value => Property("textus-ai.generic-dispatch.continuation-exchange", value, None)) ++
+        judge.toVector.map(_evaluation_property_of))
     executeRecordC(runner, request).flatMap { response =>
       val metadata = response.metadata
       val disposition = metadata.get("ai.task.disposition")
+      val answered = disposition.exists(WorkflowAiDispatch.answered)
       val api = metadata.get("ai.task.api_disposition")
       val reason = metadata.get("ai.task.reason")
       val hasCallerFields = metadata.contains("ai.task.caller_model") || metadata.contains("ai.task.caller_effort")
@@ -796,7 +890,7 @@ private[smworkflow] object WorkflowAiDispatch {
                 }
               val activeField = cursor.get[Option[String]]("active_attempt_id")
               val active = activeField.toOption.flatten
-              wellformed && activeField.isRight && (if (disposition.contains("api-completed")) active.exists { id =>
+              wellformed && activeField.isRight && (if (answered) active.exists { id =>
                 entries.count(entry => entry.get[String]("attempt_id").contains(id) &&
                   entry.get[String]("disposition").contains("completed")) == 1
               } else active.isEmpty)
@@ -806,20 +900,24 @@ private[smworkflow] object WorkflowAiDispatch {
       val known = disposition.exists {
         case "caller-execution" => caller.nonEmpty && reason.exists(_valid_) &&
           api.forall(Set("api-declined", "api-failed", "api-uncertain"))
-        case "api-completed" => api.isEmpty && !hasCallerFields && response.model.exists(ExternalId.isValidValue) &&
+        case "api-completed" | "needs-additional-context" => (disposition.contains("api-completed") || judge.nonEmpty) && api.isEmpty && !hasCallerFields && response.model.exists(ExternalId.isValidValue) &&
           (thinking.nonEmpty || intent.legacyModel.forall(model => response.model.contains(model.wire))) &&
           (if (intent.phaseRouting) phaseReceiptValid(metadata, intent.requestId.value, intent.workId.value, response.model)
            else metadata.get("ai.execution.provider").contains("openai") &&
              metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation"))
         case "unavailable" | "api-declined" | "api-failed" | "api-uncertain" =>
           api.isEmpty && !hasCallerFields && reason.exists(_valid_)
+        case "evaluation-failed" | "route-preparation-failed" =>
+          judge.nonEmpty && api.isEmpty && !hasCallerFields && reason.exists(_valid_)
+        case "no-usable-answer" => judge.nonEmpty && api.isEmpty && !hasCallerFields && reason.isEmpty &&
+          refusedAnswers(metadata.asJson).nonEmpty
         case _ => false
       }
       val typedDisposition = disposition.flatMap(name => Disposition.values.find(_.wire == name))
       val typedApi = api.flatMap(name => ApiDisposition.values.find(_.wire == name))
       if (!bound || !known || !structured || !attemptsBound || !response.model.forall(ExternalId.isValidValue) ||
           typedDisposition.isEmpty || typedApi.size != api.size ||
-          (intent.phaseRouting && disposition.contains("api-completed") &&
+          (intent.phaseRouting && answered &&
             !metadata.contains("ai.task.route_attempts"))) _invalid_
       else Consequence.success(GenericOutcome(typedDisposition.get, typedApi, reason.map(OutcomeReason.apply),
         caller, response.record, response.model.map(ModelId.apply), metadata))

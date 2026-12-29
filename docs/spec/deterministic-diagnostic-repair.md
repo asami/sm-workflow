@@ -48,44 +48,48 @@ and gives preference to the production repair recipe when applicable. The
 recipe decides which returned edits are safe to apply. A concrete diagnostic
 outside that recipe can still receive a Metals request.
 
-Once Metals returns a conclusive result without an edit, the runtime evaluates
-supported Scalafix rules separately against each remaining diagnostic. It
-records the rule, diagnostic ordinal and reason for every excluded selection;
-there is no first-diagnostic fallback. `ProcedureSyntax` requires its exact
-procedure-syntax diagnostic and source span. A type error such as CNCF
-P117-C2 E172 skips that rule.
+### Order of compile repairs
 
-An explicitly configured `RemoveUnused` can repair a compiler unused-import
-diagnostic on one complete ordinary import line. Selectors, wildcards and
-comments remain outside this bounded recipe. The rule must survive effective
-project rule selection and removal; tool disablement also excludes it. Its
-project dialect must match the uniquely discovered BSP target, which must
-match the failed compiler receipt. The source set selects
-`validation.scalaLint.semanticdbRoots.compile` or `.test`. Missing roots or
-metadata produce a recorded unavailable outcome. CNCF verifies the selected
-metadata bytes, SemanticDB document URI and source content before launching
-the semantic rule; stale data produces no automatic source edit.
+Each means of repair is followed by its own compilation, so its effect is known.
+AI receives only the errors that the tools leave.
 
-The independent typed `scalafix-apply` grant applies to the actual worktree.
-The retained version-7 tool attempt distinguishes Scalafix from Metals and
-records the compiler diagnostic, BSP binding, actual rule, dialect inputs,
-classpath, verified SemanticDB, engine and process termination. An admitted
-changed result also retains original bytes, exact diff and post-edit hash for
-the selected source. No-op, failure, missing data and uncertain partial effects
-remain distinct. A proposed change must equal the exact diagnostic recipe;
-observed changes outside that recipe stay unknown and block another tool.
-The existing consumer path observes the already-applied bytes once, then owns
-candidate inspection, formatting, revalidation and adoption or guarded
-restoration. A matching, applied tool edit requires normal candidate inspection
-and revalidation before the next effect. If Metals reduces the
-complete diagnostic set to a strict subset with the same selected checks, the
-runtime may keep that edit and let Scalafix examine the remaining diagnostics.
-The runtime restores the last automatic edit through the existing rollback
-when a failed revalidation does not establish that proof. A successful local
-correction needs no semantic repair request. After the bounded local routes
-are exhausted, the runtime selects the ordinary AI or caller route. An unknown
-tool outcome remains a wait. Existing issued work keeps its original execution
-decision.
+1. The candidate passes the ordinary Scala cleanup and is compiled.
+2. After a compile error, the fixed rules correct what the compiler message
+   alone determines, and the source is compiled again.
+3. Metals proposes an edit for one admitted diagnostic, and the source is
+   compiled again.
+4. The local model does the same, then the free allowance, then the caller.
+5. When the source compiles, the other checks and the review follow.
+
+The fixed rules cover an invalid literal import, unused imports on complete
+ordinary lines, and procedure syntax whose signature is on one line. All
+messages of one file are corrected in one edit. Scalafix has no stage between
+Metals and the local model, because its rules do not address type errors.
+Retained Scalafix attempts of earlier builds are still read and completed.
+
+A repair is kept when it reduces the errors, also when some remain:
+
+- fewer errors remain than before; or
+- every earlier error is gone, and the edited files have no error, although
+  other files show their first errors; or
+- the earlier errors were syntax errors, they are gone, and the compiler now
+  reports type errors that they had hidden.
+
+After any other repair, the runtime restores the source to its state right
+before that repair and records `ordered-compile-repair-restore`. This covers
+edits by AI and by the caller. When a file has changed since the
+check, nothing is taken back, and the repair goes on from the current source. The next request names the routes whose edits were taken back.
+The runtime does not ask an automatic route again for that failure. An edit whose
+parts came from the local model and the free allowance counts for both. A repair
+that adds or deletes a file or changes a file mode stays, and the next repair
+continues from it.
+A failure other than a compile error keeps the existing rollback.
+
+The Scala cleanup, with Scalafmt when it is on, runs for every candidate and so
+also before the compilation of a repair. The checks therefore run on the formatted
+source, and formatting needs no compilation of its own. The next repair receives the
+formatted source, and the lines of a compile error refer to it. A file with a syntax
+error is left as written, and it is formatted in the run after its correction.
 
 A workspace bind refusal before BSP discovery retains the cause and records
 that the tool was unavailable before launch. Version 3 Metals records can carry
@@ -143,7 +147,8 @@ tool version unreported when the tool response does not supply it.
 An enabled, applicable tool missing from PATH is a known prelaunch configuration
 gap. `continue` permits the already available ordered Scalafix or ordinary
 repair route. If there is no available alternative, the operation returns an
-error. The same policy applies to an unavailable fixed publication program or
+error. This policy does not cover Metals, Scalafix and Scalafmt; see the next section.
+The same policy applies to an unavailable fixed publication program or
 workspace needed for artifact applicability, which has no fallback. Explicit
 disablement, untrusted input, permission denial, observed tool failure and
 unknown execution are handled by their existing rules. The runtime emits the
@@ -372,6 +377,34 @@ configuration, clipped output, extra edits, stale bytes and historical decoding.
 These executable specifications require execution to establish qualification;
 production project qualification remains a separate post-release activity.
 
+## Switches of the source tools
+
+`project.yaml` switches each tool separately:
+
+| Setting | Default |
+|---|---|
+| `validation.metals.enabled` | `true` |
+| `validation.scalafix.enabled` | `true` |
+| `validation.scalafmt.enabled` | `false` |
+
+When a tool is on and does not work, the command ends with an error. The error
+names the tool, the reason and the setting that switches the tool off. No work is
+issued. After the repair of the tool, or with the tool off, the next Advance
+continues at the same place.
+
+- Before a candidate is recorded, Scalafix and Scalafmt each run once on a fixed
+  correct source. A failure there is therefore a failure of the tool. Scalafix
+  takes part when a [rewrite applies](#ordinary-scala-cleanup). A rewrite that the
+  project selects needs `build.scalaVersion`.
+- Metals is tried when a compile error reaches it. A missing program or grant, a
+  refused build connection and a failed start are such errors. An answer without
+  an edit, a proposal that sm-workflow does not accept, a timeout for one source,
+  a source without a single build target and a source with a syntax error are not.
+
+A project without `project.yaml` has selected no tool. There an unavailable tool
+is recorded and the next means of repair follows. Scalafmt formats only the
+files that a candidate changes; no whole repository is formatted.
+
 ## Ordinary Scala cleanup
 
 Candidate inspection can run allowlisted Scalafix rewrites, the existing
@@ -389,13 +422,26 @@ register the fixed Java executable and pinned tool classpath file in the host's
 recipe. The bridge previews one isolated file with Scalafix 0.12.1 or Scalafmt
 3.8.6.
 
-The exact Scala 3 procedure-syntax migration diagnostic selects its fixed
-Scalafix rewrite by default. It needs no project `.scalafix.conf` or Scala
-version declaration. An explicit Scala version still applies the supported
-version check. Set `validation.scalafix.enabled: false` in `project.yaml`
-to disable the workflow's Scalafix previews and diagnostic rewrite.
+Set `validation.scalafix.enabled: false` in `project.yaml` to disable the
+workflow's Scalafix previews and rewrites.
 `validation.sharedScalaLint: false` continues to suppress these previews.
 FixCheck has its own policy.
+
+Scalafix has three uses. Each has its own default:
+
+| Use | Default | Setting |
+|---|---|---|
+| Rewrite before a compilation: `RedundantSyntax` | on | `validation.scalafix.enabled` |
+| Check of the own rules: FixCheck | on | `sm-workflow.fix-check` and its [narrower settings](goal-phase-validation-recovery.md) |
+| Rewrite of a whole code base by a dedicated rule | off | select only that rule in `.scalafix.conf`; it runs inside FixCheck |
+
+- sm-workflow owns the default rewrites in its packaged `scala-lint/scalafix/v1/default.conf`:
+  `RedundantSyntax` with `finalObject` on and `stringInterpolator` off. Each item in the
+  project's `.scalafix.conf` overrides it. FixCheck does not read this file.
+- A rule that only the default selects runs for Scala 3.3.8 and 2.12.18, and does nothing for
+  another or an unstated version. When the project itself selects the rule, that is an error.
+- `OrganizeImports` runs only when a project selects it, and `RemoveUnused` has no
+  stage of its own. Both need compiled information.
 
 For `OrganizeImports`, the Phase route currently admits Scala 3.3.8, explicit
 `OrganizeImports.removeUnused = false`, and a region of distinct named
@@ -547,9 +593,10 @@ diagnostic/action proof; a concurrent source edit is preserved as a conflict or
 an admission stop. The existing candidate, formatting, validation and conditional
 rollback chain then owns adoption. CNCF's application is not evidence that
 Compile or TestCompile succeeded. A failed revalidation with a strict subset of
-the original compiler diagnostics retains verified Metals or Scalafix progress
-and selects from the fresh residual diagnostics. Unchanged or regressed failures
-enter conditional rollback, which restores only matching postimages, including
+the original compiler diagnostics retains verified progress
+and selects from the fresh residual diagnostics. Unchanged or regressed compile
+failures are restored as described under the order of compile repairs. Other
+failures enter conditional rollback, which restores only matching postimages, including
 attributable subsequent cleanup, and preserves conflicting edits. The original
 diagnostic and tool evidence remain available.
 
@@ -579,7 +626,7 @@ receipts; independent review and native Phase acceptance remain separate.
 
 ## Diagnostic evidence in ordinary repair work
 
-When Metals or Scalafix cannot finish a repair, ordinary `RepairStep` work can
+When the tools cannot finish a repair, ordinary `RepairStep` work can
 include `repairToolEvidence`. The record identifies the failed candidate tree
 and validation source revision. Each observation identifies the retained
 result, selected check, tool and outcome. It can include the original

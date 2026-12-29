@@ -292,11 +292,15 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       proof.oldGeneration == controller.generation && payload.humanAnswer.isEmpty &&
       (proof.supersededQuestion.nonEmpty == (controller.stage == O.Stage.Decision))),
       "prefix selection crosses its actual generation or technical Decision")
-    _ <- _check(payload.stagedPrimary.isEmpty || (selected == controller.plan && controller.stage == O.Stage.InspectCandidate),
+    stagedValidation = payload.stagedPrimary.nonEmpty && payload.validationReference.nonEmpty
+    _ <- _check(payload.stagedPrimary.isEmpty || (selected == controller.plan &&
+      (if (stagedValidation) controller.stage == O.Stage.Validation && controller.candidate.nonEmpty &&
+        controller.checksReceipt.isEmpty && !controller.reconstructionStoppedRepairReservation
+      else controller.stage == O.Stage.InspectCandidate)),
       "completed staging reconstruction must preserve its current Step and Plan")
     state <- controller.reconstructDevelopmentC(selected, selection.freshCapture,
       payload.sourceTargetGeneration, reasons, adoptDecision = actualAnswer.nonEmpty,
-      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty,
+      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty && !stagedValidation,
       terminatedCheck = payload.terminatedCheck.nonEmpty)
     _ <- _check(payload.prefixSelection.forall(_.newGeneration == state.generation),
       "prefix selection did not produce its recorded fresh generation")
@@ -403,7 +407,10 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
         question.identity.startsWith(value.sessionId + ":ordered-human:"))) &&
     value.stagedPrimary != null && value.stagedPrimary.forall(primary =>
       value.prefixSelection.isEmpty && value.humanAnswer.isEmpty && value.semanticResult.nonEmpty &&
-        value.candidateReference.isEmpty && value.validationReference.isEmpty &&
+        (value.candidateReference.isEmpty && value.validationReference.isEmpty ||
+          value.candidateReference.exists(reference => reference.identity == value.sessionId &&
+            reference.revision.toLongOption.exists(n => n > 0 && n < value.fromRevision.toLong)) &&
+          value.validationReference.contains(ContextReference(value.sessionId, value.fromRevision))) &&
         value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence &&
         validStagedPrimary(primary, value.observation, value.candidatePaths)) &&
     value.terminatedCheck != null && value.terminatedCheck.forall(termination => termination == terminatedTimeout &&

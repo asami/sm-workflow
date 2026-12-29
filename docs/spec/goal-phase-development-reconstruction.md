@@ -110,6 +110,12 @@ selection and bindings. Text outside the block must match, including its
 opening and closing lines. The runtime obtains both texts from the verified
 Git delta and consumes an adoption at most once along that lineage.
 
+A separate commit can also edit the prose of one `docs/phase/phase-*.md` document,
+even when a completed Step owns that document. The commit must modify only that
+regular file, and its Plan block must stay as it was, or stay absent. The Session
+retains its own Plan, so such an edit changes no requirement of the running
+Session. The Phase checklist stays protected.
+
 Other changes to a completed Step's owned paths or the selected documents,
 unsupported Git changes, and contradictions in the lineage stop issuance.
 

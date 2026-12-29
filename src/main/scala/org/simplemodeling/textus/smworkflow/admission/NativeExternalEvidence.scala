@@ -75,6 +75,7 @@ private[smworkflow] object NativeExternalEvidence {
     case ValidationRecovery extends Purpose(GoalPhaseValidationRecovery.purpose)
     case ClosureRecovery extends Purpose(GoalPhaseClosureRecovery.purpose)
     case RemainingPlanAdoption extends Purpose(GoalPhaseRemainingPlanAdoption.purpose)
+    case DependencyFormalRelease extends Purpose(GoalPhaseFormalReleaseEvidence.purpose)
     case DependencySourceRevision extends Purpose(GoalPhaseDependencySourceRevision.purpose)
     case PrerequisitePublicationRecovery extends Purpose(GoalPhasePrerequisitePublicationRecovery.purpose)
     case PrerequisitePublicationObservation extends Purpose(GoalPhasePrerequisitePublicationUnknownRecovery.observationPurpose)
@@ -245,6 +246,28 @@ private[smworkflow] object NativeExternalEvidence {
         } yield Some(selected)
       }
     } yield boundary
+
+    def formalReleaseC(core: ActionCall.Core, reference: ContextReference):
+        Consequence[GoalPhaseFormalReleaseEvidence.Observation] = {
+      val purpose = Purpose.DependencyFormalRelease
+      val identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
+      for {
+        record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
+          recordIdentity(purpose, identity))
+        row <- record.map(Consequence.success).getOrElse(
+          Consequence.securityPermissionDenied("Trusted formal release evidence was not provisioned at the supplied reference"))
+        raw <- row.getString(storageField).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Trusted formal release evidence has no typed payload"))
+        value <- decodeStorageC(raw)
+        current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
+        admitted <- observeValidatedC(value, current, purpose, identity, value.binding, core.executionContext.clock.instant())
+        receipt <- admitted.evidence.binding.as[GoalPhaseFormalReleaseEvidence.Receipt]
+          .fold(error => Consequence.stateConflict(error.message), Consequence.success)
+        _ <- if (value.reference == reference.identity && value.revision == reference.revision &&
+            value.participant == receipt.scope.participant) Consequence.unit
+          else Consequence.securityPermissionDenied("Formal release evidence crosses its exact reference or declared participant")
+      } yield GoalPhaseFormalReleaseEvidence.Observation(reference, value.issuer, admitted.occurredAt.toString, receipt)
+    }
 
     def purposeTestTerminationC(core: ActionCall.Core, reference: org.goldenport.cncf.workflow.ContextReference,
       target: T.Target): Consequence[Option[T.Observation]] = for {
@@ -525,6 +548,7 @@ private[smworkflow] object NativeExternalEvidence {
       case Purpose.ValidationRecovery => GoalPhaseValidationRecovery.selectBinding(value)
       case Purpose.ClosureRecovery => GoalPhaseClosureRecovery.selectBinding(value)
       case Purpose.RemainingPlanAdoption => GoalPhaseRemainingPlanAdoption.selectBinding(value)
+      case Purpose.DependencyFormalRelease => GoalPhaseFormalReleaseEvidence.select(value)
       case Purpose.DependencySourceRevision => GoalPhaseDependencySourceRevision.selectBinding(value)
       case Purpose.PrerequisitePublicationRecovery => GoalPhasePrerequisitePublicationRecovery.selectBinding(value)
       case Purpose.PrerequisitePublicationObservation => GoalPhasePrerequisitePublicationUnknownRecovery.selectObservation(value)

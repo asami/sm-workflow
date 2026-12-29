@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 16, 2026
- * @version Dec. 16, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -83,7 +83,7 @@ final class RepositorySyncFailedFixCheckDeferralSpec extends AnyWordSpec with Gi
       val home = Files.createDirectory(root.resolve("home"))
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
       val ai = Path.of(sys.props("user.home"),
-        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car")
+        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car")
       val command = NativeWorkflowCliFixture.candidateCommand(car) ++ Vector(
         "--component-file", ai.toString, s"--textus.test.home.path=$home",
         "--textus.test.home.inherit.runtime=false", "--textus.test.home.inherit.credentials=false",

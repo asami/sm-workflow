@@ -194,6 +194,7 @@ private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: Nativ
       _admit_evidence_c(core, Purpose.RemainingPlanAdoption, key(reference.identity, reference.revision), binding)
   }
   val dependencySourceRevision: GoalPhaseDependencySourceRevision.EvidencePort = new GoalPhaseDependencySourceRevision.EvidencePort {
+    override def formalReleaseC(core: ActionCall.Core, reference: ContextReference) = reader.formalReleaseC(core, reference)
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json) =
       _admit_evidence_c(core, Purpose.DependencySourceRevision, key(reference.identity, reference.revision), binding)
   }

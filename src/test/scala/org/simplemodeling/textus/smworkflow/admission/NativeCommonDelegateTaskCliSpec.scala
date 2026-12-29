@@ -278,7 +278,7 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
     val configured = if (privateProducer.isEmpty) installed else {
       val descriptor = root.resolve(".textus/assembly.yaml")
       val source = Files.readString(descriptor)
-      val companion = "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+      val companion = "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n"
       Files.writeString(descriptor, source.replace("security:\n", companion + "security:\n"))
       installed.mapObject(_.add("textus.ai.bounded-task.openai", "false".asJson)
         .add("textus.ai.bounded-task.local-ollama", "false".asJson))

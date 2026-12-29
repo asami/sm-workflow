@@ -1653,6 +1653,11 @@ reapproval, semantic work or same-call retry. An unresolved clean precheck,
 unknown intent/result or interrupted acknowledgement remains Wait; missing
 success or a generic exit never establishes nonexecution or replay permission.
 
+An earlier actual check that reported trailing whitespace can permit its removal
+from the reported lines of those owned paths. Checks and review of the original
+candidate stay applicable; whole-Phase checks later run on the committed content.
+The EOF rule below also applies to blank last lines that such a check reported.
+
 An earlier actual EOF-only failure can permit only removal of extra terminal
 LF bytes from the same reported owned paths. Complete ordinary UTF8 typed blob
 bytes without NUL must establish unchanged regular mode `100644`/`100755`,

@@ -21,7 +21,7 @@ import S.given
   * SPECIFICATION-OWNED. Checks and local commits are real. No AI provider,
   * network, push or publication is used.
   * @since   Dec. 24, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -60,7 +60,7 @@ final class NativePhase17EntryPointsCliSpec extends AnyWordSpec with Matchers wi
     // The same offline AI companion and isolated home that ordinaryChat selected.
     private val _companion = Vector("--component-file", sys.props.get("smworkflow.spec.aiRuntimeCar")
       .orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR")).getOrElse(Path.of(System.getProperty("user.home"),
-        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car").toString),
+        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car").toString),
       "--textus.test.home.path=" + _scenario.root.resolve("offline-home"), "--textus.test.home.inherit.runtime=false",
       "--textus.test.home.inherit.credentials=false", "--textus.test.home.inherit.repositories=true")
     val root: Path = _scenario.root

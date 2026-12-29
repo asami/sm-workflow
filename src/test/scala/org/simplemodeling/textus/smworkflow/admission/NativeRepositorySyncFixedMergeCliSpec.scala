@@ -50,12 +50,12 @@ final class NativeRepositorySyncFixedMergeCliSpec extends AnyWordSpec with Given
       val command = NativeWorkflowCliFixture.candidateCommand(component)
       val companion = sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR").map(Path.of(_)).getOrElse(
         Path.of(System.getProperty("user.home"),
-          ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+          ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car"))
       val configuration = root.resolve(".textus/config.json")
       val assembly = root.resolve(".textus/assembly.yaml")
       Files.writeString(assembly, Files.readString(assembly)
         .replaceFirst("(?m)^    version: [^\\r\\n]+", "    version: " + version)
-        .replace("security:", "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:"))
+        .replace("security:", "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\nsecurity:"))
       val policy = RepositorySyncNativeMergeValidation.Policy("fixture-fixed-test", 1, "required",
         "Validate the combined Scala sources with the registered whole-repository Test",
         Vector(RepositorySyncNativeMergeValidation.Check("test", 1)))

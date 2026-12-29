@@ -309,13 +309,22 @@ lookup. A clean precheck without its intent, a retained intent without completio
 or any unknown effect remains Wait and grants no replay. Missing success or a
 generic exit code never establishes known-no-commit. There is no same-call retry.
 
-Only an earlier admitted actual EOF-only failure can permit a difference from
-the reviewed candidate. The owner requires every native change to be `M` on
+An earlier admitted check can permit two differences from the reviewed
+candidate. The first is removal of trailing spaces and tabs from the exact lines
+that the check reported in an owned path. Every other byte of the file stays the
+same, and a blank line left at the end is removed. Automatic correction applies
+this removal and commits in the same Advance; see
+[Commit completion and recovery](commit-completion-and-recovery.md). The same
+removal made by hand and staged is admitted by the next ordinary Advance.
+
+The second is removal of extra blank last lines. Only an earlier actual failure
+that reported them can permit it: an EOF-only check, or a check that reported
+them beside trailing whitespace. The owner requires every native change to be `M` on
 an owned path reported by that earlier check, with distinct present old/new
 blob IDs and unchanged regular mode `100644` or `100755`. Complete typed UTF8
 blob bytes without NUL must prove removal solely of extra terminal LF bytes:
 the original ends in at least two LF bytes, and the nonempty result retains all
-other bytes followed by exactly one LF. No trailing-space, CR, semantic, rename,
+other bytes followed by exactly one LF. No unreported trailing-space, CR, semantic, rename,
 delete, type or mode change qualifies. Other changes require the ordinary
 affected validation/review route.
 

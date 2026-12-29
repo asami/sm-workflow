@@ -134,18 +134,32 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       case Vector(change) if change.status == "M" && _regular_source_change(change) &&
           !_disjoint(change.path.value, protectedpaths) =>
         val selected = revisions.filter(_.documents.source.phasePath == change.path.value)
-        if (selected.isEmpty) acceptedSourceChangesC(files, protectedpaths).map(_ => None)
+        if (selected.isEmpty && !_phase_document(change.path.value))
+          acceptedSourceChangesC(files, protectedpaths).map(_ => None)
         else for {
           before <- _blob_text_c(core, change.oldBlob.get)
           after <- _blob_text_c(core, change.newBlob.get)
           matched <- adoptedDocumentChangeC(files, selected, before, after)
           accepted <- matched match {
             case Some(value) => Consequence.success(Some(value))
+            case None if phaseNarrativeChange(files, before, after) => Consequence.success(None)
             case None => acceptedSourceChangesC(files, protectedpaths).map(_ => None)
           }
         } yield accepted
       case _ => acceptedSourceChangesC(files, protectedpaths).map(_ => None)
     }
+
+  /** The Session retains its own Plan, so the prose of a Phase document can be
+    * updated between Steps. The checklist and the Plan block stay protected. */
+  private[admission] def phaseNarrativeChange(files: Vector[GitTreeChange], before: String, after: String): Boolean =
+    files match {
+      case Vector(change) => change.status == "M" && _regular_source_change(change) &&
+        _phase_document(change.path.value) && GoalPhaseDocumentPlan.selectedPlanUnchanged(before, after)
+      case _ => false
+    }
+
+  private def _phase_document(path: String): Boolean =
+    path != "docs/phase/README.md" && _planning_path(path) && !path.endsWith("-checklist.md")
 
   private[admission] def adoptedDocumentChangeC(files: Vector[GitTreeChange], revisions: Vector[AdoptedDocumentRevision],
     before: String, after: String): Consequence[Option[Long]] =

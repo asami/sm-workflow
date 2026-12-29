@@ -10,7 +10,8 @@ import org.simplemodeling.textus.smworkflow.admission.{ValidationTestPolicy, Com
   * This adapter owns no suite catalog, annotation interpreter or metadata merge.
   * @since   Oct. 24, 2026
   *  version Oct. 31, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec. 29, 2026
   */
 object LabelledTestSelection {
   def inventory(root: String, revision: String): String = {
@@ -131,8 +132,12 @@ object LabelledTestSelection {
     select(root, revision, purpose, suites, Array.empty[String], Array.empty[String])
 }
 
-/** Report actual ScalaTest success identities for CNCF's Admission protocol. */
+/** Reports ScalaTest success identities for CNCF's Admission protocol, and prints
+  * each failure like the ScalaTest console. The run has no other failure text:
+  * sbt suppresses its own reporter for this check and prints counts only. */
 final class AdmissionSuccessReporter extends org.scalatest.Reporter {
+  private val _frames = 10
+
   override def apply(event: org.scalatest.events.Event): Unit = event match {
     case success: org.scalatest.events.TestSucceeded =>
       def token(value: String): String = java.util.Base64.getUrlEncoder.withoutPadding()
@@ -140,6 +145,21 @@ final class AdmissionSuccessReporter extends org.scalatest.Reporter {
       success.suiteClassName.foreach { suite =>
         Console.println("CNCF-ADMISSION-V1 succeeded " + token(suite) + ":" + token(success.testName))
       }
+    case failure: org.scalatest.events.TestFailed =>
+      _print(failure.suiteClassName.getOrElse(failure.suiteName), failure.testName + " *** FAILED ***", failure.message, failure.throwable)
+    case abort: org.scalatest.events.SuiteAborted =>
+      _print(abort.suiteClassName.getOrElse(abort.suiteName), abort.suiteName + " *** ABORTED ***", abort.message, abort.throwable)
     case _ => ()
+  }
+
+  /** The suite line stands before each entry, because success identities can stand between two entries. */
+  private def _print(suite: String, title: String, message: String, cause: Option[Throwable]): Unit = {
+    val site = cause.collect { case located: org.scalatest.exceptions.StackDepth => located }
+      .flatMap(_.failedCodeFileNameAndLineNumberString)
+    val text = if (site.nonEmpty) message else cause.fold(message)(_.getClass.getName + ": " + message)
+    val frames = if (site.nonEmpty) Vector.empty else cause.toVector.flatMap(_.getStackTrace.take(_frames)).map(frame =>
+      s"at ${frame.getClassName}.${frame.getMethodName}(${Option(frame.getFileName).getOrElse("Unknown Source")}:${frame.getLineNumber})")
+    val block = (text + site.fold("")(" (" + _ + ")")).linesIterator.toVector ++ frames
+    Console.println((Vector(suite + ":", "- " + title) ++ block.map("  " + _)).mkString("\n"))
   }
 }

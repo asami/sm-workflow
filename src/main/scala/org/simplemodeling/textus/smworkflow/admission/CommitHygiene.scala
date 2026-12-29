@@ -1,6 +1,6 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 27, 2026
+ * @version Dec. 25, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -50,7 +50,7 @@ private[smworkflow] object CommitHygiene {
     Set("clean", "planned", "corrected", "diagnostic", "remaining-findings")(value.outcome) &&
     value.findings != null && value.corrections != null && value.diagnostic != null && value.corrections.size <= 256 &&
     value.corrections.map(_.path).distinct.size == value.corrections.size && value.corrections.forall(c => c != null &&
-      supported(c.path) && Set("100644", "100755")(c.mode) && GitObjectId.parseC(c.originalBlob).isSuccess &&
+      trailingSupported(c.path) && Set("100644", "100755")(c.mode) && GitObjectId.parseC(c.originalBlob).isSuccess &&
       c.stagingOrdinal > 0 && c.stagingOrdinal <= 256) &&
     (value.outcome != "planned" || (value.mode == autoFix && value.corrections.nonEmpty && GitObjectId.parseC(value.originalIndex).isSuccess))
 
@@ -63,9 +63,58 @@ private[smworkflow] object CommitHygiene {
       val body = original.reverse.dropWhile(_ == '\n').reverse
       Option.when(body.nonEmpty)(body + "\n")
     }
+  /** Findings of one path. Lines count from 1 in the checked index blob. */
+  final case class Flagged(path: String, trailingLines: Vector[Int], eof: Boolean)
+  private val _trailing_finding = "^(.+):([1-9][0-9]{0,8}): trailing whitespace\\.$".r
+  private val _eof_finding = "^(.+):[1-9][0-9]*: new blank line at EOF\\.$".r
+
+  /** Reads the retained Git findings. None when any finding is of another kind. */
+  def flagged(findings: Vector[String]): Option[Vector[Flagged]] = {
+    def _path_(value: String): Option[String] = Option.when(
+      !value.exists(c => c.isControl || c == '"' || c == '\\') && GitPath.parseC(value).isSuccess)(value)
+    val parsed = Option(findings).toVector.flatten.map {
+      case _trailing_finding(path, line) => _path_(path).map(p => (p, line.toIntOption))
+      case _eof_finding(path) => _path_(path).map(p => (p, None))
+      case _ => None
+    }
+    Option.when(parsed.nonEmpty && parsed.forall(_.nonEmpty))(parsed.flatten.groupBy(_._1).toVector.sortBy(_._1).map {
+      case (path, values) => Flagged(path, values.flatMap(_._2).distinct.sorted, values.exists(_._2.isEmpty))
+    })
+  }
+
+  /** Files whose trailing spaces may be removed. Expected data keeps its bytes. */
+  def trailingSupported(path: String): Boolean = path != null &&
+    !path.split("/").exists(part => Set("fixtures", "expected", "golden", "snapshots")(part.toLowerCase(java.util.Locale.ROOT))) &&
+    WorkspaceFilePath.parseC(path).isSuccess
+
+  /** Removes trailing spaces and tabs from the reported lines only. A blank line
+    * that this leaves at the end of the file is removed too.
+    */
+  def correctedLines(text: String, value: Flagged): Option[String] = Option(text).filter(t =>
+    !t.contains('\r') && !t.contains('\u0000')).flatMap { original =>
+      val lines = original.split("\n", -1).toVector
+      def _strip_(line: String): String = line.reverse.dropWhile(c => c == ' ' || c == '\t').reverse
+      val valid = value.trailingLines.forall(n => n >= 1 && n <= lines.size && _strip_(lines(n - 1)) != lines(n - 1))
+      val selected = value.trailingLines.toSet
+      val stripped = lines.zipWithIndex.map { case (line, index) => if (selected(index + 1)) _strip_(line) else line }.mkString("\n")
+      val result = if (value.eof || (stripped.endsWith("\n\n") && !original.endsWith("\n\n"))) corrected(stripped) else Some(stripped)
+      if (valid) result.filter(next => next.exists(_ != '\n') && next != original) else None
+    }
+
+  /** True when `after` removes only whitespace that a retained check reported for `before`. */
+  def reportedCorrection(before: String, after: String, value: Flagged): Boolean = before != null && after != null && {
+    val original = before.split("\n", -1).toVector
+    val current = after.split("\n", -1).toVector
+    val selected = value.trailingLines.filter(n => n <= original.size && (n > current.size || original(n - 1) != current(n - 1)))
+    selected.nonEmpty && Vector(value.eof, false).distinct.exists(eof =>
+      correctedLines(before, value.copy(trailingLines = selected, eof = eof)).contains(after))
+  }
+  private def _next(record: Record, path: String, text: String): Option[String] =
+    flagged(record.findings).toVector.flatten.find(_.path == path).filter(_.trailingLines.nonEmpty)
+      .fold(corrected(text))(correctedLines(text, _))
   def partialDiagnostic(dirty: Vector[G.DirtyPath], paths: Vector[String]): Option[String] =
     Option.when(dirty.exists(d => paths.contains(d.path) && d.worktree != ' '))(
-      "Commit hygiene preserves partial staging: the affected CML or docs Markdown worktree differs from its index; typed Git cannot update only its index suffix. No hygiene write or staging was performed.")
+      "Commit hygiene preserves partial staging: the affected file's worktree differs from its index; typed Git cannot update only its index. No hygiene write or staging was performed.")
 
   private[admission] def stagingOrdinal(staging: Vector[String], path: String): Int = staging.typeSafe.indexOfEq(path)(using _path_equality) match {
     case -1 => staging.indexWhere(owner => path.startsWith(owner + "/")) + 1
@@ -83,7 +132,16 @@ private[smworkflow] object CommitHygiene {
   } yield ()
 
   def planC(core: ActionCall.Core, mode: String, check: GitIndexCheck, owned: Vector[String],
-    staging: Vector[String], parentTree: String, alreadyCorrected: Boolean = false): Consequence[Record] = {
+    staging: Vector[String], parentTree: String, alreadyCorrected: Boolean = false,
+    trailing: Boolean = false, excluded: Vector[String] = Vector.empty): Consequence[Record] = {
+    val eofpaths = Option.when(check.onlyEofBlankLines)(check.eofBlankLinePaths.toVector.map(_.value).sorted)
+      .filter(paths => paths.nonEmpty && paths.forall(supported))
+    val trailingpaths = Option.when(trailing && !check.onlyEofBlankLines)(flagged(check.findingKeys.toVector.sorted)).flatten
+      .filter(_.forall(value => trailingSupported(value.path) && !excluded.contains(value.path) &&
+        (!value.eof || supported(value.path) || value.trailingLines.nonEmpty))).map(_.map(_.path))
+    val selectedpaths = eofpaths.orElse(trailingpaths).filter(_.forall(path =>
+      owned.exists(owner => path == owner || path.startsWith(owner + "/")) &&
+        stagingOrdinal(staging, path) > 0 && stagingOrdinal(staging, path) <= 256)).getOrElse(Vector.empty)
     def diagnostic(message: String, outcome: String = "diagnostic") = Record(mode, outcome,
       check.findingKeys.toVector.sorted, Vector.empty, message)
     for {
@@ -92,35 +150,54 @@ private[smworkflow] object CommitHygiene {
       record <- if (check.findingKeys.isEmpty) Consequence.success(Record(mode, "clean", Vector.empty, Vector.empty, "Selected index is clean"))
         else if (mode == error) Consequence.success(diagnostic("Commit hygiene mode=error; findings retained without edits or commit"))
         else if (alreadyCorrected) Consequence.success(diagnostic("Commit hygiene performed one pass; remaining findings require ordinary handling", "remaining-findings"))
-        else if (!check.onlyEofBlankLines || check.eofBlankLinePaths.isEmpty || !check.eofBlankLinePaths.forall(p =>
-          supported(p.value) && owned.exists(owner => p.value == owner || p.value.startsWith(owner + "/")) &&
-            stagingOrdinal(staging, p.value) > 0 && stagingOrdinal(staging, p.value) <= 256))
-          Consequence.success(diagnostic("Only EOF-only findings on selected registered CML or docs Markdown files support automatic correction"))
-        else partialDiagnostic(native.observed.dirty, check.eofBlankLinePaths.toVector.map(_.value)) match {
+        else if (selectedpaths.isEmpty)
+          Consequence.success(diagnostic(if (trailing) "Automatic correction supports trailing whitespace on selected registered files outside completion records, fixtures, expected, golden and snapshots, and blank lines at the end of CML or docs Markdown files"
+            else "Only EOF-only findings on selected registered CML or docs Markdown files support automatic correction"))
+        else partialDiagnostic(native.observed.dirty, selectedpaths) match {
           case Some(message) => Consequence.success(diagnostic(message))
           case None => for {
             before <- GitObjectId.parseC(parentTree)
             index <- G.indexTreeC(core).flatMap(GitObjectId.parseC)
             changes <- E.executeGitC(core, GitOperation.TreeChanges(before, index)).flatMap(_.valueC)
-            planned <- check.eofBlankLinePaths.toVector.sortBy(_.value).foldLeft(Consequence.success(Vector.empty[Correction])) { (prior, path) => for {
-              saved <- prior
-              change <- changes.find(c => c.path == path && Set("100644", "100755")(c.newMode) && c.newBlob.nonEmpty)
-                .map(Consequence.success).getOrElse(Consequence.stateConflict("EOF finding has no complete regular index blob"))
-              blobId <- change.newBlob.map(Consequence.success).getOrElse(Consequence.stateConflict("EOF finding has no complete regular index blob"))
-              blob <- E.executeGitC(core, GitOperation.BlobContent(blobId)).flatMap(_.valueC)
-              text <- blob.text.filter(t => t.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes && corrected(t).nonEmpty)
-                .map(Consequence.success).getOrElse(Consequence.stateConflict("CML or docs Markdown EOF correction requires complete UTF-8 LF text; original bytes retained"))
-              correction = Correction(path.value, change.newMode, blobId.value, stagingOrdinal(staging, path.value))
-              _ <- _preflight_c(core, correction)
-              file <- WorkspaceFilePath.parseC(path.value)
-              workspace <- WorkspaceId.parseC("sm-workflow-repository")
-              actual <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), file)
-              _ <- if (actual.text.contains(text)) Consequence.unit else Consequence.stateConflict("CML or docs Markdown worktree differs from selected index; no hygiene write")
-            } yield saved :+ correction }
-          } yield Record(mode, "planned", check.findingKeys.toVector.sorted, planned, "Bounded CML or docs Markdown terminal-LF preparation", index.value)
+            uncorrectable <- if (check.onlyEofBlankLines) Consequence.success(Vector.empty[String])
+              else _uncorrectable_c(core, diagnostic(""), selectedpaths, changes)
+            result <- if (uncorrectable.nonEmpty) Consequence.success(diagnostic(
+              "Automatic whitespace correction requires regular UTF-8 LF text whose reported lines end in spaces or tabs: " + uncorrectable.mkString(", ")))
+            else for {
+              preparation <- Consequence.success(diagnostic("Bounded whitespace preparation"))
+              planned <- selectedpaths.foldLeft(Consequence.success(Vector.empty[Correction])) { (prior, selected) => for {
+                saved <- prior
+                path <- GitPath.parseC(selected)
+                change <- changes.find(c => c.path == path && Set("100644", "100755")(c.newMode) && c.newBlob.nonEmpty)
+                  .map(Consequence.success).getOrElse(Consequence.stateConflict("Reported path has no complete regular index blob"))
+                blobId <- change.newBlob.map(Consequence.success).getOrElse(Consequence.stateConflict("Reported path has no complete regular index blob"))
+                blob <- E.executeGitC(core, GitOperation.BlobContent(blobId)).flatMap(_.valueC)
+                text <- blob.text.filter(t => t.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes && _next(preparation, path.value, t).nonEmpty)
+                  .map(Consequence.success).getOrElse(Consequence.stateConflict("Whitespace correction requires complete UTF-8 LF text; original bytes retained"))
+                correction = Correction(path.value, change.newMode, blobId.value, stagingOrdinal(staging, path.value))
+                _ <- _preflight_c(core, correction)
+                file <- WorkspaceFilePath.parseC(path.value)
+                workspace <- WorkspaceId.parseC("sm-workflow-repository")
+                actual <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), file)
+                _ <- if (actual.text.contains(text)) Consequence.unit else Consequence.stateConflict("Selected worktree file differs from selected index; no hygiene write")
+              } yield saved :+ correction }
+            } yield Record(mode, "planned", check.findingKeys.toVector.sorted, planned, if (check.onlyEofBlankLines) "Bounded CML or docs Markdown terminal-LF preparation" else "Bounded removal of the reported trailing whitespace", index.value)
+          } yield result
         }
     } yield record
   }
+
+  /** Reported files whose complete index blob has no exact bounded correction. */
+  private def _uncorrectable_c(core: ActionCall.Core, record: Record, paths: Vector[String],
+    changes: Vector[GitTreeChange]): Consequence[Vector[String]] =
+    paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+      saved <- prior
+      text <- changes.find(c => c.path.value == path && Set("100644", "100755")(c.newMode)).flatMap(_.newBlob) match {
+        case None => Consequence.success(Option.empty[String])
+        case Some(id) => E.executeGitC(core, GitOperation.BlobContent(id)).flatMap(_.valueC).map(blob =>
+          blob.text.filter(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes))
+      }
+    } yield if (text.flatMap(_next(record, path, _)).nonEmpty) saved else saved :+ path }
 
   /** Re-entry observes either exact before or exact after. A changed third value
     * refuses; clean postconditions are staged without rewriting the file again.
@@ -138,7 +215,7 @@ private[smworkflow] object CommitHygiene {
       blob <- E.executeGitC(core, GitOperation.BlobContent(id)).flatMap(_.valueC)
       original <- blob.text.filter(t => t.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes)
         .map(Consequence.success).getOrElse(Consequence.stateConflict("Original hygiene blob is not complete text"))
-      next <- corrected(original).map(Consequence.success).getOrElse(Consequence.stateConflict("Retained hygiene blob is not supported"))
+      next <- _next(record, c.path, original).map(Consequence.success).getOrElse(Consequence.stateConflict("Retained hygiene blob is not supported"))
       path <- WorkspaceFilePath.parseC(c.path)
       workspace <- WorkspaceId.parseC("sm-workflow-repository")
       actual <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), path)
@@ -170,7 +247,7 @@ private[smworkflow] object CommitHygiene {
         .map(Consequence.success).getOrElse(Consequence.stateConflict("Hygiene index changed outside its exact planned suffix corrections"))
       before <- E.executeGitC(core, GitOperation.BlobContent(change.oldBlob.get)).flatMap(_.valueC)
       after <- E.executeGitC(core, GitOperation.BlobContent(change.newBlob.get)).flatMap(_.valueC)
-      _ <- if (before.text.flatMap(corrected).exists(text => after.bytes == text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector))
+      _ <- if (before.text.flatMap(_next(record, change.path.value, _)).exists(text => after.bytes == text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector))
         Consequence.unit else Consequence.stateConflict("Hygiene index postcondition contains other bytes")
     } yield () } }
   } yield changes.map(_.path.value).toSet

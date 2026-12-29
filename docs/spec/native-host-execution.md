@@ -2532,8 +2532,21 @@ source revision, strategy reference and attempt identity. The Resource still
 names the original claim revision. The runtime verifies that both captures
 belong to the same execution and that the corrected design covers the current
 Plan. It appends the accepted result once and retains the earlier rejection.
-Ordinary Advance then issues any pending work. Unknown execution, attribution
-failure and Step design results are ineligible for this correction path.
+Ordinary Advance then issues any pending work.
+
+A completed Step design rejected solely because its caller reported the
+display placeholder `"unknown"` as `observed.entitlement` has a separate
+correction on the same report operation. When entitlement was actually
+unobserved, capture the same terminal return using the original `STARTED`
+state and a new private evidence directory, omitting `observed.entitlement`
+or supplying JSON null. Use the rejected result's current revision as
+`pendingRevision` and leave the claim revision in the capture unchanged.
+Every other observation field and the exact returned design bytes must
+match. The runtime verifies the caller, execution, current Step, Plan and
+candidate, retains the earlier refusal, and admits the design once.
+Ordinary Advance then continues the same Session. An incomplete execution,
+a different attribution mismatch, or a conflicting observed entitlement
+cannot use this correction.
 
 The selection, claim and report use the same effective origin as ordinary
 GoalPhase work, with explicit origins and participant authorization still

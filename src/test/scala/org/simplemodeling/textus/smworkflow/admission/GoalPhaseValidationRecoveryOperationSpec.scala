@@ -260,6 +260,82 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
   }
 }
 
+@org.scalatest.DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class GoalPhaseReturnedPrefixReconstructionSpec extends AnyWordSpec with GivenWhenThen
+    with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
+
+  "Common reconstruction after part of ordinary Step validation" should {
+    for (pending <- Vector(false, true)) {
+      s"preserve the recorded check when the next intent is ${if (pending) "unresolved" else "unissued"}" in {
+        Given("a real ordinary Step with its first typed Compile result committed to workflow history")
+        val root = freshRecoveryRoot("returned-check-prefix")
+        val repository = root.resolve("repository")
+        val point = if (pending) "goal-check-prepared:compile-second" else "goal-check-recorded:compile"
+        val interrupt: String => Consequence[Unit] = at =>
+          if (at == point) Consequence.stateConflict("Selected fixture interruption: " + at) else Consequence.unit
+        var id = ""
+        withRecoveryEpisode(root, initialize = true, sequential = true, acknowledgement = Some(interrupt)) { episode =>
+          id = episode.start().sessionId
+          episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+          episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+          episode.current(id).causation.value shouldBe
+            (if (pending) "ordered-validation:check-intent-1" else "ordered-validation:check-result-0")
+        }
+        withRecoveryEpisode(root, sequential = true) { episode =>
+          val original = episode.current(id)
+          val source = original.history.find(_.causation.value == "ordered-candidate:candidate").get.revision.value.toString
+          val first = episode.retained(id, source, "check-result-0").get
+          N.completedSuccessfulStepPrefix(first) shouldBe true
+          episode.retained(id, source, "check-intent-1").nonEmpty shouldBe pending
+          val executions = compileExecutions(root)
+          executions.size shouldBe 1
+          Files.writeString(repository.resolve("phase.md"), "# Current Phase\n")
+          Files.writeString(repository.resolve("checklist.md"), "# Current checklist\n")
+          val proposal = GoalPhasePlanRevision.Proposal("current-projection", "1", "Preserve the existing Plan", _recovery_plan)
+          val input = V.GoalPhaseDevelopmentReconstructionInput(id, "phase.md", "checklist.md",
+            GoalPhaseNativeMetadata.record(proposal.asJson), "Select the current changed source")
+          val args = List(Property("input", input.toRecord(), None))
+          if (!pending) {
+            When("the first selection observes the same candidate and Plan")
+            val unchanged = episode.invoke[V.GoalPhaseAdvanceResult]("reconstructGoalPhaseDevelopment", args)
+            unchanged.kind shouldBe "Wait"
+            episode.current(id).history shouldBe original.history
+            compileExecutions(root) shouldBe executions
+            val differentPlan = proposal.copy(plan = _recovery_plan.copy(revision = "2"))
+            val altered = input.copy(proposal = GoalPhaseNativeMetadata.record(differentPlan.asJson))
+            episode.call("reconstructGoalPhaseDevelopment", List(Property("input", altered.toRecord(), None))).isSuccess shouldBe false
+            episode.current(id).history shouldBe original.history
+          }
+          When("the participant invokes the ordinary reconstruction operation with a changed owned file")
+          Files.writeString(repository.resolve("value.txt"), "Changed selected candidate after Compile\n")
+          val response = episode.call("reconstructGoalPhaseDevelopment", args)
+          val current = episode.current(id)
+          Then("only a returned prefix can anchor an adjacent selection, with no check execution or lost history")
+          if (pending) {
+            current.history shouldBe original.history
+            current.suspension shouldBe original.suspension
+            if (response.isSuccess) read_value[V.GoalPhaseAdvanceResult](take(response)).condition shouldBe Some("phase.Validation")
+          } else {
+            val selected = read_value[V.GoalPhaseAdvanceResult](take(response))
+            selected.kind shouldBe "Wait"
+            selected.sessionId shouldBe id
+            current.history.dropRight(1) shouldBe original.history
+            current.causation.value shouldBe GoalPhaseDevelopmentReconstruction.causation
+            val again = episode.invoke[V.GoalPhaseAdvanceResult]("reconstructGoalPhaseDevelopment", args)
+            again.kind shouldBe "Wait"
+            episode.current(id).history shouldBe current.history
+          }
+          episode.retained(id, source, "check-result-0").get.payload shouldBe first.payload
+          compileExecutions(root) shouldBe executions
+        }
+      }
+    }
+  }
+}
+
 final class GoalPhaseDurableSbtCompletionOperationSpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseValidationRecoveryOperationFixture {
   override protected def recoveryStrategyFixture: Boolean = true

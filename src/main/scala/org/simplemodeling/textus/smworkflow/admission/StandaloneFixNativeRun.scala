@@ -394,7 +394,7 @@ private[smworkflow] object BoundedWorkReconstruction {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -1954,7 +1954,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     index <- G.indexTreeC(core)
     _ <- if (index == progress.index) Consequence.unit else invalid("Formatting candidate index changed")
     configured <- if (progress.next < progress.paths.size)
-      GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(core, progress.workspace) else Consequence.success(false)
+      GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(core, java.nio.file.Path.of(payload.root), progress.workspace) else Consequence.success(false)
     result <- if (progress.next == progress.paths.size || !configured) {
       val next = payload.copy(state = payload.state.copy(stage = "FormattingComplete"))
       for {
@@ -2328,7 +2328,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     checked <- E.executeGitC(core, GitOperation.CheckSelectedIndex(selection, parent)).flatMap(_.valueC)
     changes <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent)).flatMap(_.valueC)
     plan <- if (delegation) CommitHygiene.planC(core, h.hygieneMode, checked,
-      payload.state.input.ownedPaths, h.paths, payload.state.candidate.get.head, payload.hygiene.nonEmpty)
+      payload.state.input.ownedPaths, h.paths, payload.state.candidate.get.head, payload.hygiene.nonEmpty, trailing = true)
       else Consequence.success(CommitHygiene.Record(CommitHygiene.error, "clean", Vector.empty, Vector.empty, "Existing Task commit policy"))
     response <- if (delegation && checked.findingKeys.nonEmpty) for {
       prepared <- saveC(h, store, from, payload.copy(hygiene = Some(plan), state = payload.state.copy(
@@ -2392,7 +2392,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- CommitHygiene.applyC(core, plan)
     tree <- G.indexTreeC(core)
     candidate <- payload.state.candidate.map(Consequence.success).getOrElse(invalid("Hygiene has no reviewed candidate"))
-    next = payload.state.copy(stage = "CommitReady", candidate = Some(candidate.copy(tree = tree)), message = "Bounded CML correction prepared; one recheck before commit")
+    next = payload.state.copy(stage = "CommitReady", candidate = Some(candidate.copy(tree = tree)), message = "Bounded whitespace correction prepared; one recheck before commit")
     retained = payload.copy(state = next, hygiene = Some(plan.copy(outcome = "corrected")))
     saved <- saveC(h, store, from, retained, core)
     result <- commitC(h, store, saved, retained, core)

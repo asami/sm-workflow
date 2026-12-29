@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -201,17 +201,19 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
 
   /** Bind the selection to the transaction prepared by the native compiler rule. */
   private[admission] val compilerRuleIdentity = "circe-error-get-message-v1"
+  private[admission] val fixedCompilerRuleIdentity = "compiler-fixed-rules-v1"
 
   private[admission] def supportsCompilerRule(decision: Decision.Deterministic): Boolean =
-    decision != null && decision.rule == compilerRuleIdentity && decision.evidence != null &&
+    decision != null && Set(compilerRuleIdentity, fixedCompilerRuleIdentity)(decision.rule) && decision.evidence != null &&
       decision.evidence.size == 1 && _text(decision.evidence.head)
 
-  private[admission] def compilerRule(transaction: DeterministicRepair.Transaction): Decision.Deterministic =
-    Decision.Deterministic(compilerRuleIdentity, Vector(transaction.validationReference))
+  private[admission] def compilerRule(transaction: DeterministicRepair.Transaction,
+    identity: String = compilerRuleIdentity): Decision.Deterministic =
+    Decision.Deterministic(identity, Vector(transaction.validationReference))
 
   private[admission] def admitsCompilerRule(decision: Decision.Deterministic,
     transaction: DeterministicRepair.Transaction): Boolean =
-    supportsCompilerRule(decision) && DeterministicRepair.validTransaction(transaction) && decision == compilerRule(transaction)
+    supportsCompilerRule(decision) && DeterministicRepair.validTransaction(transaction) && decision == compilerRule(transaction, decision.rule)
 
   /** The native preparation is the owner of this fact; host rule names alone do
     * not qualify an effect. Select against the same RepairStep and failure that
@@ -221,11 +223,14 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     captured <- captureIssued(request).toRight("Compiler rule has no bounded issued context")
     candidate <- captured.candidate.toRight("Compiler rule has no issued candidate")
     failure <- Option(request.checkFailure).flatten.toRight("Compiler rule has no retained failure")
-    finding <- Option(failure.validation).flatMap(value =>
-      scala.util.Try(DeterministicRepair.deterministicCompilerFinding(value)).toOption.flatten)
+    selection <- Option(failure.validation).flatMap(value => scala.util.Try(
+      DeterministicRepair.deterministicCompilerFinding(value).map(finding => finding.checkIdentity -> compilerRuleIdentity)
+        .orElse(DeterministicRepair.compilerLocators(value).headOption
+          .map(finding => finding.checkIdentity -> fixedCompilerRuleIdentity))).toOption.flatten)
       .toRight("Compiler rule has no complete deterministic diagnostic")
+    (check, identity) = selection
     _ <- Either.cond(Option(validationRevision).exists(_.matches("[1-9][0-9]*")) &&
-      Option(transaction).exists(_.validationReference == validationRevision + ":" + finding.checkIdentity), (),
+      Option(transaction).exists(_.validationReference == validationRevision + ":" + check), (),
       "Compiler transaction crosses the retained validation check")
     _ <- Either.cond(request.kind == "RepairStep" && validTransactionForRequest(request, transaction) &&
       Option(failure.validation.candidate).exists(_.tree == transaction.candidate) && candidate.tree == transaction.candidate &&
@@ -236,7 +241,7 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
       captured.checks, Vector(transaction.validationReference), Vector.empty, Vector.empty, candidate,
       "compiler:" + transaction.validationReference, plan, plan, "sm-workflow-strategy-v1",
       "goal-phase-ordered-implementation-evidence-v1")
-    rule = compilerRule(transaction)
+    rule = compilerRule(transaction, identity)
     assessment = IssuedAssessment(context, Some(rule.rule -> rule.evidence), None, None,
       FreeAllowance(false, false, false), Subscription(false, None, 0.0, 0, 0, 0), 0,
       DesignOutcomes(RouteOutcome.NotAttempted, RouteOutcome.NotAttempted), None, None)

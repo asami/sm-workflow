@@ -55,7 +55,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     def completedClaude: Vector[A.RetainedClaude] =
       (claude.toVector ++ groupedClaude.toVector.sortBy(_._1).map(_._2))
         .filter(_.value.outcome.exists(_.status == "completed"))
-    /** The unusable first answer stays reported when the send after it gave no answer. */
+    /** The unusable first answer stays reported when the follow-up after it gave no answer. */
     def summary: String = {
       val first = followup.filter(value => value.result == attempt.outcome && value.firstOutcome.status == "returned-unusable" &&
         attempt.outcome.exists(_.status == "not-dispatched"))
@@ -410,8 +410,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   /** The lines that the answering send received as the answer to its own request. */
   private def _own_evidence(progress: Progress): Vector[GoalPhaseBoundedContext.Range] = (for {
-    outcome <- progress.attempt.outcome.filter(_.answered.contains(A.evidenceSend))
-    request <- outcome.earlier.flatMap(_.lastOption).flatMap(_.result)
+    outcome <- progress.attempt.outcome.filter(_.answered.exists(_.stripSuffix(A.resendPart) == A.evidenceSend))
+    request <- outcome.earlier.flatMap(_.flatMap(_.result).lastOption)
     missing <- A.missingEvidence(progress.attempt.binding, request)
     if prepareRepairFollowup(progress.attempt.binding, progress.material, request, progress.material.maximumBytes, includePrior = false).isRight
   } yield CompilerCauseRepair.ranges(progress.material.files.map(f => f.path -> f.text),
@@ -610,12 +610,6 @@ private[admission] object GoalPhaseNativeProgramRepair {
       if S.admitSemanticResultC(input, result).isSuccess
     } yield Proposal(result, files)
 
-  /** The local answer gives no repair: it is refused, or it asks for evidence that cannot be supplied. The verified free
-    * allowance then gets the same input once. That send has no paid route, so a configured prepaid route does not matter. */
-  private[admission] def unusedLocalAnswer(first: A.Retained, material: Material, input: S.Request): Boolean =
-    groupCount(material.followupSlotsVersion).isEmpty && A.localRepairAnswered(first) &&
-      (A.localRepairNeedsContext(first) || _single_proposal(Progress(first, material), input).isEmpty)
-
   private def _single_proposal(progress: Progress, input: S.Request,
     unitRanges: Option[Vector[GoalPhaseBoundedContext.Range]] = None): Option[Proposal] = for {
     outcome <- progress.attempt.outcome.filter(_.status == "returned")
@@ -626,6 +620,28 @@ private[admission] object GoalPhaseNativeProgramRepair {
     result <- _decode_proposal(progress.material, progress.attempt.binding.candidate, input, ranges,
       unitRanges.nonEmpty, json)
   } yield result
+
+  /** Why an answer to one request is no proposal, by the rules that later admit it. `None` is an admitted answer. */
+  def admission(material: Material, input: S.Request, root: java.nio.file.Path, ordinal: Int = 1): Json => Option[String] =
+    if (groupCount(material.followupSlotsVersion).isEmpty) {
+      val ranges = _initial_ranges(input, material).getOrElse(Vector.empty)
+      _proposed(material, material.tree, input, ranges, requireAssigned = false, _).left.toOption
+    } else independentUnits(input, material, root).lift(ordinal - 1) match {
+      case None => _ => None
+      case Some(unit) => json => _proposed(material, material.tree, unit.input, unit.ranges, requireAssigned = true, json) match {
+        case Left(reason) => Some(reason)
+        case Right(patch) => Option.unless(patch.files.size == 1 && patch.files.forall(unit.accepts))("edit-outside-the-unit")
+      }
+    }
+
+  /** The same for the request that supplied more ranges. */
+  def followupAdmission(material: Material, input: S.Request, first: A.Retained, intent: A.RepairFollowup): Json => Option[String] = {
+    val answer = Some(A.Outcome("returned", "included-provider-result"))
+    val progress = Progress(A.Retained(first.record, intent.second, answer), material,
+      followup = Some(intent.copy(phase = "result", result = answer)))
+    val ranges = _initial_ranges(input, material).getOrElse(Vector.empty) ++ followupEditRanges(progress)
+    _proposed(material, material.tree, input, ranges, requireAssigned = false, _).left.toOption
+  }
 
   def groupedUnitProposal(material: Material, unit: UnitInput, prior: A.Retained,
     claude: Option[A.RetainedClaude]): Option[Proposal] = {

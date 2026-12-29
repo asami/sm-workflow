@@ -1,13 +1,15 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.{Conclusion, Consequence}
+import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.cncf.action.{ActionCall, ProcedureActionCall}
+import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.spi.{ComponentSelector, SpiContract}
 import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRunner, AiRunnerSocketSet}
@@ -40,6 +42,15 @@ private[admission] object ClaudeCode {
   private val inputLimit = 524288
   val reviewRoute = WorkflowAiDispatch.RouteProperties("claude-code", 3, inputLimit, Some(180000L), false,
     WorkflowAiDispatch.RouteBilling.Subscription)
+  /** How long the large review may run. `None` is a value that cannot be used. */
+  val largeReviewTimeout: ComponentParameterKey[Option[Long]] = ComponentParameterKey.optional(
+    "sm-workflow.claude-code.large-review-timeout-seconds", ComponentParameterDecoder {
+      case ConfigurationValue.NumberValue(n) if n.isWhole && n >= 1 && n <= _maximum_timeout_seconds => Consequence.success(Some(n.toLong))
+      case ConfigurationValue.StringValue(s) if Option(s).exists(_.matches("[1-9][0-9]{0,4}")) && s.toLong <= _maximum_timeout_seconds =>
+        Consequence.success(Some(s.toLong))
+      case _ => Consequence.success(None)
+    })
+  private val _maximum_timeout_seconds = 86400L
   val largeReviewRoute = reviewRoute.copy(identity = "claude-code-large", order = 4, inputBytes = 1048576,
     deadlineMillis = Some(600000L))
   private val outputLimit = 1048576
@@ -58,10 +69,22 @@ private[admission] object ClaudeCode {
   private def _route_of(recipe: String): WorkflowAiDispatch.RouteProperties =
     _review_recipes.collectFirst { case (route, known) if known == recipe => route }.getOrElse(reviewRoute)
   private def _input_limit(recipe: String): Int = _route_of(recipe).inputBytes
-  private def _limits(recipe: String): ProcessExecutionLimits = {
+  private def _limits(recipe: String, deadline: Option[Long] = None): ProcessExecutionLimits = {
     val route = _route_of(recipe)
-    limits.copy(executionTimeoutMillis = route.deadlineMillis, stdinBytes = Some(route.inputBytes.toLong))
+    limits.copy(executionTimeoutMillis = deadline.orElse(route.deadlineMillis), stdinBytes = Some(route.inputBytes.toLong))
   }
+  /** Only the large review has a configured deadline. The other recipes keep their own one. */
+  private def _admitted_limits(recipe: String, requested: ProcessExecutionLimits): Boolean =
+    if (recipe != largeReviewCapability) requested == _limits(recipe)
+    else requested.executionTimeoutMillis.exists(value => value >= 1000L && value <= _maximum_timeout_seconds * 1000L) &&
+      requested == _limits(recipe, requested.executionTimeoutMillis)
+
+  private[admission] def largeReviewTimeoutMillisOfC(parameters: ComponentInitializationParameters): Consequence[Option[Long]] =
+    parameters.resolve(largeReviewTimeout).flatMap(_.value match {
+      case Some(Some(seconds)) => Consequence.success(Some(seconds * 1000L))
+      case None => Consequence.success(largeReviewRoute.deadlineMillis)
+      case Some(None) => Consequence.configurationInvalid(largeReviewTimeout.name + " must be 1 to " + _maximum_timeout_seconds + " seconds")
+    })
 
   enum Execution {
     case NotStarted(reason: Conclusion)
@@ -72,6 +95,15 @@ private[admission] object ClaudeCode {
 
   def requestC(prompt: String, schema: Json): Consequence[ProcessExecutionRequest] =
     _request_c(capability, prompt, schema, Vector.empty)
+
+  /** The request of a review with the deadline that the component configures. */
+  def reviewRequestC(core: ActionCall.Core, prompt: String, schema: Json,
+    route: WorkflowAiDispatch.RouteProperties): Consequence[ProcessExecutionRequest] = for {
+    request <- reviewRequestC(prompt, schema, route)
+    deadline <- if (request.capability.value != largeReviewCapability) Consequence.success(None)
+      else core.component.map(_.initializationParameters).filterNot(_.isEmpty).map(largeReviewTimeoutMillisOfC)
+        .getOrElse(Consequence.success(None))
+  } yield deadline.fold(request)(value => request.copy(requestedLimits = _limits(request.capability.value, Some(value))))
 
   def reviewRequestC(prompt: String, schema: Json, route: WorkflowAiDispatch.RouteProperties): Consequence[ProcessExecutionRequest] =
     _review_recipes.collectFirst { case (known, recipe) if known == route => recipe }
@@ -94,7 +126,7 @@ private[admission] object ClaudeCode {
   private def _valid_request(request: ProcessExecutionRequest): Boolean = Option(request).exists { r =>
     (r.capability.value == assignedEditCapability || _review_recipes.exists(_._2 == r.capability.value)) && r.arguments.isEmpty &&
     r.workingDirectory.isEmpty && r.inputFiles.isEmpty && r.resourceTrees.isEmpty && r.outputs.isEmpty &&
-    r.requestedLimits == _limits(r.capability.value) && (r.input match {
+    _admitted_limits(r.capability.value, r.requestedLimits) && (r.input match {
       case ProcessExecutionInput.Bytes(data) => data.nonEmpty && data.size <= _input_limit(r.capability.value)
       case _ => false
     })
@@ -495,7 +527,8 @@ private[admission] object ClaudeCode {
           (value.status == "not-dispatched" && Set("included-allowance-declined", "provider-budget-blocked",
             "no-verified-candidate", "known-exhausted")(value.reason)) ||
           A.packageOversizedOutcome(Some(value)) ||
-          (value.status == "terminated-failure" && value.reason == "provider-terminal-failure" && value.receipt.nonEmpty) ||
+          (value.status == "terminated-failure" && Set("provider-terminal-failure",
+            WorkflowAiDispatch.Disposition.NoUsableAnswer.wire)(value.reason) && value.receipt.nonEmpty) ||
           A.timeout(attempt.binding, value, terminalOnly = true).nonEmpty ||
           (value.status == "caller-execution" && value.receipt.exists(_.facts.hcursor
             .get[String]("ai.task.api_disposition").contains("api-declined")))
@@ -751,7 +784,8 @@ private[admission] object ClaudeCode {
       case Execution.Uncertain(_) => Consequence.success(Terminal("uncertain", "unconfirmed", None, None, None, None))
       case Execution.Shared(_) => repairObservationC(scope.program, execution).map { observed =>
         val result = observed.result.flatMap(record =>
-          A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria).toOption)
+          A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria,
+            Some(scope.prior.binding.kind)).toOption)
         val (status, reason) = if (observed.status == "completed") {
           if (result.nonEmpty) ("completed", "typed-review") else ("refused", "invalid-response")
         } else (observed.status, observed.reason)
@@ -768,7 +802,8 @@ private[admission] object ClaudeCode {
         val elapsed = Some(p.elapsedMillis)
         observe(execution) match {
           case Result.Completed(record) =>
-            A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria) match {
+            A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria,
+            Some(scope.prior.binding.kind)) match {
               case Right(value) => Consequence.success(Terminal("completed", "typed-review", Some(value), process, elapsed, Some(0)))
               case Left(_) => Consequence.success(Terminal("refused", "invalid-response", None, process, elapsed, Some(0)))
             }

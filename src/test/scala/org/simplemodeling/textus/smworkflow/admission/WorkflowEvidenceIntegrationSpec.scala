@@ -25,7 +25,7 @@ import WorkflowEvidenceSelection.{Index, SourceFile}
 
 /** Selected evidence in the reviews and repairs of the existing owners. No provider is called.
   * @since   Dec. 28, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -310,6 +310,22 @@ final class WorkflowEvidenceIntegrationSpec extends AnyWordSpec with Matchers wi
   }
 
   "The setting" should {
+    "give the large Claude review its deadline, and refuse a value that cannot be used" in {
+      Given("settings of the deadline in seconds")
+      def _deadline_(value: Option[ConfigurationValue]) = _resolved(value.map(
+        ClaudeCode.largeReviewTimeout.name -> _).toMap)(ClaudeCode.largeReviewTimeoutMillisOfC)
+      When("the component resolves them")
+      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.choose(-10L, 100000L)) { seconds =>
+        val expected = Option.when(seconds >= 1 && seconds <= 86400)(seconds * 1000L)
+        Vector(ConfigurationValue.NumberValue(BigDecimal(seconds)), ConfigurationValue.StringValue(seconds.toString))
+          .forall(value => _deadline_(Some(value)).toOption.flatten == expected)
+      }
+      Then("a usable value is the deadline, and without a value it is the recorded 600 seconds")
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(25), property)
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+      _deadline_(None).toOption.flatten shouldBe Some(600000L)
+    }
+
     "be enabled by default, disable the selection, and refuse other values" in {
       Given("the declared component parameter")
       def _read_(value: Option[String]): Consequence[Boolean] = _resolved(value.map(text =>

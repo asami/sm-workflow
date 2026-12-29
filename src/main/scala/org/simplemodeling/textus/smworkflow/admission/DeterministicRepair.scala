@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -293,7 +293,7 @@ private[smworkflow] object DeterministicRepair {
         candidate.payload.dependencyAdmission.isEmpty && validation.payload.dependency.isEmpty &&
         (GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(path: String)
     } yield (finding, root, path, snapshot)
-    request.fold(Consequence.success(Option.empty[Transaction])) { case (finding, root, path, snapshot) =>
+    val prepared = request.fold(Consequence.success(Option.empty[Transaction])) { case (finding, root, path, snapshot) =>
       sourceC(declaration, core, root, path, snapshot).map(_.flatMap { case (base, workspace) =>
         val reference = validation.record.revision.value.toString + ":" + finding.checkIdentity
         val document = Document(root.resolve(path).toUri.toString, snapshot.tree, 0, base)
@@ -302,7 +302,58 @@ private[smworkflow] object DeterministicRepair {
             path, base, updated, workspace)).filter(validTransaction)
       })
     }
+    prepared.flatMap {
+      case None => _prepare_fixed_c(session, declaration, core, source, candidate, validation, owned)
+      case found => Consequence.success(found)
+    }
   }
+
+  private val _fixed_messages = Vector("unused import", "procedure syntax no longer supported",
+    "'=' expected, but '{' found")
+
+  /** Only these messages can have a fixed correction. Other failures cost no source read. */
+  private def _fixed_locators(payload: GoalPhaseNativeValidation.Payload): Vector[CompilerLocator] =
+    compilerLocators(payload).filter { finding =>
+      val message = finding.message.toLowerCase(java.util.Locale.ROOT)
+      _fixed_messages.exists(message.contains)
+    }
+
+  private def _prepare_fixed_c(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
+    core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String]): Consequence[Option[Transaction]] =
+    _fixed_locators(validation.payload).distinctBy(_.path).foldLeft(Consequence.success(Option.empty[Transaction])) {
+      (previous, finding) => previous.flatMap {
+        case None => compilerMaterialC(session, declaration, core, source, candidate, validation, owned, finding)
+          .map(_.flatMap { material =>
+            val transaction = Transaction(material.session, material.sourceRevision, material.candidate,
+              material.validationReference, material.path, material.document.text, material.document.text, material.workspace)
+            Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption
+              .flatMap(_fixed_patch(_, validation, owned, transaction))
+              .map(text => transaction.copy(patched = text)).filter(validTransaction)
+          })
+        case found => Consequence.success(found)
+      }
+    }
+
+  private def _fixed_patch(root: Path, validation: GoalPhaseNativeValidation.Saved, owned: Set[String],
+    transaction: Transaction): Option[String] = {
+    val document = Document(root.resolve(transaction.path).toUri.toString, transaction.candidate, 0, transaction.expected)
+    ScalaLintRepair.fixedRendered(_fixed_locators(validation.payload).filter(finding =>
+      compilerOwnedPath(root, finding, owned).toOption.contains(transaction.path) &&
+        transaction.validationReference == validation.record.revision.value.toString + ":" + finding.checkIdentity).map { finding =>
+        val point = Position(finding.line - 1, finding.column - 1)
+        CompilerMaterial(transaction.session, transaction.sourceRevision, transaction.candidate,
+          transaction.validationReference, transaction.path, transaction.workspace, document,
+          Diagnostic("scala-compiler", document.uri, document.revision, document.version, "compiler-error",
+            Range(point, point), finding.message))
+      })
+  }
+
+  /** Whether the edit is exactly what the fixed rules make of this failure. */
+  def matchesFixedRule(session: GoalPhaseNativeRun.Session, validation: GoalPhaseNativeValidation.Saved,
+    transaction: Transaction, owned: Set[String]): Boolean =
+    Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption
+      .flatMap(_fixed_patch(_, validation, owned, transaction)).contains(transaction.patched)
 
   // One read-only Git and workspace proof shared by deterministic and ordinary repair.
   private[admission] def sourceC(declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
@@ -547,6 +598,11 @@ private[smworkflow] object DeterministicRepair {
     transaction <- compilerReply(material, json).fold(GoalPhaseNativeRun.invalid, Consequence.success)
   } yield transaction
 
+  /** Judges a reply by the rules that admit it. A reply cannot ask for more evidence. */
+  def compilerJudge(material: CompilerMaterial): WorkflowAiDispatch.Judge = record =>
+    if (compilerReplyC(material, record).isSuccess) WorkflowAiDispatch.Judgement.Accepted
+    else WorkflowAiDispatch.Judgement.Rejected("proposal-not-admitted")
+
   def compilerReply(material: CompilerMaterial, reply: Json): Either[String, Transaction] = {
     def fields(value: Json, expected: Set[String]): Either[String, Unit] =
       Either.cond(value.asObject.exists(obj => obj.size == expected.size && obj.keys.forall(expected.contains)), (), "unexpected compiler reply fields")
@@ -659,7 +715,8 @@ private[smworkflow] object DeterministicRepair {
       candidate.payload.candidate.contains(validation.payload.candidate) && transaction.candidate == validation.payload.candidate.tree &&
       candidate.payload.step == validation.payload.step && owned.contains(transaction.path) &&
       (GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(transaction.path: String) &&
-      (proof.contains(transaction.patched) || toolproof.contains(transaction.patched))
+      (proof.contains(transaction.patched) || toolproof.contains(transaction.patched) ||
+        diagnosticAttempt.isEmpty && matchesFixedRule(session, validation, transaction, owned))
   }
 
   /** Caller supplies the admitted source. An unknown intent is never replayed. */
