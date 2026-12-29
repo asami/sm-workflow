@@ -50,6 +50,30 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
   private def _source_inputs(paths: Vector[String]) = RepositorySyncDocumentInputs.Assessment(paths, paths,
     Vector.empty, Vector.empty, "Known source inputs")
 
+  "An examined merge without registered product checks" should {
+    "retain an ordinary skipped input and refuse incomplete observations or newly applicable checks" in {
+      val path = "tools/sync.py"
+      val inputs = RepositorySyncDocumentInputs.Assessment(Vector(path), Vector.empty, Vector(path),
+        Vector.empty, "Observed ordinary input outside the registered program", ordinaryUnknownPaths = Some(Vector(path)))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val skipped = V.ordinarySelection(configured, inputs).get
+      val retained = V.State(configured.mode, skipped.reason, Vector.empty, "3", receipts.take(2),
+        Some(inputs), Some(skipped))
+      val assessment = RepositorySyncMergeAssessment
+      assessment.examinedUnregisteredApplicable(retained, configured) shouldBe true
+      assessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        ordinaryUnknownPaths = Some(Vector.empty)))), configured) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        binaryPaths = Vector(path)))), configured) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained, configured.copy(
+        impact = Some(_merge_policy.copy(fullPaths = Vector("tools"))))) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained, configured.copy(skipUnregistered = false)) shouldBe false
+      domain.statemachine.RepositorySyncBoundaryLifecycle.permits(
+        "ReviewDecisionRequired", "native-merge-admitted", "MergeAdmitted") shouldBe true
+    }
+  }
+
   "Validation before synchronizing newly committed Purposes" should {
     "select the present Scala edit from a staged deletion and edit" in {
       val root = java.nio.file.Files.createTempDirectory("merge-format-selection")

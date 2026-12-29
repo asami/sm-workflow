@@ -549,6 +549,17 @@ authored scenarios, not claims of validation or independent review execution.
 
 ## Retained review input classification continuation v3
 
+For a direct merge with no configured completion-record files, when native
+validation recorded every unregistered product input as skipped and selected
+no product check, ordinary Advance can admit the same pending candidate from
+a retained independent detailed review. The paired
+review must cover every changed path and both parent diffs with no open
+questions or findings. The current candidate and input assessment must still
+match, and current selection must still skip the same ordinary inputs.
+Unavailable, binary or submodule inputs and newly applicable product checks
+retain their existing handling. The merge admission preserves the original
+review and skip record and reports no product PASS.
+
 The same describe/adopt operations explicitly dispatch
 `sm-workflow.repository-sync-review-input-continuation.v3`. Failed or unknown
 decoders never fall back to an older contract. The choices are
