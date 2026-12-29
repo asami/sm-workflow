@@ -180,7 +180,8 @@ private[admission] object NativeIncludedWorkAttempt {
   /** One request of an attempt, ready to go to the routes of its work. `admission` names why a returned result cannot be
     * used by its owner. */
   final case class Send(runner: AiRunner, work: WorkflowAiDispatch.GenericWork, input: String,
-    admission: Json => Option[String] = _ => None)
+    admission: Json => Option[String] = _ => None,
+    materials: Option[GoalPhaseProviderMaterials.Context] = None)
 
   private def _last_round(binding: Binding): Boolean =
     binding.requestSuffix.exists(suffix => suffix == "followup-1" || _daily_slot(suffix))
@@ -242,10 +243,19 @@ private[admission] object NativeIncludedWorkAttempt {
 
   /** Every request of every attempt goes to a provider here, and only here. The work names its routes. */
   private def _send(core: ActionCall.Core, send: Send, binding: Binding, retainRejected: RejectionCapture): Outcome =
-    try WorkflowAiDispatch.dispatchRetainedC(send.runner, send.work, () => Consequence.success(send.input), core,
-      Some(judge(binding, send.admission)))(using core.executionContext) match {
-      case Consequence.Success(value) => _outcome(value, send.work, binding, retainRejected)
-      case Consequence.Failure(conclusion) => _dispatch_failure(binding, conclusion)
+    try {
+      def _dispatch_(supply: () => Consequence[String]): Consequence[WorkflowAiDispatch.GenericOutcome] =
+        WorkflowAiDispatch.dispatchRetainedC(send.runner, send.work, supply, core,
+          Some(judge(binding, send.admission)))(using core.executionContext)
+      val context = send.materials.filter(value => binding.kind == "phase-repair" &&
+        value.kind == "RepairStep" && value.session == binding.session &&
+        value.work == binding.continuation && value.candidate.tree == binding.candidate)
+      val result = context.fold(_dispatch_(() => Consequence.success(send.input)))(value =>
+        GoalPhaseProviderMaterials.observeC(core, value, send.work.scope.identity, send.input)(_dispatch_))
+      result match {
+        case Consequence.Success(value) => _outcome(value, send.work, binding, retainRejected)
+        case Consequence.Failure(conclusion) => _dispatch_failure(binding, conclusion)
+      }
     } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
 
   def retainedC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity, core: ActionCall.Core,

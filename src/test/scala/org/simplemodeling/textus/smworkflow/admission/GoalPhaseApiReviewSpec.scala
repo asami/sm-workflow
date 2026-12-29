@@ -829,6 +829,40 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val duplicate = native.copy(work = Some(work.copy(issues = Some(state.copy(issues = state.issues :+ first)))))
       GoalPhaseApiReview.nativeMaterialLimitC(duplicate, workresource, limit, scope).toOption shouldBe Some(None)
 
+      Given("the full scoped packet and a partial group cut from the same material")
+      val scopedjson = io.circe.parser.parse(scoped).toOption.getOrElse(fail("Expected scoped packet JSON"))
+      val partial = scopedjson.mapObject(_.add("split", io.circe.Json.obj("role" -> io.circe.Json.fromString("group")))).noSpaces
+      val joining = scopedjson.mapObject(_.add("split", io.circe.Json.obj("role" -> io.circe.Json.fromString("joining")))).noSpaces
+      val selectedpacket = scopedjson.mapObject(_.remove("files").add("schema", io.circe.Json.fromString("sm-workflow.supplied-review.v3"))).noSpaces
+      def _schema_cursor_(schema: Record) = io.circe.parser.parse(schema.toJsonStringC.toOption.getOrElse(fail("Expected result schema")))
+        .toOption.getOrElse(fail("Expected result schema JSON")).hcursor
+      def _disposition_fields_(schema: Record) = _schema_cursor_(schema).downField("properties").downField("issueReport")
+        .downField("properties").downField("dispositions").downField("items").downField("properties")
+
+      When("the provider prompts and schemas are prepared")
+      val scopedschema = GoalPhaseApiReview.packageReviewSchema(scoped)
+      val partialschema = GoalPhaseApiReview.packageReviewSchema(partial)
+      val scopedprompt = GoalPhaseApiReview.nativeReviewPrompt(scoped, limit).toOption.get._1
+      val partialprompt = GoalPhaseApiReview.nativeReviewPrompt(partial, limit).toOption.get._1
+      val joiningprompt = GoalPhaseApiReview.nativeReviewPrompt(joining, limit).toOption.get._1
+      val selectedprompt = GoalPhaseApiReview.nativeReviewPrompt(selectedpacket, limit).toOption.get._1
+
+      Then("only full verdicts get the exact issued IDs and required REVIEW rows without changing insufficient-context")
+      WorkflowAiOutputSchema._read_c(scopedschema).isSuccess shouldBe true
+      _disposition_fields_(scopedschema).downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe
+        Some(Vector(first.identity, second.identity))
+      _disposition_fields_(scopedschema).downField("disposition").get[Vector[String]]("enum").toOption shouldBe
+        Some(GoalPhaseFixIssues.reviewDispositions)
+      _schema_cursor_(scopedschema).get[Vector[String]]("required").toOption.toVector.flatten should not contain "issueReport"
+      scopedprompt should include ("required REVIEW issue ID [\"issue-9\"]")
+      scopedprompt should include ("Omit issueReport for insufficient-context.")
+      joiningprompt should include ("required REVIEW issue ID [\"issue-9\"]")
+      selectedprompt should include ("definition:<symbol>")
+      selectedprompt should include ("path:start-end")
+      partialprompt should not include "required REVIEW issue ID ["
+      nativeprompt should not include "required REVIEW issue ID ["
+      _disposition_fields_(partialschema).downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe None
+
       Given("a public package for an issued review with the prior exact issue marker")
       val publicwork = work.copy(issues = Some(V.GoalPhaseIssueState(Vector(first), Vector.empty, None)))
       val publicactual = actual.copy(work = Some(publicwork))

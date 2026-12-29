@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec. 29, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -260,7 +260,7 @@ private[admission] object GoalPhaseBoundedContext {
 
   // The first input of a decision, its manifest and one follow-up
 
-  import WorkflowEvidenceForm.{Candidate, Collection, Fact, Gap, GapReason, Item, Requirement, Sufficiency, TaskKind, mentions}
+  import WorkflowEvidenceForm.{Candidate, Collection, Fact, Gap, GapReason, Item, Location, Requirement, Sufficiency, TaskKind, mentions}
 
   /** The largest input of one round for the local model. */
   val localInputBytes = 100000
@@ -654,35 +654,45 @@ private[admission] object GoalPhaseBoundedContext {
       Left("crossed-context")
     else if (ids.isEmpty) Left("invalid-range")
     else if (ids.distinct != ids || ids.exists(id => earlier.exists(_.ids.contains(id)))) Left("duplicate-evidence")
-    else if (ids.exists(id => !lines.contains(id) && !resolvable(request, id))) Left("unknown-evidence")
     else {
       val (listed, named) = ids.partition(lines.contains)
       val wanted = listed.flatMap(id => lines(id).items)
       val known = _known(collection)
-      val items = (wanted.flatMap(known.get) ++ named.flatMap(_resolved(request, _))).distinctBy(_.identity)
-      if (wanted.exists(!known.contains(_)) || items.exists(i =>
-        _relation(i) == WorkflowEvidenceSplit.groupDetailRelation && !WorkflowEvidenceSplit.validGroupDetail(i)))
-        Left("source-unavailable")
-      else if (WorkflowEvidenceSelection.unauthorized(items, candidate, request.index, request.changed).nonEmpty) Left("unauthorized-evidence")
-      else {
-        val answered = earlier.flatMap(_.ids) ++ ids
-        val rest = first.manifest.available.filterNot(a => answered.contains(a.id))
-        val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get).filterNot(i => request.judged(i.identity)))
-        // The new evidence can close the gap of a condition, so all of them are judged again. The evidence of the first
-        // input counts as it was sent, because one item can also serve the conditions of the repeated ones it covers.
-        val requested = answered.flatMap(lines.get).flatMap(_.items).distinct.filterNot(first.supplied.contains)
-        val judged = _judged(collection, first.evidence ++ requested.flatMap(known.get), gaps)
-        val all = collection.request.requirements.map(_.identity)
-        val packet = io.circe.Json.obj("candidate" -> _text(candidate.revision), "requested" -> io.circe.Json.fromValues(ids.map(_text)),
-          "conditions" -> io.circe.Json.fromValues(judged.map((id, state) => io.circe.Json.obj("id" -> _text(id),
-            "decidable" -> io.circe.Json.fromBoolean(state == Sufficiency.Sufficient && !withheld(id))))),
-          "evidence" -> io.circe.Json.fromValues(items.map(_evidence_json(_, all)))).noSpaces
-        Right(Followup(packet, packet.getBytes(UTF_8).length, ids, candidate, origin))
-      }
+      val selected = wanted.flatMap(known.get)
+      if (wanted.exists(!known.contains(_))) Left("source-unavailable")
+      else for {
+        nameditems <- named.foldLeft(Right(Vector.empty[Item]): Either[String, Vector[Item]]) { (prior, id) =>
+          prior.flatMap(rows => _resolved(request, id).map(rows :+ _))
+        }
+        bodies <- selected.foldLeft(Right(Vector.empty[Item]): Either[String, Vector[Item]]) { (prior, item) =>
+          prior.flatMap(rows => _listed_evidence(request, candidate, item).map(rows :+ _))
+        }
+        items = (bodies ++ nameditems).distinctBy(_.identity)
+        _ <- Either.cond(items.forall(i =>
+          _relation(i) != WorkflowEvidenceSplit.groupDetailRelation || WorkflowEvidenceSplit.validGroupDetail(i)),
+          (), "source-unavailable")
+        _ <- Either.cond(WorkflowEvidenceSelection.unauthorized(items, candidate, request.index, request.changed).isEmpty,
+          (), "unauthorized-evidence")
+        _ <- Either.cond(!_repeated_definitions(first, items, earlier), (), "duplicate-evidence")
+        result = {
+          val answered = earlier.flatMap(_.ids) ++ ids
+          val rest = first.manifest.available.filterNot(a => answered.contains(a.id))
+          val gaps = _withheld(collection.request.requirements, rest, rest.flatMap(_.items).flatMap(known.get).filterNot(i => request.judged(i.identity)))
+          // The first input counts as sent, including facts that stand for repeated ones.
+          val requested = answered.flatMap(lines.get).flatMap(_.items).distinct.filterNot(first.supplied.contains)
+          val judged = _judged(collection, first.evidence ++ requested.flatMap(known.get), gaps)
+          val all = collection.request.requirements.map(_.identity)
+          val packet = io.circe.Json.obj("candidate" -> _text(candidate.revision), "requested" -> io.circe.Json.fromValues(ids.map(_text)),
+            "conditions" -> io.circe.Json.fromValues(judged.map((id, state) => io.circe.Json.obj("id" -> _text(id),
+              "decidable" -> io.circe.Json.fromBoolean(state == Sufficiency.Sufficient && !withheld(id))))),
+            "evidence" -> io.circe.Json.fromValues(items.map(_evidence_json(_, all)))).noSpaces
+          Followup(packet, packet.getBytes(UTF_8).length, ids, candidate, origin)
+        }
+      } yield result
     }
   }
 
-  private val _too_large = Set("input-byte-limit-exceeded", "input-token-limit-exceeded")
+  private val _too_large = Set("declaration-line-limit", "input-byte-limit-exceeded", "input-token-limit-exceeded")
 
   /** Like `followupById`, but a request that is too large as a whole gets the entries that fit, in the requested order.
     * The second value names the others. Their conditions stay open. */
@@ -728,30 +738,141 @@ private[admission] object GoalPhaseBoundedContext {
   private val _named_source = "(?:[a-z]+:)?([^:]+):([0-9]{1,7})(?:-([0-9]{1,7}))?".r
   private val _named_symbol = "(?:definition:)?([A-Za-z_][A-Za-z0-9_.]*)".r
   private val _resolved_lines = 400
+  private val _definition_body = "definition-body"
+
+  def resolvedLineLimit: Int = _resolved_lines
+
+  private def _definition_source(index: Index, definition: WorkflowEvidenceSelection.Definition):
+    Either[String, (WorkflowEvidenceSelection.Source, Fact.Excerpt)] = {
+    val declaration = definition.declaration
+    for {
+      source <- index.source(definition.path).toRight("source-unavailable")
+      _ <- Either.cond(declaration.firstLine >= 1 && declaration.lastLine >= declaration.firstLine &&
+        declaration.lastLine <= source.lines.size, (), "range-unavailable")
+      _ <- Either.cond(declaration.lastLine - declaration.firstLine < _resolved_lines, (), "declaration-line-limit")
+    } yield source -> source.excerpt(declaration.firstLine, declaration.lastLine)
+  }
+
+  private def _listed_evidence(request: FirstRequest, candidate: Candidate, item: Item): Either[String, Item] = item.fact match {
+    case Fact.Symbol(name, signature, Some(Location(path, Some(range)))) =>
+      for {
+        _ <- Either.cond(item.candidate == candidate, (), "unauthorized-evidence")
+        source <- request.index.source(path).toRight("source-unavailable")
+        _ <- Either.cond(item.extension.flatMap(_.value.hcursor.get[String]("blob").toOption).forall(_ == source.file.blob),
+          (), "unauthorized-evidence")
+        declaration <- source.declaration(range.firstLine, name)
+          .filter(d => d.lastLine == range.lastLine && d.signature == signature.text).toRight("range-unavailable")
+        full <- _definition_source(request.index, WorkflowEvidenceSelection.Definition(path, declaration))
+      } yield item.copy(fact = full._2, extension = Some(WorkflowEvidenceSelection.confirmed(_definition_body, source.file.blob)))
+    case _ => Right(item)
+  }
+
+  private def _repeated_definitions(first: FirstInput, items: Vector[Item], earlier: Vector[Followup]): Boolean = {
+    def _body_(item: Item): Boolean = item.extension.exists(_.value.hcursor.get[String]("relation").contains(_definition_body))
+    def _facts_(followup: Followup): Vector[(Json, Boolean)] = io.circe.parser.parse(followup.encoded).toOption.toVector
+      .flatMap(_.hcursor.get[Vector[Json]]("evidence").toOption.toVector.flatten)
+      .flatMap(row => row.hcursor.downField("fact").focus.map(_ ->
+        row.hcursor.downField("about").get[String]("relation").contains(_definition_body)))
+    val prior = earlier.flatMap(_facts_)
+    items.indices.exists { index =>
+      val item = items(index)
+      item.fact match {
+        case Fact.Excerpt(location, content) =>
+          val fact = WorkflowEvidenceForm.factJson(item.fact)
+          val body = _body_(item)
+          prior.exists((saved, definition) => (body || definition) && fact == saved) ||
+            items.take(index).exists(other => (body || _body_(other)) && other.fact == item.fact) ||
+            (body && first.evidence.exists(_.fact match {
+              case Fact.File(path, whole) => path == location.source && location.range.exists(range =>
+                WorkflowEvidenceSelection.linesOf(whole.text).slice(range.firstLine - 1, range.lastLine).mkString("\n") == content.text)
+              case other => other == item.fact
+            }))
+        case _ => false
+      }
+    }
+  }
+
+  private def _named_definition(index: Index, name: String): Option[WorkflowEvidenceSelection.Definition] = {
+    val found = index.named(name.split('.').last).filter(d => d.declaration.name == name || d.declaration.qualified == name ||
+      d.declaration.qualified.endsWith("." + name))
+    found match {
+      case Vector(value) => Some(value)
+      case _ => None
+    }
+  }
+
+  /** Independent findings can name additional definitions without making their lines editable. */
+  private[admission] def reviewFindingDefinitions(findings: Vector[String], sources: Either[String, Index],
+    maximumBytes: Int): Vector[Json] = {
+    val names = findings.flatMap(finding => _qualified_finding_reference.findAllIn(finding).toVector).distinct
+    reviewNamedDefinitions(names, sources, maximumBytes)
+  }
+
+  def reviewNamedDefinitions(names: Vector[String], sources: Either[String, Index], maximumBytes: Int): Vector[Json] = {
+    val (rows, _) = names.take(10).foldLeft((Vector.empty[Json], maximumBytes)) { case ((kept, room), name) =>
+      val material = for {
+        index <- sources
+        definition <- _named_definition(index, name).toRight("declaration-unavailable-or-ambiguous")
+        source <- index.source(definition.path).toRight("source-unavailable")
+        declaration = definition.declaration
+        _ <- Either.cond(declaration.lastLine - declaration.firstLine < _resolved_lines, (), "declaration-line-limit")
+        body <- reviewSourceRange(source, declaration.firstLine, declaration.lastLine, room)
+        row = Json.obj("name" -> _text(name), "path" -> _text(definition.path), "blob" -> _text(source.file.blob),
+          "firstLine" -> Json.fromInt(declaration.firstLine), "lastLine" -> Json.fromInt(declaration.lastLine), "text" -> _text(body))
+        bytes = row.noSpaces.getBytes(UTF_8).length
+        _ <- Either.cond(bytes <= room, (), "diagnostic-limit-exceeded")
+      } yield row -> bytes
+      material match {
+        case Right((row, bytes)) => (kept :+ row, room - bytes)
+        case Left(reason) =>
+          val unavailable = Json.obj("name" -> _text(name), "unavailable" -> _text(reason))
+          (kept :+ unavailable, (room - unavailable.noSpaces.getBytes(UTF_8).length).max(0))
+      }
+    }
+    rows ++ Option.when(names.size > 10)(Json.obj("unavailable" -> _text("declaration-count-limit"))).toVector
+  }
+
+  def reviewSourceRange(source: WorkflowEvidenceSelection.Source, firstLine: Int, lastLine: Int,
+    maximumBytes: Int): Either[String, String] = for {
+    _ <- Either.cond(firstLine >= 1 && lastLine >= firstLine && lastLine - firstLine < _resolved_lines,
+      (), "invalid-source-range")
+    _ <- Either.cond(lastLine <= source.lines.size, (), "source-range-unavailable")
+    lines = source.lines.slice(firstLine - 1, lastLine)
+    _ <- Either.cond(lines.foldLeft(0L)((size, line) => size + line.length + 1) <= maximumBytes.toLong + 1,
+      (), "diagnostic-limit-exceeded")
+    text = source.excerpt(firstLine, lastLine).content.text
+    _ <- Either.cond(text.getBytes(UTF_8).length <= maximumBytes, (), "diagnostic-limit-exceeded")
+    _ <- Either.cond(GoalPhaseReviewMaterial.maySupply(text), (), "sensitive-content-omitted")
+  } yield text
 
   /** A name that the manifest does not list, but that means one place in the files that this work may read. */
-  def resolvable(request: FirstRequest, id: String): Boolean = _resolved(request, id).nonEmpty
+  def resolvable(request: FirstRequest, id: String): Boolean = id match {
+    case _named_source(path, first, last) => _source_location(request.index, path, first, last).nonEmpty
+    case _named_symbol(name) => _named_definition(request.index, name).nonEmpty
+    case _ => false
+  }
 
-  private def _resolved(request: FirstRequest, id: String): Option[Item] = {
+  private def _source_location(index: Index, path: String, first: String, last: String):
+    Option[(WorkflowEvidenceSelection.Source, Int, Int)] = {
+    val from = first.toInt
+    val until = Option(last).fold(from)(_.toInt)
+    index.source(path).filter(s => from >= 1 && from <= until && until <= s.lines.size && until - from < _resolved_lines)
+      .map(source => (source, from, until))
+  }
+
+  private def _resolved(request: FirstRequest, id: String): Either[String, Item] = {
     val collection = request.collection
     def _item_(fact: Fact, source: WorkflowEvidenceSelection.Source): Item = Item(id, collection.request.requirements.map(_.identity),
       WorkflowEvidenceForm.Origin.ToolFact, collection.request.candidate, fact, Some(WorkflowEvidenceSelection.confirmed("requested", source.file.blob)))
     id match {
       case _named_source(path, first, last) =>
-        val from = first.toInt
-        val until = Option(last).fold(from)(_.toInt)
-        request.index.source(path).filter(s => from >= 1 && from <= until && until <= s.lines.size && until - from < _resolved_lines)
-          .map(source => _item_(source.excerpt(from, until), source))
+        _source_location(request.index, path, first, last).toRight("unknown-evidence")
+          .map((source, from, until) => _item_(source.excerpt(from, until), source))
       case _named_symbol(name) =>
-        val found = request.index.named(name.split('.').last).filter(d => d.declaration.name == name || d.declaration.qualified == name ||
-          d.declaration.qualified.endsWith("." + name))
-        // A name with several meanings is not guessed.
-        Option.when(found.size == 1)(found.head).flatMap { d =>
-          val declaration = d.declaration
-          request.index.source(d.path).filter(_ => declaration.lastLine - declaration.firstLine < _resolved_lines)
-            .map(source => _item_(source.excerpt(declaration.firstLine, declaration.lastLine), source))
-        }
-      case _ => None
+        _named_definition(request.index, name).toRight("unknown-evidence").flatMap(_definition_source(request.index, _))
+          .map((source, fact) => _item_(fact, source).copy(extension =
+            Some(WorkflowEvidenceSelection.confirmed(_definition_body, source.file.blob))))
+      case _ => Left("unknown-evidence")
     }
   }
 

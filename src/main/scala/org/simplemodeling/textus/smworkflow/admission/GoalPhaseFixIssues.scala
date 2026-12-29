@@ -1,7 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.charset.StandardCharsets.UTF_8
-import io.circe.{Decoder, DecodingFailure, Encoder}
+import io.circe.{Decoder, DecodingFailure, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.ContextReference
@@ -70,6 +70,49 @@ private[smworkflow] object GoalPhaseFixIssues {
     given Decoder[Report] = _strict(deriveDecoder[Report], Vector("deferredIssues"))(value => validateReportC(value).isSuccess)
   }
 
+  final class ReviewCoverage private[GoalPhaseFixIssues] (val issues: Vector[Issue]) {
+    val knownIdentities: Vector[String] = issues.map(_.identity)
+    val requiredIdentities: Vector[String] = issues.collect { case issue if issue.source == "REVIEW" => issue.identity }
+
+    private[GoalPhaseFixIssues] def refusal(entries: Vector[Disposition], findingCount: Int): Option[ReviewCoverageRefusal] = {
+      val known = knownIdentities.toSet
+      val reported = entries.map(_.issueIdentity).toSet
+      val ordinals = entries.filter(_.disposition == "RECURRING").flatMap(_.findingOrdinal)
+      val counts = ordinals.groupMapReduce(identity)(_ => 1)(_ + _)
+      val refusal = ReviewCoverageRefusal(
+        requiredIdentities.filterNot(reported),
+        entries.map(_.issueIdentity).filterNot(known),
+        entries.filterNot(entry => _review(entry.disposition)).map(entry => s"${entry.issueIdentity}=${entry.disposition}"),
+        entries.filter(entry => if (entry.disposition == "RECURRING")
+          !entry.findingOrdinal.exists(n => n > 0 && n <= findingCount) else entry.findingOrdinal.nonEmpty)
+          .map(entry => s"${entry.issueIdentity}=${entry.findingOrdinal.fold("absent")(_.toString)}"),
+        ordinals.distinct.filter(counts(_) > 1))
+      Option.when(refusal.nonEmpty)(refusal)
+    }
+  }
+
+  private[GoalPhaseFixIssues] final case class ReviewCoverageRefusal(missing: Vector[String], unknown: Vector[String],
+    dispositions: Vector[String], ordinals: Vector[String], reused: Vector[Int]) {
+    private val _details = Vector(
+      "Missing required issue IDs" -> missing, "Unknown issue IDs" -> unknown,
+      "Invalid review dispositions" -> dispositions, "Invalid finding ordinals" -> ordinals,
+      "Reused recurrence ordinals" -> reused.map(_.toString)).filter(_._2.nonEmpty)
+
+    def nonEmpty: Boolean = _details.nonEmpty
+
+    def description: String = _details.map { (label, values) =>
+      val shown = values.take(12)
+      val preview = shown.map { value =>
+        if (value.codePointCount(0, value.length) <= 96) value
+        else value.substring(0, value.offsetByCodePoints(0, 96)) + "…"
+      }
+      val omitted = Option.when(values.size > shown.size)(s" (${values.size - shown.size} more)").getOrElse("")
+      label + " " + Json.fromValues(preview.map(Json.fromString)).noSpaces + omitted
+    }.mkString("Review issue coverage rejected. ", ". ", ".")
+  }
+
+  val reviewDispositions: Vector[String] = Vector("RESOLVED", "RECURRING", "NOT_REVIEWED")
+
   /** Rebuilt only by the native walker after an actual Human Plan adoption. */
   final class AdoptedDeferral private[GoalPhaseFixIssues] (
     val review: W.Request, val result: W.Result, val successor: O.State, val reference: ContextReference,
@@ -115,7 +158,7 @@ private[smworkflow] object GoalPhaseFixIssues {
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
   private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
-  private val _review = Set("RESOLVED", "RECURRING", "NOT_REVIEWED")
+  private val _review = reviewDispositions.toSet
   private val _empty = State(Vector.empty, Vector.empty, None)
 
   def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED" && issue.status != "DEFERRED"
@@ -147,6 +190,20 @@ private[smworkflow] object GoalPhaseFixIssues {
       (request.kind == "ReviewPhase" || request.stepIdentity.contains(issue.step) ||
         (request.kind == "RepairStep" && request.stepIdentity.isEmpty &&
           request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity)))
+
+  private def _is_review(kind: String): Boolean = kind == "ReviewStep" || kind == "ReviewPhase"
+
+  def reviewCoverage(request: W.Request): ReviewCoverage =
+    reviewCoverageForIssuedIssues(request.issues.toVector.flatMap(_.issues)
+      .filter(issue => _is_review(request.kind) && relevant(request, issue)))
+
+  private[admission] def reviewCoverageForIssuedIssues(issues: Vector[Issue]): ReviewCoverage = new ReviewCoverage(issues)
+
+  def reviewCoverageRefusal(request: W.Request, result: W.Result): Option[String] =
+    Option.when(_is_review(request.kind) && result.outcome != "declined" && result.outcome != "blocked") {
+      reviewCoverage(request).refusal(result.issueReport.toVector.flatMap(_.dispositions), result.findings.size)
+    }.flatten.map(_.description)
+
   def assigned(request: W.Request): Vector[Issue] = request.issues.toVector.flatMap(_.issues)
     .filter(issue => relevant(request, issue) && unresolved(issue) &&
       (request.kind != "RepairStep" || request.stepIdentity.nonEmpty ||
@@ -323,18 +380,11 @@ private[smworkflow] object GoalPhaseFixIssues {
   private def _review_c(request: W.Request, result: W.Result, state: State,
     entries: Vector[Disposition], evidence: String, deferred: Vector[Deferral],
     adopted: Vector[AdoptedDeferral], accumulated: Boolean): Consequence[State] = for {
-    _ <- _check(result.findings != null && result.findings.forall(_text) &&
-      entries.forall(e => _review(e.disposition)), "review requires review dispositions and actual findings")
-    known = state.issues.filter(relevant(request, _))
-    _ <- _check(entries.forall(e => known.exists(_.identity == e.issueIdentity)) &&
-      known.filter(_.source == "REVIEW").forall(i => entries.exists(_.issueIdentity == i.identity)),
-      "review must explicitly cover each relevant REVIEW issue and cannot name unknown issues")
+    _ <- _check(result.findings != null && result.findings.forall(_text), "review requires actual findings")
+    coverage = reviewCoverage(request)
+    _ <- coverage.refusal(entries, result.findings.size).fold(Consequence.unit)(failure => _invalid(failure.description))
     recurring = entries.filter(_.disposition == "RECURRING")
-    _ <- _check(entries.forall(e => if (e.disposition == "RECURRING")
-      e.findingOrdinal.exists(n => n > 0 && n <= result.findings.size) else e.findingOrdinal.isEmpty) &&
-      recurring.flatMap(_.findingOrdinal).distinct.size == recurring.size,
-      "review recurrence requires unique actual one-based finding ordinals")
-    carried <- _deferred_issues_c(request, result, state, known, entries, deferred, adopted, accumulated)
+    carried <- _deferred_issues_c(request, result, state, coverage.issues, entries, deferred, adopted, accumulated)
     covered = entries.foldLeft(state) { (prior, entry) =>
       val issue = prior.issues.find(_.identity == entry.issueIdentity).get
       val updated = entry.disposition match {

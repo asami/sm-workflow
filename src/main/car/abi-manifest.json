@@ -1966,6 +1966,12 @@
               "type": "string",
               "multiplicity": "?",
               "required": false
+            },
+            {
+              "name": "reviewEvidenceRecovery",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
             }
           ]
         },

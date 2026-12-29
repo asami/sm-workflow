@@ -24,7 +24,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Physical I/O belongs to File intents in the current call's UoW.
   * @since   Oct. 20, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object CommonEvidence {
@@ -138,15 +139,20 @@ private[smworkflow] object CommonEvidence {
   def identity(source: Source): String = _prefix + Base64.getUrlEncoder.withoutPadding.encodeToString(
     Json.arr(Json.fromString(source.reference.identity), Json.fromString(source.reference.revision),
       Json.fromString(source.output)).noSpaces.getBytes(UTF_8))
-  def validIdentity(id: String): Boolean = try {
-    id != null && id.length <= 8192 && id.startsWith(_prefix) && {
-      val raw = id.drop(_prefix.length)
+  private def _identity_parts(id: String): Option[Vector[String]] = try {
+    Option(id).filter(value => value.length <= 8192 && value.startsWith(_prefix)).flatMap { value =>
+      val raw = value.drop(_prefix.length)
       val bytes = Base64.getUrlDecoder.decode(raw)
-      Base64.getUrlEncoder.withoutPadding.encodeToString(bytes) == raw &&
-        io.circe.parser.parse(new String(bytes, UTF_8)).toOption.flatMap(_.as[Vector[String]].toOption)
-          .exists(parts => parts.size == 3 && parts.forall(_exact))
+      Option.when(Base64.getUrlEncoder.withoutPadding.encodeToString(bytes) == raw)(bytes)
+        .flatMap(b => io.circe.parser.parse(new String(b, UTF_8)).toOption.flatMap(_.as[Vector[String]].toOption))
+        .filter(parts => parts.size == 3 && parts.forall(_exact))
     }
-  } catch { case NonFatal(_) => false }
+  } catch { case NonFatal(_) => None }
+  def validIdentity(id: String): Boolean = _identity_parts(id).nonEmpty
+  private def _is_provider_material_reference(reference: String): Boolean =
+    reference.startsWith(GoalPhaseProviderMaterials.sourcePrefix)
+  private[admission] def isProviderMaterialIdentity(id: String): Boolean =
+    _identity_parts(id).exists(parts => _is_provider_material_reference(parts.head))
   def validSource(source: Source): Boolean = source != null && source.reference != null &&
     Vector(source.reference.identity, source.reference.revision, source.repository, source.phase, source.session, source.output).forall(_exact) &&
     source.step != null && source.step.forall(_exact) && Set("passed", "failed", "prepared")(source.actionOutcome)
@@ -368,7 +374,10 @@ private[smworkflow] object CommonEvidence {
       else Consequence.stateConflict("Evidence representation is invalid")
     }
   }
-  def payloadC(store: Storage, a: Allocation): Consequence[Option[String]] = store.admitSourceC(a.source).flatMap(_ => representationC(store, a.identity)).flatMap {
+  def payloadC(store: Storage, a: Allocation): Consequence[Option[String]] =
+    store.admitSourceC(a.source).flatMap(_ => _payload_c(store, a))
+
+  private def _payload_c(store: Storage, a: Allocation): Consequence[Option[String]] = representationC(store, a.identity).flatMap {
     case None => store.readC(a.workspace, a.path)
     case Some(compression) => store.readBytesC(a.workspace, a.path, fileRepresentation(compression)).flatMap {
       case None => Consequence.success(None)
@@ -407,12 +416,27 @@ private[smworkflow] object CommonEvidence {
         "Individual storage and Journal observations retained; no batch rollback or test acceptance", items)
     }
   }
-  def loadedC(store: Storage, id: String): Consequence[Option[(Allocation, Option[Observation])]] = for {
+  def loadedC(store: Storage, id: String): Consequence[Option[(Allocation, Option[Observation])]] =
+    _loaded_c(store, id, _ => Consequence.unit)
+
+  private[admission] def loadedForProviderAccessC(store: Storage, id: String,
+    host: String): Consequence[Option[(Allocation, Option[Observation])]] =
+    if (!isProviderMaterialIdentity(id)) loadedC(store, id)
+    else _loaded_c(store, id, a =>
+      if (a.host == host) store.admitSourceC(a.source) else Consequence.stateConflict("Evidence belongs to another host")
+    ).flatMap {
+      case Some(value) => Consequence.success(Some(value))
+      case None => Consequence.stateConflict("Provider materials association is unavailable")
+    }
+
+  private def _loaded_c(store: Storage, id: String,
+    admit: Allocation => Consequence[Unit]): Consequence[Option[(Allocation, Option[Observation])]] = for {
     raw <- store.loadC(id)
     result <- raw match {
       case None => Consequence.success(None)
       case Some(value) => for {
         a <- _allocation_c(value, id)
+        _ <- admit(a)
         rawobservation <- store.loadC(id + ":storage")
         o <- rawobservation.fold(Consequence.success(Option.empty[Observation]))(v => _observation_c(v, id).map(Some(_)))
       } yield Some((a, o))
@@ -428,14 +452,16 @@ private[smworkflow] object CommonEvidence {
       case None => Consequence.success(_result_("disabled", "Evidence is disabled by the host"))
       case Some(p) => try {
         val store = storage(core, p)
-        val result = loadedC(store, input.identity).flatMap {
+        val result = loadedForProviderAccessC(store, input.identity, p.hostIdentity).flatMap {
           case None => Consequence.success(_result_("absent", "Evidence association is absent"))
           case Some((a, o)) if a.host != p.hostIdentity => Consequence.success(_result_("unavailable", "Evidence belongs to another host"))
-          case Some((a, o)) => payloadC(store, a).map { text =>
-            V.EvidenceReadResult(if (text.isEmpty) "missing" else if (o.exists(_.status == "stored")) "found" else "indeterminate",
-              "Current payload availability observed; historical Action and storage outcomes remain separate",
-              Some(metadata(a)), o.map(observation(a, _)), text)
-          }
+          case Some((a, o)) =>
+            val payload = if (_is_provider_material_reference(a.source.reference.identity)) _payload_c(store, a) else payloadC(store, a)
+            payload.map { text =>
+              V.EvidenceReadResult(if (text.isEmpty) "missing" else if (o.exists(_.status == "stored")) "found" else "indeterminate",
+                "Current payload availability observed; historical Action and storage outcomes remain separate",
+                Some(metadata(a)), o.map(observation(a, _)), text)
+            }
         }
         Consequence.success(result.fold(_ => _result_("unavailable", "Evidence managed read unavailable"), v => v))
       } catch { case NonFatal(_) => Consequence.success(_result_("unavailable", "Evidence managed read interrupted")) }
@@ -464,17 +490,22 @@ private[smworkflow] object CommonEvidence {
       Consequence.success(_state("invalid", "Evidence recording identity or revision is invalid"))
     else policy match {
       case None => Consequence.success(_state("disabled", "Evidence is disabled by the host"))
-      case Some(p) => try {
-        val result = loadedC(storage(core, p), input.identity).flatMap {
-          case None => Consequence.success(_state("absent", "Evidence association is absent"))
-          case Some((a, Some(o))) if a.host == p.hostIdentity => DevelopmentJournalEvidence.recordC(journal, core, a, o)
-            .map(j => _state(o.status, "Retained storage observation; Journal-only continuation", Some(a), Some(o), Some(j)))
-          case Some((a, _)) => Consequence.success(_state("indeterminate", "No confirmed storage observation is available for Journal recording", Some(a)))
-        }
-        Consequence.success(result.fold(_ => _state("unavailable", "Evidence Journal continuation unavailable"), v => v))
-      } catch { case NonFatal(_) => Consequence.success(_state("indeterminate", "Evidence Journal continuation interrupted")) }
+      case Some(p) => recordWithStorageC(storage(core, p), p, input.identity,
+        (allocation, observation) => DevelopmentJournalEvidence.recordC(journal, core, allocation, observation))
     }
   }
+  private[admission] def recordWithStorageC(store: Storage, policy: Policy, id: String,
+    record: (Allocation, Observation) => Consequence[V.JournalRecordingState]): Consequence[V.EvidenceRecordingState] = try {
+    val result = loadedForProviderAccessC(store, id, policy.hostIdentity).flatMap {
+      case None => Consequence.success(_state("absent", "Evidence association is absent"))
+      case Some((a, _)) if _is_provider_material_reference(a.source.reference.identity) =>
+        Consequence.success(_state("unsupported", "Provider materials use retained-work readback and do not support Journal projection"))
+      case Some((a, Some(o))) if a.host == policy.hostIdentity => record(a, o)
+        .map(j => _state(o.status, "Retained storage observation; Journal-only continuation", Some(a), Some(o), Some(j)))
+      case Some((a, _)) => Consequence.success(_state("indeterminate", "No confirmed storage observation is available for Journal recording", Some(a)))
+    }
+    Consequence.success(result.fold(_ => _state("unavailable", "Evidence Journal continuation unavailable"), v => v))
+  } catch { case NonFatal(_) => Consequence.success(_state("indeterminate", "Evidence Journal continuation interrupted")) }
   private def _json(value: ConfigurationValue): Json = value match {
     case ConfigurationValue.StringValue(v) => Json.fromString(v)
     case ConfigurationValue.NumberValue(v) => Json.fromBigDecimal(v)

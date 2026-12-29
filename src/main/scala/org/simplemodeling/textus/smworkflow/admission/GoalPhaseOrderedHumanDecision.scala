@@ -25,7 +25,7 @@ import DependencyDevelopmentDelivery as D
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
   *  version Nov. 23, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedHumanDecision {
@@ -176,6 +176,31 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
   }
   private final case class Prepared(source: Source, question: WorkflowInteraction[Input, Nothing],
     intent: WorkflowInstanceAtomicTransitionV1.SuspensionIntent, pending: InstanceRecord)
+
+  private final case class PlanQuestionBinding(work: S.Request, requestingResult: ContextReference,
+    result: S.Result, reason: Option[String], repairProgress: Option[GoalPhaseRepairProgress.Snapshot]) {
+    def validateC(input: Input): Consequence[Unit] = {
+      val proposal = result.planRevision
+      if (input.result.planRevision != proposal)
+        F.invalid("Plan question semantic proposal differs from its original result")
+      else if (input.planRevision.map(_.proposal) != proposal)
+        F.invalid("Plan question capture differs from its original proposal")
+      else if (proposal.isEmpty) Consequence.unit
+      else if (input.work != work)
+        F.invalid("Plan question work differs from its original request")
+      else if (input.requestingResult == null || input.requestingResult.identity != requestingResult.identity)
+        F.invalid("Plan question requesting-result identity differs from its original result")
+      else if (input.requestingResult.revision != requestingResult.revision)
+        F.invalid("Plan question requesting-result revision differs from its original result")
+      else if (input.result != result)
+        F.invalid("Plan question semantic result differs from its original result")
+      else if (!reason.contains(input.reason))
+        F.invalid("Plan question reason differs from its original decision")
+      else if (input.repairProgress != repairProgress)
+        F.invalid("Plan question repair progress differs from its original decision")
+      else Consequence.unit
+    }
+  }
 
   val inputCodec: WorkflowResultJsonV1.PayloadCodec[Input] = new WorkflowResultJsonV1.PayloadCodec[Input] {
     val typeIdentity = "GoalPhaseOrderedDecisionRequest"
@@ -589,6 +614,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       _ <- if (source.result.result.value.planRevision.isEmpty || source.result.result.value.dependencyProposal.isEmpty) Consequence.unit
         else F.invalid("Only one proposal kind may request a decision")
       _ <- if (source.documents != null) Consequence.unit else F.invalid("ordered Human document Option is null")
+      binding = PlanQuestionBinding(source.input, source.result.resultReference, source.result.result.value,
+        source.controller.decision, Some(GoalPhaseRepairProgress.snapshot(source.controller)))
       input <- selected match {
         case Some(question) => NativeWorkflowOperationOutput.decisionInputC(question)
         case None if source.reopenedPlanning.nonEmpty => Consequence.success(source.reopenedPlanning.get.copy(
@@ -618,14 +645,12 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         } yield Input(source.input, source.result.resultReference, source.result.result.value,
           source.sourceHistoryRecovery.fold(source.dependencyInventoryReason.getOrElse(source.controller.decision.get))(
             _ => GoalPhaseSourceHistoryRecovery.message),
-          Some(GoalPhaseRepairProgress.snapshot(source.controller)), captured, source.sourceHistoryRecovery,
+          binding.repairProgress, captured, source.sourceHistoryRecovery,
           d.developmentObservation.map(_ => core.executionContext.clock.instant().toString),
           dependencyDelivery = D.offer(source.input, source.result.result.value, d.managedDevelopment, core, d.localPublication))
       }
       _ <- if (input != null && input.result != null) Consequence.unit
         else F.invalid("saved Human question has no actual business input")
-      _ <- if (source.reopenedPlanning.forall(prior => input == prior.copy(developmentOccurredAt = input.developmentOccurredAt)))
-        Consequence.unit else F.invalid("Reopened planning question differs from the accepted deferred question")
       _ <- if (input.sourceHistoryRecovery != null && input.sourceHistoryRecovery == source.sourceHistoryRecovery &&
           (input.sourceHistoryRecovery.isEmpty || (input.work == source.input && input.requestingResult == source.result.resultReference &&
             input.result == source.result.result.value && input.reason == GoalPhaseSourceHistoryRecovery.message &&
@@ -645,12 +670,15 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
             input.reason == source.dependencyInventoryReason.getOrElse(source.controller.decision.get) &&
             input.repairProgress == Some(GoalPhaseRepairProgress.snapshot(source.controller))))) Consequence.unit
         else F.invalid("Saved dependency question differs from its requesting semantic result")
-      _ <- if (input.planRevision.map(_.proposal) == source.result.result.value.planRevision &&
-          input.result.planRevision == source.result.result.value.planRevision &&
-          (input.planRevision.isEmpty || (input.work == source.input && input.requestingResult == source.result.resultReference &&
-            input.result == source.result.result.value && input.reason == source.controller.decision.get &&
-            input.repairProgress == Some(GoalPhaseRepairProgress.snapshot(source.controller))))) Consequence.unit
-        else F.invalid("saved Human question differs from its requesting semantic result")
+      _ <- binding.validateC(input)
+      _ <- source.reopenedPlanning.fold(Consequence.unit) { prior => for {
+        _ <- binding.validateC(prior)
+        _ <- if (prior.planRevision.nonEmpty && input.planRevision == prior.planRevision) Consequence.unit
+          else F.invalid("Reopened planning capture differs from the accepted deferred question")
+        _ <- if (input.sourceHistoryRecovery == prior.sourceHistoryRecovery &&
+            input.developmentReconstruction == prior.developmentReconstruction && input.dependencyDelivery == prior.dependencyDelivery)
+          Consequence.unit else F.invalid("Reopened planning question context differs from the accepted deferred question")
+      } yield () }
       _ <- input.planRevision.fold(Consequence.unit) { captured => for {
         _ <- admitRevisionSourceC(source.controller, source.input.kind, input.result, source.documents)
         _ <- R.validateDocumentsC(source.controller, captured, source.documents)

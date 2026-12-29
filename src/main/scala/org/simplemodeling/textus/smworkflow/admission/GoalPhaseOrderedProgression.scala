@@ -14,7 +14,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 27, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -309,6 +309,23 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Validation, newChecks = None, reason = if (evidenceGap) None else decision,
           newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
+
+    /** The native owner proves the issued repair and its independent review predecessor. */
+    private[admission] def reviewEvidenceResubmissionC(snapshot: Snapshot, receipt: String,
+      previousReviewGeneration: Long, continuation: Option[CandidateContinuation] = None): Consequence[State] =
+      GoalPhaseNativeCandidateBoundary.parentC(tipSnapshot, continuation).flatMap { parent =>
+        if (stage == Stage.Repair && !phaseWide && !policyRepairPending && pendingRepair.isEmpty &&
+            !documentDecision && decision.isEmpty && decisionSource.isEmpty && releaseCommit.isEmpty &&
+            closureIntent.isEmpty && repositoryReceipt.isEmpty && heldPhaseRepair.isEmpty &&
+            reviewEvidence.isEmpty && stepAdmission.isEmpty && repairDirective.exists(_valid_directive) &&
+            validSnapshot(snapshot) && snapshot.head == parent.head && candidateParent.forall(_ == parent) &&
+            candidate.forall(_ == snapshot) && text(receipt) && checksReceipt.forall(_ == receipt) &&
+            previousReviewGeneration > 0L && previousReviewGeneration == generation - 1L && generation < Long.MaxValue)
+          success(Stage.Review, newCandidate = Some(snapshot), newChecks = Some(receipt), newDirective = None,
+            newGeneration = generation + 1L, newstepreviewrequired = true,
+            newcandidateparent = Option.when(parent != tipSnapshot)(parent))
+        else invalid("evidence re-review requires the original checked Step and its ordinary review-origin repair")
+      }
 
     /** Returns the original successful checks to independent review without the unresolved supplemental tests. */
     private[admission] def deferReviewTestsC(snapshot: Snapshot, original: String): Consequence[State] =

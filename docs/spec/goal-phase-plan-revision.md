@@ -88,6 +88,11 @@ returns the question. The Defer and its evidence remain in history. Adoption
 still requires an independent answer to the new question. This input cannot
 reopen a cancelled Session or a question for a different subject.
 
+A separately admitted remaining-Plan adoption can supersede that unanswered
+question. Replaying the accepted adoption retains both the earlier Defer and
+the superseded question. Any subsequent Human question is bound to its own
+requesting result, proposal when present, and current decision frontier.
+
 E4 (`CBD12-PLAN-HUMAN-409`) covers an accepted first Step, a second-Step accepted
 decision-needed proposal changing second/third purposes, and a runtime closed
 before Human issuance. The ordinary source/live route reopens and issues the

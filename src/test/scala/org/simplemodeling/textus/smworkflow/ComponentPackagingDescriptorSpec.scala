@@ -349,7 +349,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       valueFields("GoalPhaseStepReviewDescriptionResult") shouldBe Vector("sessionId", "outcome", "message", "target", "requestOperation")
       valueFields("GoalPhaseStepReviewRequestInput") shouldBe Vector("sessionId", "target", "reason")
       valueFields("GoalPhaseStepReviewRequestResult") shouldBe Vector("sessionId", "accepted", "outcome", "message")
-      valueFields("GoalPhaseAdvanceInput") should contain theSameElementsAs Vector("sessionId", "sourceHistoryObservationResource")
+      valueFields("GoalPhaseAdvanceInput") should contain theSameElementsAs
+        Vector("sessionId", "sourceHistoryObservationResource", "reviewEvidenceRecovery")
       valueFields("GoalPhaseReleaseRepairContinuationDescriptionInput") shouldBe Vector("sessionId")
       valueFields("GoalPhaseReleaseRepairContinuationDescriptionResult") shouldBe
         Vector("sessionId", "outcome", "message", "target", "choices", "recoveryOperation", "componentInstance")

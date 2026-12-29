@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   * Submit continues to enforce that separate live-frontier boundary.
   * @since   Nov.  8, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object WorkflowRetainedWork {
   val schema = "sm-workflow.retained-work-reference.v1"
@@ -125,7 +125,8 @@ private[smworkflow] object WorkflowRetainedWork {
     decodeResourceC(text).flatMap(readC(_, core)).flatMap(_.toJsonStringC)
 
   def readC(reference: Reference, call: ActionCall.Core, nativeReviewOutcome: Boolean = false,
-    legacyReview: Boolean = false, excerpt: Option[ReviewCheckEvidence.Range] = None): Consequence[Record] = for {
+    legacyReview: Boolean = false, excerpt: Option[ReviewCheckEvidence.Range] = None,
+    providerMaterials: Option[String] = None): Consequence[Record] = for {
     _ <- if (valid(reference) && call.component.exists(_.core.instanceId.canonicalKey == reference.componentInstance))
       Consequence.unit else invalid("foreign Component or malformed reference")
     context <- NativeWorkflowSessionInput.contextC(call.executionContext, Some(reference.sessionId))
@@ -142,7 +143,7 @@ private[smworkflow] object WorkflowRetainedWork {
       .flatMap(_.map(Consequence.success).getOrElse(invalid("owning Session is unavailable")))
     _ <- if (current.definition == definition) Consequence.unit else invalid("Session belongs to another Workflow definition")
     _ <- participantC(reference.owner, reference.sessionId, storage, core)
-    response <- renderC(reference, storage, current, core, p, nativeReviewOutcome, legacyReview, excerpt)
+    response <- renderC(reference, storage, current, core, p, nativeReviewOutcome, legacyReview, excerpt, providerMaterials)
   } yield response
 
   private[admission] def participantC(owner: String, sessionId: String, storage: WorkflowComponentStorage, core: ActionCall.Core): Consequence[Unit] = owner match {
@@ -177,7 +178,7 @@ private[smworkflow] object WorkflowRetainedWork {
 
   private def renderC(r: Reference, storage: WorkflowComponentStorage, current: InstanceRecord,
     core: ActionCall.Core, persistence: GoalPhaseRuntimeParameters.Persistence, nativeoutcome: Boolean,
-    legacyReview: Boolean, excerpt: Option[ReviewCheckEvidence.Range]): Consequence[Record] = {
+    legacyReview: Boolean, excerpt: Option[ReviewCheckEvidence.Range], materials: Option[String]): Consequence[Record] = {
     def issued[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A]):
         Consequence[WorkflowInteraction[A, Nothing]] = for {
       _ <- if (r.completionOperation == operation.operation && r.materialType == codec.typeIdentity)
@@ -297,6 +298,18 @@ private[smworkflow] object WorkflowRetainedWork {
     }
     if (excerpt.nonEmpty) return _excerpt_c(excerpt.get)
     r.owner match {
+      case "GoalPhaseWorkflow" if materials.nonEmpty && r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
+        for {
+          actual <- issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)
+          input <- NativeWorkflowOperationOutput.workInputC(actual)
+          _ <- if (Set("ReviewStep", "ReviewPhase", "RepairStep")(input.kind) && input.instanceIdentity == r.sessionId)
+            Consequence.unit else invalid("provider materials require their issued GoalPhase review or repair")
+          attempt = materials.get
+          result <- GoalPhaseProviderMaterials.contextForWork(r.identity, input)
+            .fold(Consequence.success(GoalPhaseProviderMaterials.unavailable(attempt, "issued-work-has-no-exact-validation-binding")))(
+              context => GoalPhaseProviderMaterials.readC(core, context, attempt))
+        } yield result
+      case _ if materials.nonEmpty => invalid("provider materials require an exact issued GoalPhase review or repair")
       case "GoalPhaseWorkflow" if nativeoutcome && r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
         issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec).flatMap(work =>
           GoalPhaseRetainedReviewOutcome.readC(r, persistence, storage, current, work, core))
@@ -406,11 +419,13 @@ private[smworkflow] object WorkflowRetainedWork {
         input <- NativeWorkflowOperationInput.valueC[V.WorkflowRetainedWorkReference](incoming, "input")
         reference <- fromPublicC(input)
         view <- NativeWorkflowOperationInput.optionalTextC(incoming, "view")
-        rawRange <- NativeWorkflowOperationInput.optionalTextC(incoming, "range")
-        _ <- if (view.forall(Set(GoalPhaseRetainedReviewOutcome.view, ReviewCheckEvidence.view,
-            ReviewCheckEvidence.legacyView)) && rawRange.isDefined == view.contains(ReviewCheckEvidence.view))
+        materials = view.filter(_.startsWith(GoalPhaseProviderMaterials.viewPrefix))
+          .map(_.stripPrefix(GoalPhaseProviderMaterials.viewPrefix)).filter(GoalPhaseProviderMaterials.validAttempt)
+        rawrange <- NativeWorkflowOperationInput.optionalTextC(incoming, "range")
+        _ <- if ((materials.nonEmpty || view.forall(Set(GoalPhaseRetainedReviewOutcome.view, ReviewCheckEvidence.view,
+            ReviewCheckEvidence.legacyView))) && rawrange.isDefined == view.contains(ReviewCheckEvidence.view))
           Consequence.unit else invalid("unsupported retained-work view or misplaced review excerpt range")
-        range <- rawRange.fold(Consequence.success(Option.empty[ReviewCheckEvidence.Range]))(
+        range <- rawrange.fold(Consequence.success(Option.empty[ReviewCheckEvidence.Range]))(
           value => ReviewCheckEvidence.rangeC(value).map(Some(_)))
       } yield new CommandAction {
         val request = incoming
@@ -418,7 +433,8 @@ private[smworkflow] object WorkflowRetainedWork {
         def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
           val core = c
           def execute(): Consequence[OperationResponse] = readC(reference, core, view.contains(GoalPhaseRetainedReviewOutcome.view),
-            view.contains(ReviewCheckEvidence.legacyView), range).map(record => NativeWorkflowOperationOutput.response(V.WorkflowRetainedWorkReadResult("available", input, record)))
+            view.contains(ReviewCheckEvidence.legacyView), range, materials)
+            .map(record => NativeWorkflowOperationOutput.response(V.WorkflowRetainedWorkReadResult("available", input, record)))
         }
       }
     }, WorkflowRetainedSnapshot.operation)))
