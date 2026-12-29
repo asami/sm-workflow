@@ -1366,9 +1366,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     }
   }
 
+  private[admission] final case class FollowupSend(material: String, prompt: String)
+
+  private[admission] def measuredFollowup(first: Outcome, material: Either[String, String],
+    originalPrompt: String, limit: Int, retainedByProvider: Boolean): Either[String, FollowupSend] =
+    followupPrompt(first, material, originalPrompt, limit, retainedByProvider)
+      .flatMap(prompt => material.map(FollowupSend(_, prompt)))
+
   /** Answer one request for entries of the manifest from the evidence that this review already collected. */
   private[admission] def prepareItemsFollowup(binding: Binding, input: S.Request, outcome: Outcome, workResource: String,
-    packet: String, prepared: Option[ReviewEvidenceSelection.Prepared]): Either[String, String] = (for {
+    packet: String, prepared: Option[ReviewEvidenceSelection.Prepared], originalPrompt: String, limit: Int,
+    retainedByProvider: Boolean): Either[String, FollowupSend] = (for {
     request <- Option(outcome).flatMap(_.missingItems)
     context <- Option(input).flatMap(_.review)
     receipt <- outcome.receipt
@@ -1385,13 +1393,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if original.hcursor.downField("evidence").focus.exists(value => io.circe.parser.parse(material.first.text).toOption.contains(value)) &&
       material.first.candidate.revision == binding.candidate.tree
   } yield (request, material)).toRight("source-evidence-unavailable-or-crossed").flatMap { (request, material) =>
-    GoalPhaseBoundedContext.followupFitting(material.first, material.request, material.first.candidate, request.evidence,
-      material.request.instructions).flatMap((followup, omitted) =>
-        io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable").map { evidence =>
-          val supplied = if (omitted.isEmpty) evidence else evidence.mapObject(_.add("notSuppliedBecauseTooLarge", omitted.asJson))
-          Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
-            "request" -> request.copy(evidence = followup.ids).asJson, "evidence" -> supplied).noSpaces
-        })
+    GoalPhaseBoundedContext.fitReviewFollowup(material.first, material.request, request.evidence, request.criterion) { (followup, omitted) =>
+      val encoded = io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable").map { evidence =>
+        val supplied = if (omitted.isEmpty) evidence else evidence.mapObject(_.add("notSuppliedBecauseTooLarge", omitted.asJson))
+        Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
+          "request" -> request.copy(evidence = followup.ids).asJson, "evidence" -> supplied).noSpaces
+      }
+      measuredFollowup(outcome, encoded, originalPrompt, limit, retainedByProvider)
+    }
   }
 
   /** Resolve source only from the immutable tree named by this issued review. */

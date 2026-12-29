@@ -33,6 +33,79 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
     Vector("acceptance"), Vector("evidence"), "GoalPhaseWorkResult")
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
+  "A native evidence follow-up" should {
+    import io.circe.Json
+    import java.nio.charset.StandardCharsets.UTF_8
+    import GoalPhaseNativeReviewAttempt.{Outcome, Receipt, measuredFollowup}
+
+    val first = Outcome("context-request", "evidence-requested", Some(
+      Receipt(Some("openai"), Some("astra"), Json.obj("ai.usage.total_tokens" -> Json.fromString("20"),
+        "ai.usage.total_tokens_source" -> Json.fromString("observed")))))
+
+    def material(evidence: Json): String = Json.obj(
+      "schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
+      "request" -> Json.obj("id" -> Json.fromString("work:1")),
+      "evidence" -> evidence).noSpaces
+    def bytes(text: String): Int = text.getBytes(UTF_8).length
+
+    "measure the actual UTF-8 prompt with the exact first prompt only when it needs to be carried" in {
+      val original = "x" * 330000 + "初回の修正指示"
+      val evidence = material(Json.obj("text" -> Json.fromString("証拠🐈" * 30000)))
+      val retained = measuredFollowup(first, Right(evidence), original, reviewMaximumBytes, true).fold(fail(_), identity)
+      val exact = bytes(retained.prompt)
+      retained.prompt should not include "初回の修正指示"
+      measuredFollowup(first, Right(evidence), original, exact, true) shouldBe Right(retained)
+      measuredFollowup(first, Right(evidence), original, exact - 1, true) shouldBe Left("followup-input-limit-exceeded")
+      measuredFollowup(first, Right(evidence), original, reviewMaximumBytes, false) shouldBe Left("followup-input-limit-exceeded")
+
+      val small = Right(material(Json.obj("text" -> Json.fromString("証拠🐈"))))
+      val fresh = measuredFollowup(first, small, original, reviewMaximumBytes, false).fold(fail(_), identity)
+      fresh.prompt should startWith (original + "\n")
+      measuredFollowup(first, small, original, bytes(fresh.prompt), false) shouldBe Right(fresh)
+      measuredFollowup(first, small, original, bytes(fresh.prompt) - 1, false) shouldBe Left("followup-input-limit-exceeded")
+    }
+
+    "fit named evidence first and keep omitted conditions open at the final prompt limit" in {
+      import GoalPhaseBoundedContext.{Budget, FirstRequest, fitReviewFollowup, namedEntries, prepareFirst}
+      import WorkflowEvidenceForm.*
+      import WorkflowEvidenceSelection.{Index, SourceFile}
+      val candidate = Candidate("sample", "tree-1")
+      val required = "a/Required.scala"
+      val optional = "a/Optional.scala"
+      val files = Vector(required -> ("証拠" * 500), optional -> ("補足" * 200))
+      val index = Index.of(files.map((path, text) => SourceFile(path, "blob:" + path, text)))
+      val items = files.map((path, text) => Item("file:" + path, Vector("AC-01", "AC-02"), Origin.ToolFact,
+        candidate, Fact.File(path, LanguageText("scala", text))))
+      val collection = Collection(Request(TaskKind.Review, candidate, Vector(
+        Requirement("AC-01", s"Inspect $required", Vector.empty),
+        Requirement("AC-02", "Check the implementation notes", Vector.empty))), items, Vector.empty)
+      val request = FirstRequest(collection, Vector.empty, index, "Review the source evidence.")
+      val initial = prepareFirst(request, Budget.free(reviewMaximumBytes), Vector.empty).toOption.get
+      val named = namedEntries(initial, request).head
+      val other = initial.manifest.available.find(_.source.contains(optional)).get.id
+
+      def fit(ids: Vector[String], limit: Int) =
+        fitReviewFollowup(initial, request, ids, "AC-01") { (addition, omitted) =>
+          val evidence = io.circe.parser.parse(addition.encoded).toOption.get.mapObject(_.add(
+            "notSuppliedBecauseTooLarge", Json.fromValues(omitted.map(Json.fromString))))
+          measuredFollowup(first, Right(material(evidence)), initial.text, limit, false)
+        }
+
+      val ids = Vector(other, named)
+      val namedOnly = fit(Vector(named), reviewMaximumBytes).fold(fail(_), identity)
+      val cap = bytes(namedOnly.prompt) + bytes(other) + 2
+      val fitted = fit(ids, cap).fold(fail(_), identity)
+      bytes(fitted.prompt) shouldBe cap
+      val evidence = io.circe.parser.parse(fitted.material).toOption.get.hcursor.downField("evidence")
+      evidence.get[Vector[String]]("requested") shouldBe Right(Vector(named))
+      evidence.get[Vector[String]]("notSuppliedBecauseTooLarge") shouldBe Right(Vector(other))
+      val less = fit(ids, cap - 1).fold(fail(_), identity)
+      val reduced = io.circe.parser.parse(less.material).toOption.get.hcursor.downField("evidence")
+      reduced.get[Vector[String]]("notSuppliedBecauseTooLarge") shouldBe Right(Vector(named))
+      GoalPhaseBoundedContext.undecided(reduced.focus.get) shouldBe Some(Vector("AC-01"))
+    }
+  }
+
   "The v2 assignment evidence boundary" should {
     "send the exact v2 assignment and reject crossed response evidence" in {
       given ExecutionContext = ExecutionContext.create()

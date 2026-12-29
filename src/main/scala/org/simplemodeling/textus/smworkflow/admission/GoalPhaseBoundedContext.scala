@@ -626,7 +626,15 @@ private[admission] object GoalPhaseBoundedContext {
     * of the same work. They count for the judgement and are carried like the first input. `retained` tells that the
     * provider still has the earlier rounds, so they are not sent again. */
   def followupById(first: FirstInput, request: FirstRequest, candidate: Candidate, ids: Vector[String],
-    instructions: String, retained: Boolean = false, earlier: Vector[Followup] = Vector.empty): Either[String, Followup] = {
+    instructions: String, retained: Boolean = false, earlier: Vector[Followup] = Vector.empty): Either[String, Followup] =
+    _followup_content(first, request, candidate, ids, earlier).flatMap { followup =>
+      val carried = if (retained) Vector.empty else first.text +: earlier.map(_.encoded)
+      checkRound(first.budget, instructions +: carried :+ followup.encoded).left.map(_.reason)
+        .map(bytes => followup.copy(bytes = bytes))
+    }
+
+  private def _followup_content(first: FirstInput, request: FirstRequest, candidate: Candidate, ids: Vector[String],
+    earlier: Vector[Followup], withheld: Set[String] = Set.empty): Either[String, Followup] = {
     val collection = request.collection
     val lines = first.manifest.available.map(a => a.id -> a).toMap
     val origin = _digest(first.text)
@@ -653,10 +661,9 @@ private[admission] object GoalPhaseBoundedContext {
         val all = collection.request.requirements.map(_.identity)
         val packet = io.circe.Json.obj("candidate" -> _text(candidate.revision), "requested" -> io.circe.Json.fromValues(ids.map(_text)),
           "conditions" -> io.circe.Json.fromValues(judged.map((id, state) => io.circe.Json.obj("id" -> _text(id),
-            "decidable" -> io.circe.Json.fromBoolean(state == Sufficiency.Sufficient)))),
+            "decidable" -> io.circe.Json.fromBoolean(state == Sufficiency.Sufficient && !withheld(id))))),
           "evidence" -> io.circe.Json.fromValues(items.map(_evidence_json(_, all)))).noSpaces
-        val carried = if (retained) Vector.empty else first.text +: earlier.map(_.encoded)
-        checkRound(first.budget, instructions +: carried :+ packet).left.map(_.reason).map(Followup(packet, _, ids, candidate, origin))
+        Right(Followup(packet, packet.getBytes(UTF_8).length, ids, candidate, origin))
       }
     }
   }
@@ -673,6 +680,32 @@ private[admission] object GoalPhaseBoundedContext {
         val chosen = ids.foldLeft(Vector.empty[String])((kept, id) => if (_supply_(kept :+ id).isRight) kept :+ id else kept)
         if (chosen.isEmpty) Left(reason) else _supply_(chosen).map(_ -> ids.filterNot(chosen.contains))
       case answer => answer.map(_ -> Vector.empty)
+    }
+  }
+
+  /** Fit the actual second send, including its omitted-ID list and any carried first prompt.
+    * Named acceptance evidence is offered first. Size is checked by the caller's final renderer. */
+  private[admission] def fitReviewFollowup[A](first: FirstInput, request: FirstRequest, ids: Vector[String], criterion: String)(
+    render: (Followup, Vector[String]) => Either[String, A]): Either[String, A] = {
+    val listed = first.manifest.available.map(_.id).toSet
+    val named = namedEntries(first, request).toSet
+    val priorities = ids.filter(id => named(id) || !listed(id)).toSet
+    def _build_(selected: Vector[String]): Either[String, A] = {
+      val omitted = ids.filterNot(selected.contains)
+      // The manifest accounts for missing listed evidence. A missing direct source request also leaves its criterion open.
+      val withheld = if (omitted.exists(id => !listed(id))) Set(criterion) else Set.empty[String]
+      _followup_content(first, request, first.candidate, selected, Vector.empty, withheld)
+        .flatMap(render(_, omitted))
+    }
+    _build_(ids) match {
+      case Left("followup-input-limit-exceeded") =>
+        val ordered = ids.filter(priorities) ++ ids.filterNot(priorities)
+        val kept = ordered.foldLeft(Vector.empty[String]) { (selected, id) =>
+          val next = ids.filter(candidateId => selected.contains(candidateId) || candidateId == id)
+          if (_build_(next).isRight) next else selected
+        }
+        if (kept.isEmpty) Left("followup-input-limit-exceeded") else _build_(kept)
+      case answer => answer
     }
   }
 
