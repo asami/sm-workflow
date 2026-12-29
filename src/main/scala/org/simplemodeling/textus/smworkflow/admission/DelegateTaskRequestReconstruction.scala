@@ -171,6 +171,7 @@ private[smworkflow] object DelegateTaskRequestReconstruction {
         "reconstruction has no normal requester resume point"))
     corrected = payload.state.input.copy(checks = direction.policy.checks, scalaLint = direction.policy.scalaLint)
     _ <- DelegateTask.requesterInputC(corrected)
+    _ <- DelegateTask.focusedChecksC(corrected)
     // Logical declarations only: destination Start owns actual host resolution and execution.
     identities = (corrected.checks ++ Option.when(corrected.scalaLint == "required")("fix-check") ++
       Option.when(corrected.delegation.exists(_.validationScope == "broad"))("test")).distinct

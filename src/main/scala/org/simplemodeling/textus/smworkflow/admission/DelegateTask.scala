@@ -158,6 +158,25 @@ private[smworkflow] object DelegateTask {
     } else None
   }
 
+  /** An explicitly selected inventory is a contiguous set of owned suites.
+    * Automatic intake clarification still requires exactly one possible suite.
+    */
+  private[admission] def focusedChecksC(input: S.Input): Consequence[Unit] = {
+    val focused = input.checks.filter(_.startsWith(_focused_test_prefix))
+    if (focused.isEmpty) Consequence.unit
+    else {
+      val other = input.checks.filterNot(_.startsWith(_focused_test_prefix))
+      val full = other.indexOf("test")
+      val suites = focused.flatMap(focusedTestSuite)
+      val owned = suites.forall(suite =>
+        suite.endsWith("Spec") && input.ownedPaths.contains(_scala_test_root + suite.replace('.', '/') + ".scala"))
+      if (input.kind == "code" && other.contains("compile") && full >= 0 && !other.contains("test-only") &&
+          suites.size == focused.size && owned && other.patch(full, focused, 0) == input.checks)
+        Consequence.unit
+      else invalid("scoped TestOnly differs from the approved owned spec and original full test")
+    }
+  }
+
   /** Preserve an issued fixed selection or preflight the selected suite plan.
     * The CNCF program still owns admission and test execution. */
   def focusedTestProgramC(plan: Json, root: String,
@@ -212,9 +231,7 @@ private[smworkflow] object DelegateTask {
       v.reviewRequired, v.kind, v.scalaLint, v.repairLimit, Some(S.Task(v.sourceKind, v.dependencies)), delegation = Some(contract),
       submissionConditions = Some(v.submissionConditions.toVector), workClassification = classification)
     _ <- S.inputC(value)
-    _ <- if (!value.checks.exists(_.startsWith(_focused_test_prefix)) ||
-        approvedFocusedChecks(value.copy(checks = value.checks.filterNot(_.startsWith(_focused_test_prefix)))).contains(value.checks))
-      Consequence.unit else invalid("scoped TestOnly differs from the approved owned spec and original full test")
+    _ <- focusedChecksC(value)
   } yield value
 
   /** Check the adopted publication while preparation can still refuse without
