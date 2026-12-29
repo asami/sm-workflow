@@ -23,7 +23,7 @@ import WorkflowScalaToolProcess as Tool
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -49,7 +49,37 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   }
 
   def recordedAfter(original: InstanceRecord, current: InstanceRecord): Boolean =
-    current.history.drop(original.history.size).exists(_.causation.value.startsWith("ordered-candidate:scala-cleanup:"))
+    current.history.drop(original.history.size).exists(entry => _is_cleanup(entry.causation.value))
+
+  /** Whether the inspection stopped inside its cleanup. A finished cleanup that is followed by the first source-history
+    * effect does not count: the source-history owner then knows the stopped effect and its recovery. */
+  def stoppedInside(original: InstanceRecord, current: InstanceRecord): Boolean = {
+    val causes = current.history.drop(original.history.size).map(_.causation.value)
+    val following = causes.drop(causes.indexWhere(_is_cleanup))
+    causes.exists(_is_cleanup) && !(_finished_steps(following).exists(size =>
+      following.lift(size).contains("ordered-candidate:source-history-intent-0") && !following.drop(size).exists(_is_cleanup)))
+  }
+
+  /** The record after the finished cleanup that directly follows an inspection, or the inspection itself. */
+  def finishedAfterC(current: InstanceRecord, inspected: InstanceRecord): Consequence[InstanceRecord] = {
+    val following = current.history.drop(inspected.history.size)
+    _finished_steps(following.map(_.causation.value)) match {
+      case Some(0) => Consequence.success(inspected)
+      case Some(size) => GoalPhaseNativeHistory.prefixC(current, following(size - 1).revision)
+      case None => F.invalid("Scala cleanup has a step without its result")
+    }
+  }
+
+  private def _is_cleanup(cause: String): Boolean = cause.startsWith("ordered-candidate:scala-cleanup:")
+
+  /** The number of leading cleanup records, if every intent is directly followed by its own result. */
+  private def _finished_steps(causes: Vector[String]): Option[Int] = {
+    val steps = causes.takeWhile(_is_cleanup)
+    Option.when(steps.grouped(2).forall {
+      case Vector(intent, result) => intent.endsWith("intent") && result == intent.stripSuffix("intent") + "result"
+      case _ => false
+    })(steps.size)
+  }
 
   def configured(core: ActionCall.Core): Boolean = _registered(core, _format_provider) || _registered(core, _lint_provider) ||
     _managed_formatter_c(core, "sm-workflow-repository").toOption.contains(true)

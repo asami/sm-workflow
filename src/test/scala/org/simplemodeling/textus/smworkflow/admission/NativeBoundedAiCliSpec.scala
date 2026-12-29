@@ -405,11 +405,7 @@ object NativeBoundedAiCliSpec {
   }
 }
 
-/** Fits requested evidence into the room of the next request, and reads the tokens of a send.
-  * @since   Dec. 29, 2026
-  * @version Dec. 29, 2026
-  * @author  ASAMI, Tomoharu
-  */
+/** Fits requested evidence into the room of the next request, and reads the tokens of a send. */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
 final class NextRequestSpec extends AnyWordSpec with Matchers with GivenWhenThen {

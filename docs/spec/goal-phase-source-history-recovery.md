@@ -357,6 +357,12 @@ byte shape; v1 never retrofits an invocation. Partial, explicit-null, malformed
 or crossed v2 associations refuse. Old successful v1 prefix entries remain
 historical facts and do not need fabricated invocation provenance.
 
+The Scala cleanup of the same inspection can run before the first source-history
+effect. When every cleanup step has its result, this continuation applies as it
+does without a cleanup, and the retained target keeps the actual revisions. A
+cleanup step without a result, or one after the source history, stays unknown and
+is not replayed.
+
 The existing Advance input and parameter declaration accept optional
 `sourceHistoryObservationResource`, an absolute local `file:` URI. Its executing
 Action acquires it using ordinary Resource authorization, UTF-8 decoding and
