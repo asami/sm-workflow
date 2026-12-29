@@ -343,7 +343,9 @@ attempt counts, recovery and closure.
   may not change. The ownership of the work limits its edits only.
 
 `sm-workflow.goal-phase.evidence-selection` is `enabled` by default. The value
-`disabled` gives exactly the input that was sent before this evidence existed.
+`disabled` sends the input without this evidence. It is not exactly the input of the time before this
+Phase: since P36-08 a repair of ranges carries the reduced strategy and the present rules for its
+answer with either value.
 
 ### Interruption
 
@@ -923,13 +925,14 @@ with the form of textus-ai-core 0.2.3 and a deadline of 180 s for the measuremen
 | 78,000 to 90,000 | 3 | 15.2 to 30.9 |
 | 93,515 | 1 | 42.4 |
 
-- The delivered deadline is 30 s. The output takes most of the time of a small
+- The deadline at the time of this measurement was 30 s. The output takes most of the time of a small
   request, and the largest permitted output of 2,048 tokens needs about 35 to 50 s.
 - An input of 100,000 bytes with the largest output needs about 75 s, with the
   loading of the model. This is calculated. The proposal to the owner of
-  textus-ai-core is therefore a local deadline of 90 s. Until it is delivered,
-  requests above about 80,000 bytes and long answers can end with a timeout, and the
-  next route takes them.
+  textus-ai-core was therefore a local deadline of 90 s. Version 0.2.4-SNAPSHOT delivers it, and
+  the maintained `main` packages that version. The closing commit of Phase 36, `bd92a1b0`, still packages
+  0.2.3-SNAPSHOT with 30 s. There, requests above about 80,000 bytes and long answers can end with
+  a timeout, and the next route takes them.
 
 ### Refused answers
 

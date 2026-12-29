@@ -46,16 +46,15 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | 30–33 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
 Current scheduling update — 2026-12-25: AI cost reduction comes first. After
-[Phase 37](phase-37.md), closed on 2026-12-25 at `aca6d58b`, the order is [Phase 36](phase-36.md) →
-[Phase 23](phase-23.md) → [Phase 21](phase-21.md) → [Phase 15](phase-15.md) →
+[Phase 37](phase-37.md), closed on 2026-12-25 at `aca6d58b`, and [Phase 36](phase-36.md), closed on
+2026-12-29 at `bd92a1b0`, the order is [Phase 23](phase-23.md) → [Phase 21](phase-21.md) → [Phase 15](phase-15.md) →
 [Phase 39](phase-39.md) → [Phase 14](phase-14.md) → [Phase 40](phase-40.md) →
 [Phase 38](phase-38.md) → [Phase 25.6](phase-25.6.md) → [Phase 25.5](phase-25.5.md) →
 [Phase 22](phase-22.md) → [Phase 28.3](phase-28.3.md) → [Phase 29](phase-29.md).
 [Phase 31](phase-31.md) has a provisional slot near Phase 25.6 until Cozy
 Phase 95 is delivered. Later Phases keep their order. [Phase 35](phase-35.md)
-is merged into Phase 36, which closes when the local LLM and the free
-OpenAI allowance each produce adopted reviews and repairs for work that fits
-their limits. Tuning continues in ordinary operation. Phase 36 covers work
+is merged into Phase 36, which closed with adopted reviews and compiler-error repairs on the
+local LLM and the free OpenAI allowance, and failed-test repairs on the free allowance only. Tuning continues in ordinary operation. Phase 36 covers work
 within one chat. Phase 38 qualifies the same routes for delegated work, and
 chat delegation problems remain until then. See the [evidence and decision](../journal/2026/12/2026-12-25-bounded-review-evidence.md).
 Where an earlier dated update below gives another order, this one applies.

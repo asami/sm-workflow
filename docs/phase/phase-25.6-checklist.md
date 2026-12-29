@@ -63,6 +63,14 @@ See [AI Processing Stabilization](phase-25.6.md).
   accepted Step and Phase. Have an independent reviewer assess missed defects
   and false findings. Require savings at preserved quality before recommending
   a route. Carries forward the comparison from P33-05.
+- [ ] P256-16 — Run oversized reviews on Claude Code through the workflow, and account for the
+  oversized reviews, repair exclusions and non-evaluations of Phase 36. Carries forward P36-08-AC-01, 02 and 05.
+- [ ] P256-17 — Compare matched cases with and without evidence selection by quality, tokens, elapsed
+  time and cost per accepted task. Carries forward P36-05-AC-02 to 04 and P36-11-AC-02 and 03.
+- [ ] P256-18 — Decide the first route of failed-test repairs from ordinary results. Carries forward P36-11-AC-05.
+- [ ] P256-19 — Check adopted reviews independently against known defects. Carries forward P36-11-AC-13.
+- [ ] P256-20 — Tune limits, deadlines and the follow-up reserve with varied ordinary cases.
+  Carries forward P36-11-AC-14.
 
 Add later acceptance items when an observed AI processing issue is selected
 for repair in [the Phase plan](phase-25.6.md#follow-up-observations).

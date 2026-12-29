@@ -1,6 +1,9 @@
 # Phase 36: Reliable Local and Free AI for Review and Repair
 
-Status: planned, execution not started
+Status: closed on 2026-12-29 at `bd92a1b0`. 48 of the 64 required conditions are met.
+Plan revision 2 made the other 16 optional, with the agreement of the user. They stay recorded as
+unmet and continue in [Phase 25.6](phase-25.6.md) (11) and [Phase 22](phase-22.md) (5).
+The whole-Phase check passed (3,891 tests, 0 failures) and the independent review accepted the result.
 Planned: 2026-12-14 (Asia/Tokyo). Scope revised and merged with [Phase 35](phase-35.md): 2026-12-25
 Schedule: [Phase 37](phase-37.md) → Phase 36 → [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24)
 Checklist: [Phase 36 acceptance](phase-36-checklist.md)
@@ -11,7 +14,7 @@ Rationale: [Evidence that fits](../journal/2026/12/2026-12-25-bounded-review-evi
 
 Make the local LLM and the verified free OpenAI allowance carry the reviews
 and repairs that suit their specifications, through to an adopted result.
-Neither route produces adopted work today. The [suitable work](#suitable-work)
+Neither route produced adopted work when this Phase was planned. The [suitable work](#suitable-work)
 defines the scope and [Closure](#closure--suitable-work-is-adopted) the condition.
 Adoption rates are recorded for later tuning and are not closure conditions.
 
@@ -582,7 +585,8 @@ the failed-test repair on the local model from the scope, because about 19 answe
 repair. The request goes on to the free allowance by itself. The failed-test repairs and the local reviews
 all come from one retained case, whose build ran one suite with a fixed random seed. The
 [specification](../spec/bounded-ai-evidence.md#ordinary-operation-on-the-installed-command) records
-this substitution. The user also accepted that one large
+this substitution. The user was told of this case and its changed build before the closure and accepted
+them as sufficient. The user also accepted that one large
 review of the free route missed four known defects. Both go to [Phase 25.6](phase-25.6.md). The
 [checklist](phase-36-checklist.md#evidence-and-open-items-of-p36-11) lists all 16 items that leave this Phase.
 

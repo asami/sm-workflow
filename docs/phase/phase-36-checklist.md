@@ -104,18 +104,18 @@ Items P36-07 to P36-11 were P35-01 to P35-05 before the 2026-12-25 merge.
 - [ ] Adjudicate a sample independently. Known findings remain detectable
   from the selected evidence.
   Open: the sample found five of 11 known findings and had no accepted
-  review. Unchanged consumers are often missing. P36-09 and P36-10.
+  review. Unchanged consumers are often missing. Moved to P256-17.
 - [ ] Use the same cases and acceptance criteria in both arms, including
   failed acquisition, stale data, large files and multiple modules.
   Record per-case outcomes, missing measurements and sample counts by
   route and cause. Exclude deterministic successes from both AI cohorts.
-  Open: sizes are paired, answers are not measured. P36-10 and P36-11.
+  Open: sizes are paired, answers are not measured. Moved to P256-17.
 - [ ] Report accepted first proposals and eventual acceptances over all
   eligible cases, plus escalations and regressions. Sum input and output
   tokens across attempts including follow-ups and fallback. Include retrieval,
   validation, review and failed runs in elapsed time and cost per accepted
   repair. Show zero-acceptance cohorts and separate measured and simulated data.
-  Open: no request was sent for these cases. P36-10 and P36-11.
+  Open: no request was sent for these cases. Moved to P256-17.
 - [x] Record the retain, enable or investigate decision for each cohort.
   Hand paired evidence and limitations to P36-08. Preserve the baseline
   when quality drops or the comparison is inconclusive.
@@ -270,7 +270,9 @@ The Step does not own this specification and does not change what it tests. The 
 `0f5bcada` is on the maintained `main` and comes into `development` after this Phase closes.
 
 The following 16 items stay open and leave this Phase. On December 29, 2026 the user agreed to
-their transfer and to the closure of this Phase without them.
+their transfer and to the closure of this Phase without them. Plan revision 2 made their
+conditions optional. The final review kept them as unmet. [Phase 25.6](phase-25.6.md#qualification-carried-forward-from-phase-36)
+and [Phase 22](phase-22.md#p22-29--installed-repair-path-of-phase-36) hold them now.
 
 | Open item | What is missing | New Phase |
 | --- | --- | --- |

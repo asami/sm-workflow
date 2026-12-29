@@ -638,6 +638,18 @@ The case "close on a result that all refs already show" in
 `NativeSessionReconstructionCliSpec` keeps its expectation of completion and is
 reported as not met until then.
 
+## P22-29 — Installed repair path of Phase 36
+
+Moved from [Phase 36](phase-36-checklist.md#evidence-and-open-items-of-p36-11) on 2026-12-29 with the
+agreement of the user: P36-04-AC-01 to 04 and P36-10-AC-04. Specifications cover the rules.
+What is missing are runs on an installed build:
+
+- the path of every entry point: GoalPhase, GoalTask, DelegateTask, RepositorySync and both Standalone Fix entries;
+- one real multi-module run with a Metals import, a Scalafix rewrite and the recompilation;
+- the complete chain after a refused `Future` import and after timeouts;
+- an interruption after a collection and one after an edit, each followed by an ordinary Advance;
+- the single causes of the 29 unclassified exits of December 12 to 18, 2026.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

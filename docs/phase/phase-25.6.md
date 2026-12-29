@@ -103,6 +103,21 @@ receipts and accepted work where the comparison conditions match.
 | P256-14 | P33-04 and P33-05 | In ordinary multi-Step work, reconcile every applicable WorkOrder with its adopted strategy and final API or CLI input. Measure guidance coverage and include review, repair and re-review when issued. Observe a real Claude Code spot result admitted through the Codex parent in the same ongoing Session. Record any coverage or attribution gaps alongside the relevant receipts. |
 | P256-15 | P33-05 | Hold the execution route fixed when comparing with and without guidance. Then hold guidance, work and acceptance conditions fixed when comparing routes. For each accepted Step and whole Phase, count all attempts, fallback, rework, elapsed time, allowance use and paid cost. Use independent review to assess missed defects and false findings. Report unfinished runs and unknown measurements. Require demonstrated savings at preserved quality before recommending a route. |
 
+### Qualification carried forward from Phase 36
+
+[Phase 36](phase-36.md) closed on 2026-12-29 without these 11 items, with the agreement of the user.
+The [measurements](../spec/bounded-ai-evidence.md) and the
+[open items](phase-36-checklist.md#evidence-and-open-items-of-p36-11) are the starting point.
+None of them is met by the transfer.
+
+| Step | Phase 36 conditions | Verification |
+| --- | --- | --- |
+| P256-16 | P36-08-AC-01, 02 and 05 | Oversized reviews on Claude Code were measured outside the workflow only. Register the program for large inputs on a host, settle the 524,288-byte limit of its bridge, and account for the oversized reviews, the repair exclusions and the 105 non-evaluations with ordinary runs. |
+| P256-17 | P36-05-AC-02 to 04, P36-11-AC-02 and 03 | Answer the same cases with and without evidence selection. Compare quality, tokens, elapsed time and cost per accepted task. Include known findings, so that missed defects are visible. |
+| P256-18 | P36-11-AC-05 | About 19 answers of the local model gave no usable repair of a failed test. Decide from ordinary work whether the local model keeps this work or the free allowance takes it first. |
+| P256-19 | P36-11-AC-13 | One adopted free review missed four known defects. Check adopted reviews independently against known findings. A difficult review never passes on the verdict of `gpt-5.6-terra` alone. |
+| P256-20 | P36-11-AC-14 | Tune the free-route limit, the deadlines and the follow-up reserve with the records of ordinary operation. The failed-test repairs and local reviews of Phase 36 repeat one retained case on a changed build, so collect different cases with the ordinary checks. |
+
 ### Follow-up observations
 
 Record subsequent AI processing issues here and add an acceptance item when

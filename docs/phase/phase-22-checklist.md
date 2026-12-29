@@ -206,3 +206,7 @@ changes neither that history nor any earlier successful or uncertain result.
       shows, without another merge, commit, push or check. Refuse any other tip
       with the difference and its owner. The held-out case of Phase 37 passes
       with its original expectation.
+- [ ] P22-29: [Installed repair path of Phase 36](phase-22.md#p22-29--installed-repair-path-of-phase-36).
+      Run every entry point, one real Metals and Scalafix chain, the refused
+      suggestion with timeouts and both interruptions on an installed build.
+      Classify the 29 exits. Carries forward P36-04-AC-01 to 04 and P36-10-AC-04.
