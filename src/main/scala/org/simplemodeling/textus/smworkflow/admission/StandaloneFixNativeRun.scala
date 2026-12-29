@@ -1570,15 +1570,25 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield ()
 
   /** Delivery evaluation is read-only over the actual committed source. */
-  private[admission] def _delivery_fresh_c(payload: Payload, core: ActionCall.Core): Consequence[Unit] = for {
-    root <- G.rootC(core)
-    current <- G.observeC(core)
-    tree <- G.indexTreeC(core)
-    _ <- if (root == payload.root && current.branch == payload.branch &&
-      payload.state.commit.exists(c => c.identity == current.head && c.tree == tree) &&
-      (payload.managedDependency.isEmpty || current.dirty.isEmpty)) Consequence.unit
-      else invalid("Delivery acceptance changed committed source")
-  } yield ()
+  private[admission] def _delivery_fresh_c(payload: Payload, core: ActionCall.Core): Consequence[Unit] =
+    payload.deliveryContinuations.flatMap(_.lastOption).flatMap(_.qualification)
+      .flatMap(q => q.managementCompletion.map(q -> _)) match {
+      case Some((qualification, completion)) => payload.state.commit.filter(commit =>
+        qualification.sourceCommit == commit.identity && qualification.sourceTree == commit.tree) match {
+        case Some(commit) => DelegateTaskDeliveryContinuation.managementSourceC(completion, commit,
+          payload.state.input.ownedPaths, payload.root, payload.branch, core)
+        case None => invalid("Delivery management completion has no retained qualified source")
+      }
+      case None => for {
+        root <- G.rootC(core)
+        current <- G.observeC(core)
+        tree <- G.indexTreeC(core)
+        _ <- if (root == payload.root && current.branch == payload.branch &&
+          payload.state.commit.exists(c => c.identity == current.head && c.tree == tree) &&
+          (payload.managedDependency.isEmpty || current.dirty.isEmpty)) Consequence.unit
+          else invalid("Delivery acceptance changed committed source")
+      } yield ()
+    }
 
   private def dirtyCovers(payload: Payload, dirty: Vector[G.DirtyPath]): Boolean = {
     val owners = payload.state.input.ownedPaths

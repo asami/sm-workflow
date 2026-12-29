@@ -5,6 +5,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitTreeChange}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as _, *}
 import org.goldenport.protocol.operation.OperationResponse
@@ -27,9 +28,13 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
     artifactSha256: Option[String])
   given Encoder[Target] = deriveEncoder
   given Decoder[Target] = deriveDecoder
+  final case class ManagementCompletion(commit: String, tree: String, paths: Vector[String])
+    derives io.circe.Codec.AsObject
   final case class Qualification(sourceCommit: String, sourceTree: String, conditionIds: Vector[String],
-    artifactCoordinates: Vector[String], artifactSha256: Option[String])
-  given Encoder[Qualification] = deriveEncoder
+    artifactCoordinates: Vector[String], artifactSha256: Option[String],
+    managementCompletion: Option[ManagementCompletion] = None)
+  given Encoder[Qualification] = deriveEncoder[Qualification].mapJsonObject(fields =>
+    if (fields("managementCompletion").contains(Json.Null)) fields.remove("managementCompletion") else fields)
   given Decoder[Qualification] = deriveDecoder
   final case class Admission(target: Target, choice: String, rationale: String, reference: ContextReference,
     upstream: Vector[ContextReference], qualification: Option[Qualification])
@@ -41,6 +46,50 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
   private def objectId(value: String): Boolean = value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")
   private def exactList(values: Vector[String]): Boolean =
     values != null && values.distinct == values && values.forall(exact)
+
+  private def _management_valid(value: ManagementCompletion, source: String): Boolean =
+    value != null && objectId(value.commit) && objectId(value.tree) && value.commit != source &&
+      exactList(value.paths) && value.paths.nonEmpty &&
+      value.paths.forall(path => path.startsWith("docs/phase/") && path.endsWith(".md") &&
+        LocalPublicationSourceApplicability.nonInputPath(path))
+
+  private[admission] def managementChangesC(value: ManagementCompletion, source: String, owned: Vector[String],
+    changes: Vector[GitTreeChange]): Consequence[Unit] =
+    if (_management_valid(value, source) && value.paths.forall(owned.contains) &&
+        changes.map(_.path.value).sorted == value.paths.sorted &&
+        changes.forall(change => change.status == "M" && change.oldMode == "100644" &&
+          change.newMode == change.oldMode && change.oldBlob.nonEmpty && change.newBlob.nonEmpty))
+      Consequence.unit
+    else N.invalid("Delivery management completion crosses the selected existing Phase record files")
+
+  private[admission] def managementSourceC(value: ManagementCompletion, commit: S.Commit,
+    owned: Vector[String], root: String, branch: String, core: ActionCall.Core): Consequence[Unit] = {
+    import RepositorySyncManagedGitObservation as G
+    import WorkflowManagedProcessExecution as E
+    for {
+      actualroot <- G.rootC(core)
+      current <- G.observeInWorkspaceC(core, "sm-workflow-repository")
+      index <- G.indexTreeC(core)
+      _ <- if (actualroot == root && current.branch == branch && current.head == value.commit &&
+          current.tree == value.tree && index == current.tree && current.dirty.isEmpty)
+        Consequence.unit else N.invalid("Delivery management completion requires the admitted clean current source")
+      successor <- G.commitC(core, value.commit)
+      _ <- if (successor.tree == value.tree && successor.parents == Vector(commit.identity))
+        Consequence.unit else N.invalid("Delivery management completion requires the direct qualified-source successor")
+      before <- GitObjectId.parseC(commit.tree)
+      after <- GitObjectId.parseC(value.tree)
+      changes <- E.executeGitC(core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+      _ <- managementChangesC(value, commit.identity, owned, changes)
+      _ <- changes.flatMap(change => change.oldBlob.toVector ++ change.newBlob.toVector).distinct
+        .foldLeft(Consequence.unit) { (prior, identity) => for {
+          _ <- prior
+          blob <- E.executeGitC(core, GitOperation.BlobContent(identity)).flatMap(_.valueC)
+          _ <- if (blob.text.exists(text => !text.contains('\u0000') &&
+              text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes))
+            Consequence.unit else N.invalid("Delivery management completion requires complete UTF-8 records")
+        } yield () }
+    } yield ()
+  }
 
   def recognizes(value: Json): Boolean = value.hcursor.get[String]("schema").contains(schema)
   def fromText(value: String): Option[Json] = io.circe.parser.parse(value).toOption.filter(recognizes)
@@ -59,6 +108,7 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
     val target = value.target
     val advises = value.choice == "ReevaluateDelivery" && value.qualification.exists(q =>
       q.sourceCommit == target.sourceCommit && q.sourceTree == target.sourceTree &&
+      q.managementCompletion.forall(_management_valid(_, q.sourceCommit)) &&
       exactList(q.conditionIds) && q.conditionIds.nonEmpty &&
       target.pendingConditions.filter(q.conditionIds.contains) == q.conditionIds) && value.upstream.nonEmpty
     val defers = value.choice == "Defer" && value.qualification.isEmpty && value.upstream.isEmpty
@@ -75,13 +125,15 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
   }
 
   def inputC(target: Target, input: V.DelegateTaskSemanticContinuationInput): Consequence[(Admission, Json)] = for {
-    _ <- if (input.sessionId == target.sessionId && input.participant == target.participant &&
+    _ <- if (input.sessionId == target.sessionId && input.participant == target.participant && input.revisedConditions.isEmpty &&
         fromText(input.target).contains(target.asJson)) Consequence.unit
       else N.invalid("Delivery continuation crosses its owner or Session")
     value = Admission(target, input.choice, input.rationale, ContextReference(input.reference.identity, input.reference.revision),
       input.upstream.map(r => ContextReference(r.identity, r.revision)),
       input.deliveryQualification.map(q =>
-        Qualification(q.sourceCommit, q.sourceTree, q.conditionIds.toVector, q.artifactCoordinates, q.artifactSha256)))
+        Qualification(q.sourceCommit, q.sourceTree, q.conditionIds.toVector, q.artifactCoordinates, q.artifactSha256,
+          q.managementCompletion.map(completion => ManagementCompletion(completion.commit, completion.tree,
+            completion.paths.toVector)))))
     binding <- bindingC(value)
   } yield (value, binding)
 

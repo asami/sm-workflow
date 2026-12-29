@@ -18222,6 +18222,17 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | conditionIds | string | + |
 | artifactCoordinates | string | * |
 | artifactSha256 | string | ? |
+| managementCompletion | DelegateTaskManagementCompletion | ? |
+
+## DelegateTaskManagementCompletion
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| commit | string | 1 |
+| tree | string | 1 |
+| paths | string | + |
 
 ## DelegateTaskReviewContinuationDescriptionInput
 
