@@ -140,6 +140,15 @@ consumed action remain in history. The replacement uses the same check receipts
 and requires a real independent result. A claimed WorkOrder or unresolved
 provider effect cannot be superseded through this continuation.
 
+The issued review lists the relevant issue IDs and highlights the `REVIEW`
+issues that need a disposition. A verdict must use only these IDs and must
+cover every required ID. `RECURRING` requires a unique ordinal for an actual
+finding in that verdict. When a retained completed provider verdict fails
+issue coverage, ordinary Advance records the specific refusal and uses the
+same independent replacement route when its WorkOrder and caller qualify.
+It retains the original verdict as execution history and requires a new
+independent review of the same checked candidate.
+
 TestOnly selection uses the host's CNCF grants, managed workspace at the exact
 repository root, the `sm-workflow-repository-validation-N` workspace convention,
 and fixed suite classes. Use an unoccupied ordinal and declare the exact suite

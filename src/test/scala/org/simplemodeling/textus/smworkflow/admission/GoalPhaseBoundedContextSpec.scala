@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -352,6 +352,112 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
         ((bounded, true)))
       assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, Some(bounded), 99999) == ((full, false)))
       assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, None, 524288) == ((full, false)))
+    }
+  }
+
+  "Bounded declaration evidence" should {
+    import WorkflowEvidenceForm.{Candidate, Collection, Item, Origin, Request, TaskKind}
+    import WorkflowEvidenceSelection.{Index, SourceFile}
+
+    val path = "src/test/scala/Fixture.scala"
+    val body = "  def producerClasspath: String = {\n    val selected = \"release\"\n    selected\n  }"
+    val source = "object Fixture {\n" + body + "\n}\n"
+    val candidate = Candidate("fixture", "a" * 40)
+    val blob = blobId(candidate.revision, source).get
+
+    "send the complete listed declaration and refuse the same body by alias, a crossed candidate, and an oversized answer" in {
+      Given("a first-round manifest that lists a symbol signature derived from the retained candidate")
+      val index = Index.of(Vector(SourceFile(path, blob, source)))
+      val definition = index.named("producerClasspath").head
+      val symbol = Item("definition:fixture", Vector.empty, Origin.Inference, candidate,
+        WorkflowEvidenceSelection.symbol(definition), Some(WorkflowEvidenceSelection.unconfirmed("definition", blob)))
+      val collection = Collection(Request(TaskKind.Review, candidate, Vector.empty), Vector(symbol), Vector.empty)
+      val request = FirstRequest(collection, Vector.empty, index, "Review the candidate.")
+      val first = prepareFirst(request, Budget.free(100000), Vector.empty).fold(value => fail(value.reason), identity)
+      val id = first.manifest.available.head.id
+
+      When("the provider requests the listed entry using its manifest ID")
+      val answer = followupById(first, request, candidate, Vector(id), request.instructions).fold(fail(_), identity)
+      val fact = io.circe.parser.parse(answer.encoded).toOption.get.hcursor.downField("evidence").downArray.downField("fact")
+      Then("the answer contains the body and its exact candidate location")
+      fact.downField("content").get[String]("text").toOption shouldBe Some(body)
+      fact.downField("location").get[String]("source").toOption shouldBe Some(path)
+      fact.downField("location").get[Vector[Int]]("lines").toOption shouldBe Some(Vector(2, 5))
+      And("a name or line-range alias of the answered declaration cannot consume another round")
+      Vector("Fixture.producerClasspath", path + ":2-5").foreach { alias =>
+        followupById(first, request, candidate, Vector(alias), request.instructions, earlier = Vector(answer)) shouldBe Left("duplicate-evidence")
+      }
+      followupById(first, request, candidate.copy(revision = "b" * 40), Vector(id), request.instructions) shouldBe Left("crossed-context")
+      followupById(first, request.copy(index = Index.of(Vector.empty)), candidate, Vector(id), request.instructions) shouldBe Left("source-unavailable")
+      val other = Index.of(Vector(SourceFile(path, "b" * 40, source.replace("release", "changed"))))
+      followupById(first, request.copy(index = other), candidate, Vector(id), request.instructions) shouldBe Left("unauthorized-evidence")
+      val narrow = first.copy(budget = first.budget.copy(inputBytes = answer.bytes - 1, reserveBytes = 0))
+      followupById(narrow, request, candidate, Vector(id), request.instructions) shouldBe Left("input-byte-limit-exceeded")
+    }
+
+    "project a complete named definition beside the corresponding validation stdout as read-only repair evidence" in {
+      Given("a candidate definition named in an independent finding and output attributed to a retained test check")
+      val index = Index.of(Vector(SourceFile(path, blob, source)))
+      val findings = Vector("Fixture.producerClasspath must bind the selected artifact.")
+      val snapshot = GoalPhaseOrderedProgression.Snapshot("b" * 40, candidate.revision)
+      val validation = GoalPhaseNativeValidation.Payload("40", "fixture-step", snapshot, Vector.empty, Vector.empty, Some("passed"))
+      val review = GoalPhaseNativeReview.Prior("ReviewStep", Some(validation.step), 1L, snapshot,
+        "session:ordered-validation:40:validation", "review-result", "1", GoalPhaseNativeWork.Result("repair", "Fixture", findings))
+      val check = Json.obj("identity" -> "test-only".asJson, "executionId" -> "retained-id".asJson,
+        "stream" -> "stdout".asJson, "stdout" -> "selected release\nSix tests passed.".asJson)
+
+      When("the authorized validation output and named source are projected for the scoped repair")
+      val definitions = reviewFindingDefinitions(findings, Right(index), 1024)
+      val (subject, matched) = GoalPhaseNativeProgramRepair.reviewEvidenceSource(
+        "session", "session", 43L, review.step, validation, Vector(review)).get
+      val packet = GoalPhaseNativeProgramRepair.reviewEvidencePacket(matched.checksReceipt, 43L,
+        Vector(check), definitions).hcursor
+      val declaration = packet.downField("readOnlyDefinitions").downArray
+
+      Then("the provider receives the actual output, receipt, and whole declaration with no editable ranges in this evidence")
+      subject shouldBe WorkflowValidationOutput.Subject("session", snapshot.tree, Some(snapshot.head),
+        WorkflowValidationOutput.Scope.Snapshot(review.step, 43L))
+      packet.get[String]("validationReceipt").toOption shouldBe Some("session:ordered-validation:40:validation")
+      packet.get[Long]("validationRevision").toOption shouldBe Some(43L)
+      packet.downField("checks").downArray.get[String]("stdout").toOption shouldBe Some("selected release\nSix tests passed.")
+      declaration.get[String]("path").toOption shouldBe Some(path)
+      declaration.get[String]("blob").toOption shouldBe Some(blob)
+      declaration.get[Int]("firstLine").toOption shouldBe Some(2)
+      declaration.get[Int]("lastLine").toOption shouldBe Some(5)
+      declaration.get[String]("text").toOption shouldBe Some(body)
+      packet.downField("sourceRanges").succeeded shouldBe false
+      And("a definition that will not fit or whose name is ambiguous gets a reason")
+      reviewFindingDefinitions(findings, Right(index), 1).head.hcursor.get[String]("unavailable").toOption shouldBe Some("diagnostic-limit-exceeded")
+      val ambiguous = Index.of(Vector(SourceFile(path, blob, source), SourceFile("src/test/other/Fixture.scala", blob, source)))
+      reviewFindingDefinitions(findings, Right(ambiguous), 1024).head.hcursor.get[String]("unavailable").toOption shouldBe
+        Some("declaration-unavailable-or-ambiguous")
+      And("crossed validation owners, receipts, Steps, heads and trees cannot reach capture selection")
+      GoalPhaseNativeProgramRepair.reviewEvidenceSource("session", "other", 43L, review.step, validation, Vector(review)) shouldBe None
+      Vector(review.copy(checksReceipt = "session:ordered-validation:41:validation"), review.copy(step = Some("other")),
+        review.copy(candidate = snapshot.copy(head = "c" * 40)), review.copy(candidate = snapshot.copy(tree = "c" * 40)))
+        .foreach(prior => GoalPhaseNativeProgramRepair.reviewEvidenceSource(
+          "session", "session", 43L, review.step, validation, Vector(prior)) shouldBe None)
+    }
+
+    "recognize an oversized named declaration and report the same line limit as its manifest ID" in {
+      Given("a declared candidate method longer than a complete bounded source excerpt may be")
+      val longsource = source.replace("    selected\n", ("    println(selected)\n" * 401) + "    selected\n")
+      val longblob = blobId(candidate.revision, longsource).get
+      val index = Index.of(Vector(SourceFile(path, longblob, longsource)))
+      val symbol = Item("definition:fixture", Vector.empty, Origin.Inference, candidate,
+        WorkflowEvidenceSelection.symbol(index.named("producerClasspath").head))
+      val collection = Collection(Request(TaskKind.Review, candidate, Vector.empty), Vector(symbol), Vector.empty)
+      val request = FirstRequest(collection, Vector.empty, index, "Review the candidate.")
+      val first = prepareFirst(request, Budget.free(100000), Vector.empty).fold(value => fail(value.reason), identity)
+      val name = "Fixture.producerClasspath"
+
+      When("the provider asks for the declaration by its name or its listed ID")
+      val named = followupFitting(first, request, candidate, Vector(name), request.instructions)
+      val listed = followupFitting(first, request, candidate, Vector(first.manifest.available.head.id), request.instructions)
+      Then("request admission recognizes the name and both answer routes report the declaration line limit")
+      resolvable(request, name) shouldBe true
+      named shouldBe Left("declaration-line-limit")
+      listed shouldBe Left("declaration-line-limit")
     }
   }
 

@@ -29,7 +29,9 @@ private[smworkflow] object GoalPhaseApiReview {
   private val maximum = WorkflowAiDispatch.reviewMaximumBytes
   /** The largest package that any route takes. The free route keeps `maximum`. */
   private val packageCeiling = math.max(maximum, ClaudeCode.reviewCeiling)
-  private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]} and only records work outside this review: category is exactly \"HYGIENE\" or \"DEVELOPMENT_CANDIDATE\", and identity has only letters, digits and _ . : -. Write an evidence gap in the summary, a finding or a condition, never as an observation. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
+  private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: " +
+    GoalPhaseFixIssues.reviewDispositions.init.mkString(", ") + " or " + GoalPhaseFixIssues.reviewDispositions.last +
+    ". RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]} and only records work outside this review: category is exactly \"HYGIENE\" or \"DEVELOPMENT_CANDIDATE\", and identity has only letters, digits and _ . : -. Write an evidence gap in the summary, a finding or a condition, never as an observation. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
     GoalPhaseReviewFollowup.instructions + "\n"
   /** The free-route input limit of one round. Preparation, dispatch, follow-up and splitting read this value.
     * `None` is a value that cannot be used. The configuration would report a failed decoder without its reason,
@@ -121,14 +123,21 @@ private[smworkflow] object GoalPhaseApiReview {
       "enum" -> Vector("HYGIENE", "DEVELOPMENT_CANDIDATE")), "summary" -> string, "rationale" -> string))
   private val reviewObservations = Record.dataAuto("type" -> "object", "required" -> Vector("items"),
     "properties" -> Record.dataAuto("items" -> Record.dataAuto("type" -> "array", "items" -> reviewObservation)))
-  private val issueDisposition = Record.dataAuto("type" -> "object", "required" -> Vector("issueIdentity", "disposition", "rationale"),
-    "properties" -> Record.dataAuto("issueIdentity" -> string, "disposition" -> string, "rationale" -> string,
-      "findingOrdinal" -> Record.dataAuto("type" -> "integer")))
-  private val issueDeferral = Record.dataAuto("type" -> "object", "required" -> Vector("issueIdentity", "conditionIdentities"),
-    "properties" -> Record.dataAuto("issueIdentity" -> string, "conditionIdentities" -> strings))
-  private val issueReport = Record.dataAuto("type" -> "object", "required" -> Vector("dispositions"),
-    "properties" -> Record.dataAuto("dispositions" -> Record.dataAuto("type" -> "array", "items" -> issueDisposition),
-      "deferredIssues" -> Record.dataAuto("type" -> "array", "items" -> issueDeferral)))
+  private def _issue_report(coverage: Option[GoalPhaseFixIssues.ReviewCoverage]): Record = {
+    def _choices_(values: Vector[String]): Record =
+      if (values.isEmpty) string else Record.dataAuto("type" -> "string", "enum" -> values)
+    val known = coverage.map(_.knownIdentities)
+    val required = coverage.map(_.requiredIdentities)
+    val dispositions = Record.dataAuto("type" -> "object", "required" -> Vector("issueIdentity", "disposition", "rationale"),
+      "properties" -> Record.dataAuto("issueIdentity" -> known.fold(string)(_choices_),
+        "disposition" -> coverage.fold(string)(_ => _choices_(GoalPhaseFixIssues.reviewDispositions)), "rationale" -> string,
+        "findingOrdinal" -> Record.dataAuto("type" -> "integer")))
+    val deferrals = Record.dataAuto("type" -> "object", "required" -> Vector("issueIdentity", "conditionIdentities"),
+      "properties" -> Record.dataAuto("issueIdentity" -> required.fold(string)(_choices_), "conditionIdentities" -> strings))
+    Record.dataAuto("type" -> "object", "required" -> Vector("dispositions"),
+      "properties" -> Record.dataAuto("dispositions" -> Record.dataAuto("type" -> "array", "items" -> dispositions),
+        "deferredIssues" -> Record.dataAuto("type" -> "array", "items" -> deferrals)))
+  }
   private val completionConditions = Record.dataAuto("type" -> "object", "required" -> Vector("kind", "paths"),
     "properties" -> Record.dataAuto("kind" -> string, "paths" -> strings))
   private val reference = Record.dataAuto("type" -> "object", "required" -> Vector("identity", "revision"),
@@ -170,7 +179,8 @@ private[smworkflow] object GoalPhaseApiReview {
       "checksReceipt" -> string, "evidence" -> strings, "checkIdentity" -> string, "stream" -> string,
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
   private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false,
-    criteria: Vector[String] = Vector.empty, selected: Boolean = false, reports: Boolean = true, sources: Boolean = true): Record = {
+    criteria: Vector[String] = Vector.empty, selected: Boolean = false, reports: Boolean = true, sources: Boolean = true,
+    issueCoverage: Option[GoalPhaseFixIssues.ReviewCoverage] = None): Record = {
     val strict = criteria.nonEmpty
     val report = if (!strict) acceptance else {
       def choices(values: Vector[String]): Record = Record.dataAuto("type" -> "string", "enum" -> values)
@@ -185,7 +195,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val properties = Vector[(String, Any)]("outcome" -> Record.dataAuto("type" -> "string", "enum" ->
       (Vector("accept", "repair", "decision-needed") ++ Option.when(includedOnly)("insufficient-context"))), "summary" -> string,
       "findings" -> strings, "acceptance" -> report, "repairFindingSources" -> sourceWrapper,
-      "reviewObservations" -> reviewObservations, "issueReport" -> issueReport, "dependencyProposal" -> dependencyProposal,
+      "reviewObservations" -> reviewObservations, "issueReport" -> _issue_report(issueCoverage), "dependencyProposal" -> dependencyProposal,
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment,
       "reviewFollowup" -> Record.dataAuto("type" -> "object", "additionalProperties" -> false,
         "required" -> Vector("kind"), "properties" -> Record.dataAuto("kind" -> string, "suites" -> strings, "question" -> string)),
@@ -212,9 +222,8 @@ private[smworkflow] object GoalPhaseApiReview {
     val parsed = io.circe.parser.parse(packet).toOption
     val selected = parsed.exists(selectedPackage)
     val sources = !parsed.exists(value => field(value, "kind").asString.contains("ReviewPhase"))
-    if (criteria.exists(_.isEmpty))
-      reviewSchema(requireAcceptance = false, includedOnly = true, selected = selected, reports = false, sources = sources)
-    else nativeReviewSchema(criteria.getOrElse(Vector.empty), selected, sources)
+    reviewSchema(requireAcceptance = criteria.exists(_.nonEmpty), includedOnly = true, criteria = criteria.getOrElse(Vector.empty),
+      selected = selected, reports = !criteria.exists(_.isEmpty), sources = sources, issueCoverage = parsed.flatMap(_package_issue_coverage))
   }
 
   private def normalized(s: String): Consequence[Json] =
@@ -271,6 +280,21 @@ private[smworkflow] object GoalPhaseApiReview {
       } yield issues
     }
 
+  private val _scoped_issue_instructions =
+    "Use only issue identities listed in contract.issues.issues for dispositions. Earlier reviews are historical context."
+
+  private def _package_issue_coverage(packet: Json): Option[GoalPhaseFixIssues.ReviewCoverage] = for {
+    _ <- field(packet, "kind").asString.filter(Set("ReviewStep", "ReviewPhase"))
+    if _native_package(packet) && !field(packet, "group").isObject &&
+      !field(field(packet, "split"), "role").asString.contains("group")
+    contract = field(packet, "contract")
+    issued <- field(contract, "instructions").asString
+    if issued.endsWith(_scoped_issue_instructions)
+    projection = field(contract, "issues")
+    if exactKeys(projection, Vector("issues"))
+    issues <- field(projection, "issues").as[Vector[GoalPhaseFixIssues.Issue]].toOption
+  } yield GoalPhaseFixIssues.reviewCoverageForIssuedIssues(issues)
+
   private def _review_contract(work: Json, issued: Json, reviewissuescope: Option[Set[String]],
     legacymarker: Boolean = false): Option[Json] = {
     val plan = field(work, "selectedPlan")
@@ -278,7 +302,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val instructions = field(context, "summary")
     val scopedInstructions = if (reviewissuescope.isEmpty) instructions else Json.fromString(
       instructions.asString.filter(_.nonEmpty).map(_ + "\n").getOrElse("") +
-        "Use only issue identities listed in contract.issues.issues for dispositions. Earlier reviews are historical context.")
+        _scoped_issue_instructions)
     _contract_issues(field(work, "issues"), reviewissuescope, legacymarker).map(issues => {
       val base = Json.obj(
       "selectedPlan" -> field(work, "selectedPlan"), "stepIdentity" -> field(work, "stepIdentity"), "effectiveAcceptance" -> field(plan, "effectiveAcceptance"),
@@ -1608,7 +1632,8 @@ private[smworkflow] object GoalPhaseApiReview {
     "When contract.selectedPlan.otherSteps is present, the plan and the strategy show only the assigned Step in full. " +
     "Never accept while such a condition remains. With a repair verdict report it as not-evaluated. " +
     "If you need more, return outcome insufficient-context, a brief summary, an empty findings array and missingEvidence with candidate, " +
-    "continuation, criterion, checksReceipt and evidence, an array of all ids that you need. For the output of a check use checkIdentity, stream, " +
+    "continuation, criterion, checksReceipt and evidence, an array of all ids that you need. In that same array, use definition:<symbol> " +
+    "for an unambiguous complete definition or path:start-end for an exact authorized source range. For the output of a check use checkIdentity, stream, " +
     "firstLine and lastLine instead of evidence. candidate is the candidate tree and continuation is continuationId. Use a condition id of the " +
     "evidence as criterion. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
 
@@ -1660,10 +1685,19 @@ private[smworkflow] object GoalPhaseApiReview {
     val retainedcontextsupplied = packet.exists(value =>
       field(field(value, "contract"), "instructions").asString.exists(_.contains(_retained_review_context)))
     val purpose = if (retainedcontextsupplied) purposeinstructions.stripSuffix(_retained_review_context) else purposeinstructions
+    val issueinstructions = packet.flatMap(_package_issue_coverage).fold("") { coverage =>
+      def _list_(values: Vector[String]): String = Json.fromValues(values.map(Json.fromString)).noSpaces
+      if (coverage.knownIdentities.isEmpty) "No issue IDs apply to this issued review. Omit issueReport.\n"
+      else "For a verdict, report exactly one disposition for each required REVIEW issue ID " + _list_(coverage.requiredIdentities) +
+          ". All permitted issue IDs in issued order are " + _list_(coverage.knownIdentities) +
+          ". Use only these dispositions " + _list_(GoalPhaseFixIssues.reviewDispositions) +
+          ". Omit issueReport for insufficient-context.\n"
+    }
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
       purpose + contextinstructions + groupinstructions + splitinstructions + GoalPhaseStepStrategy.safeguards +
       "\nWhen contract.strategyApplication is present, apply every captured instruction within the issued scope. " +
-      "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
+      "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" +
+      reviewResultInstructions + acceptanceinstructions + issueinstructions + packagejson
     (prompt, requireacceptance)
   }
 

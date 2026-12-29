@@ -65,7 +65,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -496,7 +496,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     primaryPublicationAuthority: Vector[A.Directed] = Vector.empty,
     reissuedUnknownReview: Option[NativeReviewAttempt.Retained] = None,
     dailyReviewRetry: Option[NativeReviewAttempt.Retained] = None,
-    consumedProviderReview: Option[NativeReviewAttempt.Binding] = None,
+    consumedProviderReview: Option[GoalPhaseConsumedReviewRecovery.Replacement] = None,
     currentArtifactDirections: Vector[Z.Saved] = Vector.empty,
     hostPublicationDirections: Vector[HostPublication.Saved] = Vector.empty,
     publishedDependencyArtifacts: Vector[PublishedDependency.Saved] = Vector.empty,
@@ -3992,11 +3992,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 decision.sourceHistoryRecovery.nonEmpty || decision.developmentReconstruction.nonEmpty)
               Consequence.success(Option.empty[GoalPhaseRemainingPlanAdoption.Selected])
               else GoalPhaseRemainingPlanAdoption.retainedC(decision, core, Some(d))
-            result <- if (reviewvalidation.nonEmpty) _next_cursor_c(_review_followup_cursor(cursor, reviewvalidation.get))
+            superseded = cursor.copy(reopenedPlanning = None)
+            result <- if (reviewvalidation.nonEmpty) _next_cursor_c(_review_followup_cursor(superseded, reviewvalidation.get))
             else if (automatic.nonEmpty) {
               val selected = automatic.map(Consequence.success).getOrElse(F.invalid("automatic supersession selection is absent"))
               selected.flatMap { saved =>
-                _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
+                _next_cursor_c(superseded.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
                   sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                     ContextReference(saved.selection.target.recovery.sessionId, saved.selection.target.recovery.sourceRevision),
                   sourceHistoryAutomatic = Some(saved)))
@@ -4004,7 +4005,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             } else if (normalization.nonEmpty) {
               val selected = normalization.map(Consequence.success).getOrElse(F.invalid("source history normalization selection is absent"))
               selected.flatMap { saved =>
-                _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
+                _next_cursor_c(superseded.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
                   sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                     ContextReference(saved.direction.target.recovery.sessionId, saved.direction.target.recovery.sourceRevision),
                   sourceHistoryNormalization = Some(saved)))
@@ -4012,14 +4013,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             } else if (policy.nonEmpty) {
               val selected = policy.map(Consequence.success).getOrElse(F.invalid("repair policy selection is absent"))
               selected.flatMap { resumed =>
-                _next_cursor_c(cursor.copy(from = resumed.record, controller = resumed.controller))
+                _next_cursor_c(superseded.copy(from = resumed.record, controller = resumed.controller))
               }
             } else if (currentinventory.nonEmpty)
               currentinventory.fold[Consequence[WalkStep]](F.invalid("current inventory selection is absent"))(selected =>
-                _next_cursor_c(_current_inventory_cursor(cursor, selected)))
+                _next_cursor_c(_current_inventory_cursor(superseded, selected)))
             else if (inventory.nonEmpty)
               inventory.fold[Consequence[WalkStep]](F.invalid("phase inventory selection is absent"))(selected =>
-                _next_cursor_c(_phase_inventory_cursor(cursor, selected)))
+                _next_cursor_c(_phase_inventory_cursor(superseded, selected)))
             else adopted match {
               case Some(value) => for {
                 projected <- value.currentinventory match {
@@ -4056,7 +4057,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   acknowledgement, _projection_mode = true) else this
                 documentrevision = GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(cursor.controller.plan,
                   value.controller.plan, cursor.documents, value.documents, value.record.revision.value)
-                result <- nextport._next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+                result <- nextport._next_cursor_c(superseded.copy(from = value.record, controller = value.controller,
                   adoptedDocumentRevisions = cursor.adoptedDocumentRevisions ++ documentrevision,
                   adoptedRepair = Option.when(value.controller.stage == O.Stage.Repair)(value.controller),
                   projectedpaths = projected.orElse(cursor.projectedpaths),
@@ -4191,9 +4192,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 .getOrElse(F.invalid("Consumed review action has no original native review"))
               _ <- if (cursor.consumedProviderReview.isEmpty) Consequence.unit
                 else F.invalid("The candidate already has an independent replacement for its consumed review action")
-              next <- GoalPhaseConsumedReviewRecovery.retainedC(original, core)
+              retained <- GoalPhaseConsumedReviewRecovery.retainedC(original, core)
+              (next, replacement) = retained
               result <- _next_cursor_c(cursor.copy(from = next, nativeReview = None,
-                consumedProviderReview = Some(original.review.value.binding),
+                consumedProviderReview = Some(replacement),
                 reissuedUnknownReview = None, dailyReviewRetry = None))
             } yield result
             else if (structural) for {
@@ -5204,7 +5206,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               case GoalPhaseNativeReviewAttempt.Route.Wait => false
             })) Consequence.unit else F.invalid("native review continuation crosses its retained provider routing")
       }
-      _ <- cursor.consumedProviderReview.fold(Consequence.unit) { binding =>
+      _ <- cursor.consumedProviderReview.fold(Consequence.unit) { replacement =>
+        val binding = replacement.binding
         if (binding.matchesSubject(input) && _consumed_review_assignment(binding, input, order)) Consequence.unit
         else F.invalid("Replacement review crosses its original checked candidate or independent caller")
       }
@@ -7729,10 +7732,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         prepared.input.review.exists(_.dependencyValidations.isEmpty)
       issueScope = Option.when(prepared.input.kind == "ReviewStep")(prepared.input.issues.toVector.flatMap(_.issues)
         .filter(GoalPhaseFixIssues.relevant(prepared.input, _)).map(_.identity).toSet)
-      // Initial Step only: existing findings and re-review impact require the
-      // single review's retained finding-specific context and follow-up route.
-      groupEligible = eligible && (prepared.input.kind != "ReviewStep" || (prior.isEmpty && issueScope.forall(_.isEmpty)))
-      packets <- if (groupEligible) GoalPhaseApiReview.groupedNativePackagesC(actual, resource, limit, core, issueScope)
+      // Grouped replies cannot carry issue dispositions. Step re-review
+      // also needs the single review's retained finding-specific context and follow-up route.
+      coverage = GoalPhaseFixIssues.reviewCoverage(prepared.input)
+      groupeligible = eligible && coverage.requiredIdentities.isEmpty && !coverage.issues.exists(GoalPhaseFixIssues.unresolved) &&
+        (prepared.input.kind != "ReviewStep" || (prior.isEmpty && issueScope.forall(_.isEmpty)))
+      packets <- if (groupeligible) GoalPhaseApiReview.groupedNativePackagesC(actual, resource, limit, core, issueScope)
         else Consequence.success(None)
       ready = packets.flatMap { values =>
         val finalized = values.map { packet => for {
@@ -8096,13 +8101,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         actual <- NativeWorkflowOperationOutput.goalWorkRequestC(plan.work, core)
         resource <- _native_review_resource_c(plan, core)
         context <- plan.input.review.map(Consequence.success).getOrElse(F.invalid("native review has no issued source and checks"))
-        issueScope = Option.when(plan.input.kind == "ReviewStep")(plan.input.issues.toVector.flatMap(_.issues)
-          .filter(GoalPhaseFixIssues.relevant(plan.input, _))
-          .map(_.identity).toSet)
+        issuescope = Some(GoalPhaseFixIssues.reviewCoverage(plan.input).knownIdentities.toSet)
         selected = Option.when(binding.selectsEvidence)(_selected_review(plan, binding, core, actual, resource, required, context,
-          issueScope, followup = !released && !binding.dailyOnly.contains(true) && large.forall(_.followup)))
+          issuescope, followup = !released && !binding.dailyOnly.contains(true) && large.forall(_.followup)))
         prepare = (preparationLimit: Int, bounded: Boolean) =>
-          GoalPhaseApiReview.measuredNativePackageC(actual, resource, preparationLimit, required, issueScope) { bytes =>
+          GoalPhaseApiReview.measuredNativePackageC(actual, resource, preparationLimit, required, issuescope) { bytes =>
             GoalPhaseNativeReviewPackage.measuredMaterialC(core, binding.candidate.tree, context.changedPaths,
               context.diff, bytes, required, allowBounded = bounded)
           }
@@ -8701,12 +8704,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _complete_native_review_c(plan: Prepared, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-      _consumed_review_source(plan).filter(GoalPhaseConsumedReviewRecovery.eligible) match {
-        case Some(original) => for {
+      _consumed_review_source(plan).flatMap(original =>
+        GoalPhaseConsumedReviewRecovery.replacement(original).map(original -> _)) match {
+        case Some((original, replacement)) => for {
           _ <- _preissue_c(plan, core)
           _ <- if (GoalPhaseQualification.satisfied(d, plan.controller, plan.validation, core)) Consequence.unit
             else F.invalid("Replacement review does not meet its original check qualification")
-          _ <- _consumed_review_caller_c(plan, original.review.value.binding)
+          _ <- _consumed_review_caller_c(plan, replacement)
           issued <- F.sessionC(plan.pending.identity.value, d, definition, core)
           _ <- GoalPhaseConsumedReviewRecovery.supersedeC(original.copy(session = issued), core, _issued_work_matches_c(plan, _))
           current <- F.sessionC(plan.pending.identity.value, d, definition, core)
@@ -9436,7 +9440,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _issue_assigned_c(plan: Prepared, failureHistory: Vector[GoalPhaseProviderTakeover.Failure],
       core: ActionCall.Core, strategic: Option[StrategicAttemptSupport.Retained] = None,
       fallbackreason: Option[String] = None,
-      consumedReview: Option[NativeReviewAttempt.Binding] = None): Consequence[Prepared] = for {
+      consumedreview: Option[GoalPhaseConsumedReviewRecovery.Replacement] = None): Consequence[Prepared] = for {
       _ <- GoalPhaseReleaseRepairContinuation.beforeWorkC(d, core, plan.input)
       _ <- plan.input.providerDecline.fold(Consequence.unit)(_ => _unchanged_decline_candidate_c(plan, core))
       intent <- plan.intent.map(Consequence.success).getOrElse(F.invalid("retained work cannot be resuspended"))
@@ -9444,7 +9448,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       existing <- issued.loadC(_assigned_id(plan.source, plan.input))(using core.executionContext)
       _ <- if (existing.isEmpty) Consequence.unit else F.invalid("saved issue has no corresponding actual pending frontier")
       _ <- _preissue_c(plan, core)
-      captured <- if (consumedReview.nonEmpty) Consequence.success(plan)
+      captured <- if (consumedreview.nonEmpty) Consequence.success(plan)
         else plan.nativeProgramRepair.filter(progress => IncludedAttempt.repairPreparationNotDispatched(progress.attempt) ||
         _grouped_caller_context(progress).nonEmpty ||
         ProgramRepair.groupCount(progress.material.followupSlotsVersion).isEmpty &&
@@ -9534,7 +9538,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           order.request.expectedRevision.value == retained.value.intent.expectedRevision) Consequence.unit
           else F.invalid("strategic Work differs from its retained anticipated input")
       } yield () }
-      caller <- consumedReview.fold(Consequence.success(presented))(_consumed_review_caller_c(presented, _))
+      caller <- consumedreview.fold(Consequence.success(presented))(_consumed_review_caller_c(presented, _))
       withfallback <- fallbackreason.filter(_ => _owned_program_repair(caller).isEmpty &&
         _owned_native_review(caller).isEmpty).fold(Consequence.success(caller)) { reason =>
         _work_order_c(caller).map { order =>
@@ -9576,8 +9580,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           value.independence == ExecutionIndependence.Required && binding.origin.contains(value.originContextIdentity))
     }
 
-    private def _consumed_review_caller_c(plan: Prepared, binding: NativeReviewAttempt.Binding): Consequence[Prepared] = for {
+    private def _consumed_review_caller_c(plan: Prepared,
+      replacement: GoalPhaseConsumedReviewRecovery.Replacement): Consequence[Prepared] = for {
       order <- _work_order_c(plan)
+      binding = replacement.binding
       profile <- binding.profile.map(Consequence.success)
         .getOrElse(F.invalid("Replacement review has no retained operating profile"))
       fallback <- profile.fallbackDecision.map(Consequence.success)
@@ -9586,7 +9592,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       scope <- GoalPhaseOperatingProfiles.workScopeC(order.request.continuationId, plan.input)
       input = plan.input.copy(operatingProfile = Some(profile.copy(dispatchDecision = Some(fallback),
         fallbackDecision = None, workScope = Some(scope))))
-      reason = "The returned provider review requested a follow-up already used for this candidate. Review the complete retained scope independently. Do not request the exhausted action again."
+      reason = replacement.reason
       updated = order.copy(requirement = order.requirement.copy(disposition = Some(
         ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Required, origin))),
         request = order.request.copy(input = order.request.input.map(_.copy(value = input))),

@@ -6,6 +6,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.ProcessExecutionStream
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -21,7 +22,7 @@ import RepositorySyncManagedGitObservation as G
 /** Exact input and one managed File application for an ordinary Phase repair.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   */
 private[admission] object GoalPhaseNativeProgramRepair {
   val kind = "phase-repair"
@@ -225,16 +226,20 @@ private[admission] object GoalPhaseNativeProgramRepair {
         Consequence.success(Left("scope-unavailable: " + phase)))
     }
     enabled <- GoalPhaseApiReview.evidenceSelectionC(core)
-    index <- if (!enabled || groupCount(version).nonEmpty || input.checkFailure.isEmpty || observed.isLeft || diagnostics.isLeft) Consequence.success(None)
+    reviewfinding = input.checkFailure.isEmpty && input.review.nonEmpty
+    index <- if (!enabled || groupCount(version).nonEmpty || observed.isLeft || diagnostics.isLeft ||
+        (input.checkFailure.isEmpty && !reviewfinding)) Consequence.success(None)
       else GoalPhaseNativeReviewPackage.candidateIndexC(core, snapshot.tree, paths)
         .map(value => Some(Right(value))).recoverWith(_ => Consequence.success(Some(Left("candidate-sources-unavailable"))))
+    reviewevidence <- if (!enabled || !reviewfinding || groupCount(version).nonEmpty || observed.isLeft) Consequence.success(None)
+      else _review_evidence_c(core, original, input, validation, index.getOrElse(Left("candidate-sources-unavailable")),
+        math.min(limit, ReviewCheckEvidence.maximumExcerptBytes)).map(Some(_))
     result <- (observed, diagnostics) match {
       case (Left(reason), _) => Consequence.success(Left(reason))
       case (_, Left(reason)) => Consequence.success(Left(reason))
       case (Right(material), Right(managedDiagnostics)) =>
         val assigned = continuation(original, version)
         val grouped = groupCount(version)
-        val reviewfinding = input.checkFailure.isEmpty && input.review.nonEmpty
         val units = if (discovergroups || grouped.nonEmpty) independentUnits(input, material, d.target.root) else Vector.empty
         val groupVersion = if (discovergroups && units.forall(unitPrompt(_, material, assigned).nonEmpty))
           groupedVersion(units.size) else None
@@ -261,7 +266,14 @@ private[admission] object GoalPhaseNativeProgramRepair {
             found.map(value => _scoped_(None, Some(value)) -> value.decision), limit)
           text -> Some(reason)
         }
-        val scoped = if (grouped.isEmpty) withevidence.orElse(_scoped_(cause))
+        val reviewprompt = reviewevidence.flatMap(evidence =>
+          _bounded_prompt(input, material, assigned, reviewEvidence = Some(evidence)))
+        val reviewfits = reviewprompt.exists(_.getBytes(UTF_8).length <= limit)
+        val reviewfallback = Option.when(reviewprompt.nonEmpty && !reviewfits)(
+          Json.obj("unavailable" -> "review-evidence-package-size-limit".asJson))
+        val scoped = if (grouped.isEmpty) withevidence.orElse(reviewprompt.filter(_ => reviewfits))
+          .orElse(reviewfallback.flatMap(evidence => _bounded_prompt(input, material, assigned, reviewEvidence = Some(evidence)))
+            .filter(_.getBytes(UTF_8).length <= limit)).orElse(_scoped_(cause))
           else units.headOption.flatMap(unitPrompt(_, material, assigned))
         if (groupVersion.nonEmpty) Consequence.success(Right(Preflight.Grouped(groupVersion.get)))
         else if (grouped.exists(count => count != units.size || !units.forall(unitPrompt(_, material, assigned).nonEmpty)))
@@ -278,11 +290,60 @@ private[admission] object GoalPhaseNativeProgramRepair {
           else GoalPhaseNativeReviewPackage.materialC(core, snapshot.tree, paths, diff, Int.MaxValue).map {
             case None => Left("incomplete-context: candidate diff cannot be attributed to all replacement files")
             case Some(_) => Right(Preflight.Ready(A.Binding(source.current.identity.value, original.revision.value, kind,
-              assigned, snapshot.tree, issued.asJson, evidence = decision), prompt))
+              assigned, snapshot.tree, issued.asJson, evidence = decision.orElse(reviewfallback)), prompt))
           }
         }
     }
   } yield result
+
+  private def _review_evidence_c(core: ActionCall.Core, original: InstanceRecord, input: S.Request,
+    validation: GoalPhaseNativeValidation.Saved, index: Either[String, WorkflowEvidenceSelection.Index],
+    limit: Int): Consequence[Json] = {
+    val saved = validation.payload
+    val revision = validation.record.revision.value
+    val source = reviewEvidenceSource(original.identity.value, validation.record.identity.value, revision, input.stepIdentity,
+      saved, input.review.toVector.flatMap(_.priorReviews))
+    source match {
+      case None => Consequence.success(Json.obj("unavailable" -> "review-validation-receipt-mismatch".asJson))
+      case Some((subject, review)) =>
+        val checks = saved.selected.filter(c => c.dependency.isEmpty &&
+          c.sbtKind.exists(Set(WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly))).map(_.identity)
+        checks.foldLeft(Consequence.success(Vector.empty[Json] -> limit)) { (prior, check) =>
+          prior.flatMap { (rows, room) =>
+            val identity = Json.obj("identity" -> check.asJson, "stream" -> "stdout".asJson)
+            WorkflowValidationOutput.selectC(subject, saved.receipts, WorkflowValidationOutput.Selector(check)).flatMap {
+              case WorkflowValidationOutput.Selected.Managed(reference) =>
+                val selected = identity.mapObject(_.add("executionId", reference.intent.executionId.value.asJson))
+                WorkflowProcessOutput.textC(core, WorkflowSbtCompletion.capture(reference), ProcessExecutionStream.Stdout, room)
+                  .map(output => (rows :+ selected.mapObject(_.add("stdout", output.asJson))) -> (room - output.getBytes(UTF_8).length))
+                  .recoverWith(cause => Consequence.success((rows :+ selected.mapObject(_.add("unavailable", cause.show.asJson))) -> room))
+              case _ => Consequence.success((rows :+ identity.mapObject(_.add("unavailable", "managed-stdout-unavailable".asJson))) -> room)
+            }.recoverWith(cause => Consequence.success((rows :+ identity.mapObject(_.add("unavailable", cause.show.asJson))) -> room))
+          }
+        }.map { (outputs, room) =>
+          val definitions = GoalPhaseBoundedContext.reviewFindingDefinitions(review.result.findings, index, room)
+          reviewEvidencePacket(review.checksReceipt, revision, outputs, definitions)
+        }
+    }
+  }
+
+  private[admission] def reviewEvidenceSource(session: String, validationSession: String, revision: Long, step: Option[String],
+    validation: GoalPhaseNativeValidation.Payload, reviews: Vector[GoalPhaseNativeReview.Prior]):
+    Option[(WorkflowValidationOutput.Subject, GoalPhaseNativeReview.Prior)] = {
+    val candidate = validation.candidate
+    val receipt = session + ":ordered-validation:" + validation.sourceRevision + ":validation"
+    for {
+      _ <- Option.when(validationSession == session && step.contains(validation.step))(())
+      review <- reviews.findLast(prior => prior.kind == "ReviewStep" && prior.step == step)
+        .filter(prior => prior.candidate == candidate && prior.checksReceipt == receipt && prior.result.outcome == "repair")
+    } yield WorkflowValidationOutput.Subject(session, candidate.tree, Some(candidate.head),
+      WorkflowValidationOutput.Scope.Snapshot(step, revision)) -> review
+  }
+
+  private[admission] def reviewEvidencePacket(receipt: String, revision: Long, checks: Vector[Json],
+    definitions: Vector[Json]): Json =
+    Json.obj("validationReceipt" -> receipt.asJson, "validationRevision" -> revision.asJson, "checks" -> checks.asJson,
+      "readOnlyDefinitions" -> definitions.asJson)
 
   def task(binding: A.Binding, prompt: String): GoalPhaseApiReview.BoundedRecordTask =
     GoalPhaseApiReview.BoundedRecordTask("program-repair", A.identity(binding), binding.continuation,
@@ -1219,7 +1280,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private def _bounded_prompt(input: S.Request, material: Material, continuation: String,
     unit: Option[UnitInput] = None, managedDiagnostics: Option[(String, String)] = None,
     cause: Option[(CompilerCauseRepair.Context, Vector[CompilerCauseRepair.Cause])] = None,
-    tests: Option[GoalPhaseBoundedContext.RepairEvidence] = None): Option[String] = for {
+    tests: Option[GoalPhaseBoundedContext.RepairEvidence] = None, reviewEvidence: Option[Json] = None): Option[String] = for {
     ranges <- unit.map(_.ranges).orElse(cause.map(_._1.ranges)).orElse(tests.map(value =>
       CompilerCauseRepair.ranges(material.files.map(f => f.path -> f.text), value.ranges))).orElse(_initial_ranges(input, material, managedDiagnostics))
     if ranges.nonEmpty
@@ -1254,9 +1315,11 @@ private[admission] object GoalPhaseNativeProgramRepair {
       "candidatePaths" -> material.files.map(_.path).asJson,
       "sourceRanges" -> ranges.map(r => Json.obj("path" -> r.path.asJson, "blob" -> blobs.toMap.apply(r.path).asJson,
         "firstLine" -> r.firstLine.asJson, "lastLine" -> r.lastLine.asJson, "text" -> r.text.asJson)).asJson)
+      .mapObject(fields => reviewEvidence.fold(fields)(value => fields.add("reviewEvidence", value)))
   } yield GoalPhaseStepStrategy.safeguards + "\n" +
     "Repair only the supplied candidate ranges. If context is insufficient, return insufficient-context and missingEvidence containing the exact candidate and continuation, a reason and up to 10 existing file line ranges. " +
     "To request evidence that failedCheck lists as available, add its ids as the array evidence to missingEvidence; ranges may then be empty. " +
+    reviewEvidence.fold("")(_ => "reviewEvidence gives read-only check output and definitions. Only sourceRanges authorize edits. ") +
     "For each edit return path, blob, firstLine, lastLine, expected and replacement. firstLine and lastLine are the lines of the file that expected covers, " +
     "inside one supplied range. Copy expected exactly from the supplied text, and give in replacement the new text for all of it. " +
     "When edits inside the supplied ranges correct the failure, return completed. It needs one FIXED disposition with a reason for every assigned issue. " +
