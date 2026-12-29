@@ -13124,6 +13124,21 @@ Select one large public field from its exact native retained owner. Small curren
 | reference | WorkflowRetainedSnapshotReference | 1 |
 | material | record | 1 |
 
+## WorkflowRetainedCaptureRange
+
+### DESCRIPTION
+
+Select a bounded byte range of stdout or stderr from one managed validation receipt in the exact retained StandaloneFix snapshot.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| check | string | 1 |
+| stream | string | 1 |
+| offset | long | 1 |
+| length | int | 1 |
+
 ## WorkflowRetainedWorkReadResult
 
 ### ATTRIBUTE
@@ -13184,6 +13199,8 @@ WorkflowRetainedWorkReadResult
 
 Explicitly read the selected immutable native snapshot material. Resolve only the exact owner, Session, receipt and instance revision through native storage and original-participant admission. Return concrete failures without substituting latest, re-observing historical source or repeating any business effect. Recovery and preparation consume retainedSnapshot descriptors internally before the unchanged complete target codec and live admission checks. DelegateTask materialKind bounded-derived-delivery is a distinct read-only view of an exact bounded-state source: authenticate its original same-owner scope supersessions and derive only genuinely omitted correction source references. Preserve the original snapshot and all validation, commit, publication, failure, UNKNOWN, counts and lifecycle facts. The derived view supplies no requester result acceptance or adoption authority; existing result-received and independently evidenced adoption still own those decisions.
 
+With outputRange, a StandaloneFix bounded-state reference selects one retained managed validation stream and returns only the requested byte slice in material. CNCF checks the original process owner and completed capture. This read is available before review or repair work is issued.
+
 ##### TYPE
 
 COMMAND
@@ -13199,6 +13216,7 @@ WorkflowRetainedSnapshotReference
 | name | type | multiplicity |
 |------+------|--------------|
 | input | WorkflowRetainedSnapshotReference | 1 |
+| outputRange | WorkflowRetainedCaptureRange | ? |
 
 ##### OUTPUT
 

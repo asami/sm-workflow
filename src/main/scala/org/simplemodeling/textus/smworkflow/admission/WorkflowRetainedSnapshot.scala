@@ -9,6 +9,7 @@ import scala.util.Try
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+import org.goldenport.cncf.processexecution.ProcessExecutionStream
 import org.goldenport.cncf.resource.ResourceReference
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
@@ -34,6 +35,7 @@ private[smworkflow] object WorkflowRetainedSnapshot {
   final case class Reference(schemaVersion: String, componentInstance: String, owner: String,
     workflowRevision: String, sessionId: String, identity: String, revision: String,
     instanceRevision: String, materialKind: String, representation: String)
+  private final case class CaptureRange(check: String, stream: ProcessExecutionStream, offset: Long, length: Int)
   given Encoder[Reference] = deriveEncoder
   given Decoder[Reference] = deriveDecoder
   private def exact(s: String): Boolean = s != null && s.nonEmpty && s.trim == s && !s.exists(_.isControl)
@@ -113,7 +115,7 @@ private[smworkflow] object WorkflowRetainedSnapshot {
     }
   } yield material
 
-  private def readOtherC(r: Reference, call: ActionCall.Core): Consequence[Json] = for {
+  private def readOtherC(r: Reference, call: ActionCall.Core, capture: Option[CaptureRange] = None): Consequence[Json] = for {
     _ <- if (valid(r) && call.component.exists(_.core.instanceId.canonicalKey == r.componentInstance))
       Consequence.unit else invalid("foreign Component or malformed reference")
     selected <- sessionC(r.owner, r.sessionId, call)
@@ -159,11 +161,12 @@ private[smworkflow] object WorkflowRetainedSnapshot {
             import StandaloneFixExecution.given
             for {
               _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
-              // The bounded owner publishes a Record, whose canonical decoding
-              // omits null members. Detail must use that same public projection,
-              // rather than compare its raw internal JSON to the public Record.
-              publicState <- engine.recordC(payload.state.asJson)
-            } yield DevelopmentOperationalView.json(publicState)
+              material <- capture match {
+                case Some(range) => _read_capture_c(r, payload.state, range, core)
+                // Keep the bounded owner's canonical public Record projection.
+                case None => engine.recordC(payload.state.asJson).map(DevelopmentOperationalView.json)
+              }
+            } yield material
           }
         case "goal-validation" if r.owner == "GoalPhaseWorkflow" =>
           load(GoalPhaseNativeRun.advanceOperation, GoalPhaseNativeValidation.codec)(payload =>
@@ -195,6 +198,43 @@ private[smworkflow] object WorkflowRetainedSnapshot {
       }
     }
   } yield result
+
+  private def _capture_range_c(value: V.WorkflowRetainedCaptureRange): Consequence[CaptureRange] = for {
+    _ <- if (exact(value.check)) Consequence.unit
+      else Consequence.argumentFormatError("outputRange.check", "exact retained check identity", "invalid")
+    stream <- value.stream match {
+      case "stdout" => Consequence.success(ProcessExecutionStream.Stdout)
+      case "stderr" => Consequence.success(ProcessExecutionStream.Stderr)
+      case _ => Consequence.argumentFormatError("outputRange.stream", "stdout or stderr", "invalid")
+    }
+  } yield CaptureRange(value.check, stream, value.offset, value.length)
+
+  private def _read_capture_c(
+    reference: Reference,
+    state: StandaloneFixExecution.State,
+    range: CaptureRange,
+    core: ActionCall.Core
+  ): Consequence[Json] = for {
+    receipt <- state.receipts.filter(_.identity == range.check) match {
+      case Vector(value) => Consequence.success(value)
+      case _ => invalid("output range requires one exact retained check")
+    }
+    capture <- receipt.managedSbt.map(Consequence.success)
+      .getOrElse(Consequence.serviceUnavailable("retained-output-reference-absent"))
+    context = capture.intent.ownerContext
+    _ <- if (RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
+        context.session.value == reference.sessionId && context.step.isEmpty &&
+        context.sourceRevision.value < reference.instanceRevision.toLong &&
+        state.candidate.exists(c => c.head == context.candidateHead.value && c.tree == context.candidateTree.value))
+      Consequence.unit else invalid("retained capture crosses its check, Session or candidate")
+    name = range.stream match {
+      case ProcessExecutionStream.Stdout => "stdout"
+      case ProcessExecutionStream.Stderr => "stderr"
+    }
+    result <- WorkflowSbtCompletion.readRangeC(core, capture, range.stream, range.offset, range.length)
+  } yield Json.obj("check" -> range.check.asJson, "stream" -> name.asJson, "offset" -> range.offset.asJson,
+    "returnedBytes" -> result.bytes.size.asJson, "retainedBytes" -> result.retainedBytes.asJson,
+    "contentBase64" -> Base64.getEncoder.encodeToString(result.bytes.toArray).asJson)
 
   private[admission] def sessionC(owner: String, identity: String, call: ActionCall.Core):
       Consequence[(WorkflowComponentStorage, InstanceRecord, ActionCall.Core)] = for {
@@ -260,13 +300,18 @@ private[smworkflow] object WorkflowRetainedSnapshot {
         Consequence.unit else invalid("read differs from its owning public operation")
       input <- NativeWorkflowOperationInput.valueC[V.WorkflowRetainedSnapshotReference](incoming, "input")
       reference <- fromPublicC(input)
+      selected <- NativeWorkflowOperationInput.optionalValueC[V.WorkflowRetainedCaptureRange](incoming, "outputRange")
+      range <- selected.fold(Consequence.success(Option.empty[CaptureRange]))(_capture_range_c(_).map(Some(_)))
+      _ <- if (range.isEmpty || (reference.owner == "StandaloneFixWorkflow" && reference.materialKind == "bounded-state"))
+        Consequence.unit else invalid("output range requires a StandaloneFix bounded-state reference")
     } yield new CommandAction {
       val request = incoming
       override def commandExecutionMode = CommandExecutionMode.Sync
       def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
         val core = c
-        def execute(): Consequence[OperationResponse] = readC(reference, core).map(value =>
-          NativeWorkflowOperationOutput.response(V.WorkflowRetainedSnapshotReadResult("available", input, GoalPhaseNativeMetadata.record(value))))
+        def execute(): Consequence[OperationResponse] = range.fold(readC(reference, core))(_ =>
+          readOtherC(reference, core, range)).map(value => NativeWorkflowOperationOutput.response(
+            V.WorkflowRetainedSnapshotReadResult("available", input, GoalPhaseNativeMetadata.record(value))))
       }
     }
   }

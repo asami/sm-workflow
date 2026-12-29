@@ -98,6 +98,38 @@ alone, empty selection and incomplete capture cannot establish behavioral succes
 Compilation failure retains the actual diagnostic and records affected tests as
 not executed, with no invented zero or PASS count.
 
+### Read retained validation output
+
+Use the `state` reference in `retained_materials` from the desired
+StandaloneFix result. For a validation-only stop at Human, the reference is
+available before any review or repair is issued. Pass it unchanged as `input`:
+
+```sh
+sm-workflow org.simplemodeling.textus.SmWorkflow.WorkflowRetainedWorkService.readWorkflowRetainedSnapshot \
+  --input "$reference_json" \
+  --outputRange '{"check":"compile","stream":"stderr","offset":0,"length":16384}' --json
+```
+
+The operation checks the retained snapshot, original participant, candidate and
+check. CNCF resolves the managed execution for the authenticated Component and
+process owner, requires terminal completeness for both streams and compares
+the selected file's size to its terminal record. sm-workflow compares the
+returned byte count to the requested slice of the saved receipt. The
+`material` contains `check`, `stream`, `offset`,
+`retainedBytes`, `returnedBytes` and `contentBase64` (snake case in CLI JSON).
+Offsets count bytes from zero. Read at most 1,048,576 bytes at a time. Decode
+and join byte slices before interpreting UTF-8 if a character crosses the
+requested boundary. A read at EOF returns an empty slice after checking the
+selected file. An offset past EOF is invalid. Missing, incomplete or
+contradictory captures return a reason without output bytes. Historical snapshots
+without a managed capture still support the original read with no `outputRange`.
+
+The existing managed diagnostics and review excerpts use the same typed range
+reader. Their authorization and line-based response remain tied to their
+original work and review references. The byte-range view accepts StandaloneFix
+bounded-state references. Reading output does not change the Session or authorize
+a retry.
+
 ## Assessment and completion
 
 The shared deterministic check gate is also used by GoalPhase Step assessment.

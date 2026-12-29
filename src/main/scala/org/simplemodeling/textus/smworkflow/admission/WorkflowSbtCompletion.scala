@@ -437,8 +437,42 @@ private[smworkflow] object WorkflowSbtCompletion {
       else _invalid_c[Unit]("result")
   } yield analyzed
 
+  final case class OutputSlice(retainedBytes: Long, bytes: Vector[Byte])
+
+  /** Read one completed stream of an already admitted validation receipt. */
+  def readRangeC(core: ActionCall.Core, ref: Reference, stream: ProcessExecutionStream,
+    offset: Long, length: Int): Consequence[OutputSlice] = {
+    val retained = stream match {
+      case ProcessExecutionStream.Stdout => ref.stdoutBytes
+      case ProcessExecutionStream.Stderr => ref.stderrBytes
+    }
+    if (offset < 0L || offset > retained || length < 1 || length > ProcessOutputRange.maximumBytes)
+      Consequence.argumentFormatError("outputRange", "offset at or before EOF and length from 1 to 1048576 bytes", "invalid")
+    else if (!ref.stdoutComplete || !ref.stderrComplete)
+      Consequence.serviceUnavailable("retained-output-partial")
+    else WorkflowManagedProcessExecution.readProcessOutputC(core, ref.intent.executionId, stream, offset, length).flatMap {
+      case ProcessOutputRange.Bytes(content) if content.size.toLong == math.min(length.toLong, retained - offset) =>
+        Consequence.success(OutputSlice(retained, content))
+      case ProcessOutputRange.Bytes(_) => Consequence.serviceUnavailable("retained-output-length-mismatch")
+      case ProcessOutputRange.Unavailable(reason) => _range_unavailable_c(reason)
+    }
+  }
+
+  private def _range_unavailable_c(reason: ProcessCompletionState[?]): Consequence[OutputSlice] = {
+    val suffix = reason match {
+      case ProcessCompletionState.Absent => "absent"
+      case ProcessCompletionState.Unfinished => "unfinished"
+      case ProcessCompletionState.Partial(_) => "partial"
+      case ProcessCompletionState.Unconfirmed(_) => "unconfirmed"
+      case ProcessCompletionState.Corrupt => "corrupt"
+      case ProcessCompletionState.Mismatch => "mismatch"
+      case ProcessCompletionState.Unreadable => "unreadable"
+      case ProcessCompletionState.Completed(_) => "inconsistent"
+    }
+    Consequence.serviceUnavailable("retained-output-" + suffix)
+  }
+
   def excerptC(core: ActionCall.Core, ref: Reference, range: ReviewCheckEvidence.Range): Consequence[Option[String]] = {
-    val id = ref.intent.executionId
     val stdout = range.stream == "stdout"
     val stream = if (stdout) ProcessExecutionStream.Stdout else ProcessExecutionStream.Stderr
     val count = if (stdout) ref.stdoutBytes else ref.stderrBytes
@@ -453,11 +487,11 @@ private[smworkflow] object WorkflowSbtCompletion {
           .flatMap(b => scala.util.Try(UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString.replace("\r\n", "\n").stripSuffix("\n")).toOption))
       } else {
         val size = (count - offset).min(65536L).toInt
-        WorkflowManagedProcessExecution.readProcessOutputC(core, id, stream, offset, size) match {
-          case Consequence.Success(ProcessOutputRange.Bytes(chunk)) if chunk.size == size =>
+        readRangeC(core, ref, stream, offset, size) match {
+          case Consequence.Success(slice) =>
             var line = first
             var currentHasBytes = hasBytes
-            val iterator = chunk.iterator
+            val iterator = slice.bytes.iterator
             while (iterator.hasNext && line <= range.lastLine && bytes.size() <= maximum) {
               val b = iterator.next()
               if (line >= range.firstLine) bytes.write(b)
@@ -468,27 +502,21 @@ private[smworkflow] object WorkflowSbtCompletion {
             }
             at(offset + size, line, currentHasBytes)
           case Consequence.Failure(cause) => Consequence.Failure(cause)
-          case _ => Consequence.serviceUnavailable("Managed SBT output range could not be read")
         }
       }
     if (complete) at(0L, 1, false) else Consequence.success(None)
   }
 
   def diagnosticsC(core: ActionCall.Core, ref: Reference, maximumBytes: Int): Consequence[(String, String)] = {
-    def readC(id: StoredProcessExecutionId, stream: ProcessExecutionStream, count: Long): Consequence[String] =
-      WorkflowManagedProcessExecution.readProcessOutputC(core, id, stream, 0L, count.max(1L).toInt).flatMap {
-        case ProcessOutputRange.Bytes(bytes) if bytes.size.toLong == count =>
-          Consequence(UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toArray)).toString)
-        case _ => Consequence.serviceUnavailable("Managed SBT diagnostic stream could not be read")
-      }
+    def _read_c_(stream: ProcessExecutionStream, count: Long): Consequence[String] =
+      readRangeC(core, ref, stream, 0L, count.max(1L).toInt).flatMap(slice =>
+        Consequence(UTF_8.newDecoder().decode(ByteBuffer.wrap(slice.bytes.toArray)).toString))
     if (ref.stdoutBytes + ref.stderrBytes > maximumBytes ||
         ref.stdoutBytes > ProcessOutputRange.maximumBytes || ref.stderrBytes > ProcessOutputRange.maximumBytes)
       Consequence.serviceUnavailable("Managed SBT diagnostics exceed the repair input limit")
-    else if (!ref.stdoutComplete || !ref.stderrComplete)
-      Consequence.serviceUnavailable("Managed SBT diagnostic stream is incomplete")
     else for {
-      stdout <- readC(ref.intent.executionId, ProcessExecutionStream.Stdout, ref.stdoutBytes)
-      stderr <- readC(ref.intent.executionId, ProcessExecutionStream.Stderr, ref.stderrBytes)
+      stdout <- _read_c_(ProcessExecutionStream.Stdout, ref.stdoutBytes)
+      stderr <- _read_c_(ProcessExecutionStream.Stderr, ref.stderrBytes)
     } yield stdout -> stderr
   }
 
