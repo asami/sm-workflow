@@ -9,7 +9,7 @@ import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.*
 import org.goldenport.cncf.workflow.*
-import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceIdentity, InstanceRecord}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.record.Record
 import org.goldenport.protocol.{Property, Request as ProtocolRequest}
@@ -91,13 +91,13 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
     knownissue
   }
 
-  private def _continue_repairs(episode: RecoveryEpisode, question: V.GoalPhaseAdvanceResult): Unit = {
+  private def _submit_human_answer(episode: RecoveryEpisode, question: V.GoalPhaseAdvanceResult,
+    answer: H.Answer, identity: String): H.Input = {
     var saved = Option.empty[WorkflowInteraction[H.Input, Nothing]]
     episode.prepare(call => call.goalQuestionC(InstanceIdentity(question.sessionId)).map(value => { saved = Some(value); () }))
-    val actual = saved.getOrElse(fail("The ordinary repair-window decision is missing"))
+    val actual = saved.getOrElse(fail("The ordinary Human decision is missing"))
     val order = actual.current.asInstanceOf[WorkflowContinuation.Decision[H.Input]].request
-    val reference = ContextReference("fixture-review-evidence-repair-window-human", order.expectedRevision.value)
-    val answer = H.Answer("ContinueRepairs", "Open the next fixture repair window")
+    val reference = ContextReference(identity, order.expectedRevision.value)
     val result = ContinuationResult(actual.handle, order.runId, order.continuationId, order.expectedRevision,
       order.context.snapshot, TypedValue(H.answerCodec.typeIdentity, answer), reference,
       Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-human")))
@@ -112,6 +112,30 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
     } yield ())
     episode.invoke[V.GoalPhaseOrderedDecisionSubmissionResult](question.submitOperation.get,
       take(NativeWorkflowOperationInputFixture.submissionC(result))).accepted shouldBe true
+    order.input.get.value
+  }
+
+  private def _submit_independent_review(episode: RecoveryEpisode, id: String, result: W.Result): Unit = {
+    var properties = List.empty[Property]
+    episode.prepare { call => for {
+      retained <- call.goalWorkC(InstanceIdentity(id))
+      order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]]
+      input = order.request.input.get.value
+      disposition = order.requirement.disposition.get
+      role = input.operatingProfile.flatMap(_.dispatch).get.role
+      reference = ContextReference("fixture-independent-integration-review", "1")
+      reviewer = "fixture-independent-reviewer"
+      evidence = ExecutionEvidence(Vector(reference), Some(reviewer), execution = Some(ExecutionObservation(
+        disposition.placement, disposition.originContextIdentity, reviewer, role)))
+      completion = ContinuationResult(retained.handle, order.request.runId, order.request.continuationId,
+        order.request.expectedRevision, order.request.context.snapshot, TypedValue(W.resultCodec.typeIdentity, result),
+        reference, Vector.empty, evidence)
+      binding <- ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, input, completion)
+      _ <- call.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+        ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision), reference, reviewer, binding)
+      wire <- NativeWorkflowOperationInputFixture.submissionC(completion)
+    } yield { properties = wire; () } }
+    episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", properties).accepted shouldBe true
   }
 
   private def _install_reviewer(episode: RecoveryEpisode, capture: Option[AiRecordRequest => Unit] = None)(respond: String => Record): Unit = {
@@ -190,13 +214,17 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
   }
 
   "Ordinary GoalPhase Advance" should {
-    "keep a returned provider duplicate and issue one independently assigned review without repeating checks" in {
+    "replace repeated provider scope with independent review before and after Human resumption without repeating checks" in {
       Given("a provider that repeats its request for the complete review scope")
       val root = freshRecoveryRoot("consumed-provider-followup")
+      val finding = "Add an integration test proving that the public operation persists the source update."
+      val answer = H.Answer("ResumeAssignedWork", "Use the current producer and require the integration test through the public operation.")
       var sends = Vector.empty[String]
       var id = ""
       var fresh = ""
       var revision = 0L
+      var resumed = Option.empty[InstanceRecord]
+      var issue = ""
       withRecoveryEpisode(root, initialize = true, additionalParameters = _parameters) { episode =>
         _install_reviewer(episode) { attempt =>
           sends :+= attempt
@@ -221,11 +249,71 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
         review.repairProgress.get.ordinaryCount shouldBe 0
       }
       withRecoveryEpisode(root, additionalParameters = _parameters) { episode =>
+        Given("the first replacement remains pending after the runtime reopens")
         val review = episode.advance(id)
         review.issuedWorkContext.map(_.continuationId) shouldBe Some(fresh)
         episode.current(id).revision.value shouldBe revision
         compileExecutions(root).size shouldBe 1
         sends.distinct.size shouldBe 2
+
+        When("the independent reviewer returns a substantive finding without requesting a follow-up action")
+        val decision = W.Result("decision-needed", "The public operation still lacks an integration test", Vector(finding))
+        _submit_independent_review(episode, id, decision)
+        val question = episode.advance(id)
+
+        Then("the ordinary Human can resume the same checked Step")
+        question.kind shouldBe "Human"
+        question.human.get.choices should contain ("ResumeAssignedWork")
+        val input = _submit_human_answer(episode, question, answer, "fixture-resume-integration-review")
+        input.result shouldBe decision
+        issue = input.work.issues.toVector.flatMap(_.issues).find(_.summary == finding)
+          .getOrElse(fail("The Human decision did not retain the integration-test finding")).identity
+        resumed = Some(episode.current(id))
+      }
+      withRecoveryEpisode(root, additionalParameters = _parameters) { episode =>
+        Given("the accepted Human answer and a new provider response that covers the real issue but repeats the used scope")
+        _install_reviewer(episode) { attempt =>
+          sends :+= attempt
+          Record.dataAuto("outcome" -> "decision-needed", "summary" -> "Review the complete scope again",
+            "findings" -> Vector.empty[String], "reviewFollowup" -> Record.dataAuto("kind" -> "review-scope"),
+            "issueReport" -> V.GoalPhaseIssueReport(Vector(V.GoalPhaseIssueDisposition(
+              issue, "NOT_REVIEWED", "The integration-test finding remains open.", None)), Vector.empty).toRecord())
+        }
+
+        When("ordinary Advance reads the retained answer in a fresh runtime")
+        val review = episode.advance(id)
+
+        Then("one independent replacement keeps the Human rationale, original candidate, passed check and consumed scope")
+        withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        review.message should include ("already used for this candidate")
+        review.issuedWorkContext.get.continuationId should not be (fresh)
+        sends.distinct.size shouldBe 3
+        val checked = _provider_attempt(episode, sends.head).binding
+        val returned = _provider_attempt(episode, sends.last)
+        returned.outcome.flatMap(_.result).flatMap(_.reviewFollowup).map(_.kind) shouldBe Some("review-scope")
+        returned.binding.candidate shouldBe checked.candidate
+        returned.binding.checksReceipt shouldBe checked.checksReceipt
+        review.work.flatMap(_.review).toVector.flatMap(_.checks).map(check => check.identity -> check.exitCode) shouldBe
+          Vector("compile" -> Some(0))
+        review.repairProgress.get.ordinaryCount shouldBe 0
+        review.repairProgress.get.automaticCount shouldBe 0
+        episode.prepare(call => call.goalWorkC(InstanceIdentity(id)).map { retained =>
+          val order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]]
+          val input = order.request.input.get.value
+          order.requirement.disposition.map(_.independence) shouldBe Some(ExecutionIndependence.Required)
+          input.candidate shouldBe Some(checked.candidate)
+          input.checksReceipt shouldBe Some(checked.checksReceipt)
+          input.decisionContext.map(context => context.choice -> context.rationale) shouldBe Some(answer.choice -> answer.rationale)
+          input.decisionContext.toVector.flatMap(_.requestingResult.findings) shouldBe Vector(finding)
+        })
+        val current = episode.current(id)
+        val previous = resumed.get
+        current.history.take(previous.history.size) shouldBe previous.history
+        current.history.count(_.causation.value.startsWith(GoalPhaseConsumedReviewRecovery.cause)) shouldBe 2
+        episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
+        episode.current(id).revision shouldBe current.revision
+        sends.size shouldBe 3
+        compileExecutions(root).size shouldBe 1
       }
     }
 
@@ -365,7 +453,8 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
         question.human.get.choices shouldBe Vector("ContinueRepairs", "Defer", "Cancel")
         question.repairProgress.get.ordinaryCount shouldBe 2
         val exhausted = episode.current(session)
-        _continue_repairs(episode, question)
+        _submit_human_answer(episode, question,
+          H.Answer("ContinueRepairs", "Open the next fixture repair window"), "fixture-review-evidence-repair-window-human")
         val renewed = episode.advance(session)
         withClue(renewed.message) { renewed.work.map(_.kind) shouldBe Some("RepairStep") }
         renewed.repairProgress.get.ordinaryCount shouldBe 1

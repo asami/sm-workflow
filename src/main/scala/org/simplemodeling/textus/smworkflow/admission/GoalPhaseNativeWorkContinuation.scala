@@ -7739,6 +7739,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         .map(_.copy(validation = cursor.validation, nativeReview = cursor.nativeReview,
           nativeProgramRepair = cursor.nativeProgramRepair, compilerNoSendReason = _compiler_no_send_reason(cursor),
           repairPlanning = _repair_planning(cursor, input.kind),
+          usedReviewFollowups = _used_review_followups(cursor, input.stepIdentity,
+            input.candidate.orElse(cursor.validation.map(_.payload.candidate))),
           lastSemanticResult = cursor.lastresult, reviewMaterial = _selected_review_material(cursor, input)))
     }
 
