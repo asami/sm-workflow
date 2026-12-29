@@ -69,6 +69,14 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
     _independent_evidence(order) && order.requirement.disposition.exists(value =>
       value.placement == ExecutionPlacement.Delegated && value.independence == ExecutionIndependence.Required)
 
+  private[admission] def examinedUnregistered(review: SavedReview,
+    policy: RepositorySyncNativeMergeValidation.Policy, declaration: F.Declaration): Boolean =
+    declaration.runtimeCleanSync && CompletionRecords.selected(declaration.completionRecords, "repository-sync",
+      declaration.input.repositoryIdentity).isEmpty && review.validated.payload.purposes.isEmpty &&
+      review.validated.payload.reviewInputs.isEmpty && independentlyIssued(review.work) &&
+      I.fullyExamined(review.input, review.result.result.value) && review.validated.payload.validation.exists(
+        RepositorySyncMergeAssessment.examinedUnregisteredApplicable(_, policy))
+
   // Legacy independent review has the same paired host evidence but predates
   // explicit dispatch dispositions. Provider dispatch still requires one.
   private[admission] def independentlyIssued(work: WorkflowInteraction[I.Request, Nothing]): Boolean =
@@ -481,20 +489,16 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
           admitted <- RepositorySyncMergeAssessment.admitTriagedC(store, value.validated, value.next, policy,
             candidate.namespace, value.result.resultReference)
         } yield Some(admitted)
-        case Some(value) if value.validated.payload.purposes.isEmpty &&
-          value.validated.payload.reviewInputs.isEmpty && independentlyIssued(value.work) &&
-          I.fullyExamined(value.input, value.result.result.value) =>
-          validation.filter(policy => value.validated.payload.validation.exists(
-            RepositorySyncMergeAssessment.examinedUnregisteredApplicable(_, policy))) match {
-            case Some(policy) if CompletionRecords.selected(declaration.completionRecords, "repository-sync",
-              declaration.input.repositoryIdentity).isEmpty => for {
+        case Some(value) =>
+          validation.filter(examinedUnregistered(value, _, declaration)) match {
+            case Some(policy) => for {
               session <- F.sessionC(identity, declaration, definition, core)
               store <- N.bindC(session, declaration, core, acknowledgement)
               candidate <- store.currentMergeCandidateC(value.current)
-              _ <- RepositorySyncNativeMergeValidation.completedC(value.validated, candidate.pending, policy, merge = true)
               retained <- store.loadC(N.candidateKey(candidate.namespace, "merge-admitted"))
               admitted <- retained match {
                 case Some(saved) => for {
+                  _ <- RepositorySyncNativeMergeValidation.completedC(value.validated, candidate.pending, policy, merge = true)
                   prefix <- RepositorySyncPurposeContentContinuation.prefixC(value.current, saved.record.revision.value.toString)
                   _ <- if (prefix == saved.record && saved.record.revision == value.next.revision.next &&
                       saved.record.history.dropRight(1) == value.next.history &&
@@ -504,9 +508,11 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
                         assessment.triageReference.contains(value.result.resultReference))) Consequence.unit
                     else invalid("retained examined admission crosses its candidate or independent review")
                 } yield Some(saved)
-                case None if value.next == value.current =>
-                  RepositorySyncMergeAssessment.admitExaminedUnregisteredC(store, value.validated, value.next,
-                    policy, candidate.namespace, value.result.resultReference).map(Some(_))
+                case None if value.next == value.current => for {
+                  _ <- RepositorySyncNativeMergeValidation.qualifyCompletedMergeC(store, candidate, value.validated, policy)
+                  saved <- RepositorySyncMergeAssessment.admitExaminedUnregisteredC(store, value.validated, value.next,
+                    policy, candidate.namespace, value.result.resultReference)
+                } yield Some(saved)
                 case None => Consequence.success(None)
               }
             } yield admitted

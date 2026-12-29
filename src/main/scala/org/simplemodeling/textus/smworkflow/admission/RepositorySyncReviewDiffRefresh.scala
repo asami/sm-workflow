@@ -210,7 +210,7 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
       result <- base match {
         case None => Consequence.success(None)
         case Some(base) if current.revision != base.record.revision.next ||
-            base.payload.reviewInputs.exists(_.target.continuationPolicy != R.policy) => Consequence.success(None)
+            base.payload.reviewInputs.exists(value => !Set(R.policy, R.ordinaryPolicy)(value.target.continuationPolicy)) => Consequence.success(None)
         case Some(base) => for {
           identity <- _identity_c(store, base)
           _ <- _check_c(current.suspension.exists(_.continuationIdentity == NativeIdentity(identity.value)),
@@ -267,7 +267,7 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
         ContextSnapshotReference(request.context.snapshot.workflowRevision), CompletionReference(request.completion.identity),
         EvidenceReference(request.evidence.identity), base.record.correlation)))
     actual <- base.record.appendC(base.record.revision, issued)
-    _ <- _check_c(classification.forall(direction => direction.target.continuationPolicy == R.policy &&
+    _ <- _check_c(classification.forall(direction => Set(R.policy, R.ordinaryPolicy)(direction.target.continuationPolicy) &&
         candidate.namespace == direction.target.namespace && candidate.pending.record.revision.value.toString ==
           direction.target.candidate.pending.nativeRevision && direction.participant == store.context.participantIdentity) &&
       candidateprefix == candidate.pending.record && baseprefix == base.record && actual == frontier &&

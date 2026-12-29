@@ -644,6 +644,24 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       original.changedPaths shouldBe paths
     }
 
+    "refuse to reuse an ordinary classification if current policy no longer permits its skips" in {
+      val unregistered = ".gitignore"
+      val pending = original.copy(changedPaths = unregistered +: original.changedPaths,
+        unknownPaths = unregistered +: original.unknownPaths,
+        ordinaryUnknownPaths = Some(unregistered +: original.unknownPaths))
+      val classified = proposed.copy(changedPaths = pending.changedPaths,
+        consumedPaths = unregistered +: proposed.consumedPaths, ordinaryUnknownPaths = Some(Vector.empty))
+      val configured = validation.copy(skipUnregistered = true)
+      val ordinaryTarget = target.copy(originalInputs = pending, proposedInputs = classified, validationPolicy = configured,
+        continuationPolicy = R.ordinaryPolicy)
+      val retained = C.State("required", "Original checks", checks, target.candidate.pending.nativeRevision,
+        receipts, Some(pending), C.ordinarySelection(configured, pending, Some(checks)))
+      R.decodeTarget(ordinaryTarget.asJson) shouldBe Right(ordinaryTarget)
+      R.currentApplicabilityIssues(retained, ordinaryTarget, configured, classified) shouldBe empty
+      R.currentApplicabilityIssues(retained, ordinaryTarget, configured.copy(skipUnregistered = false), classified) should
+        contain("Current merge policy no longer permits ordinary unregistered-input skips")
+    }
+
     "refuse CB-RRI-01 current mode check effect order and consumed coverage drift while allowing unrelated metadata" in {
       Given("pure retained validation state and an adopted target with the original selected check objects and consumed scopes")
       val retained = C.State("required", "Pure original retained selection", checks, target.candidate.pending.nativeRevision,

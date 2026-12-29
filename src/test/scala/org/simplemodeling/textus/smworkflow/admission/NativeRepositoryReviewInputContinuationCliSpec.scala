@@ -40,7 +40,8 @@ class Phase8RemoteClassificationDeclaration extends org.simplemodeling.textus.sm
   *  version Nov. 21, 2026
   * @version Dec. 22, 2026
   */
-private[admission] abstract class NativeRepositoryReviewInputContinuationCases(localrepair: Boolean, correctiononly: Boolean = false)
+private[admission] abstract class NativeRepositoryReviewInputContinuationCases(localrepair: Boolean, correctiononly: Boolean = false,
+    mixedOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen
     with RepositorySyncMaintenanceFixture with org.simplemodeling.textus.smworkflow.testing.DevelopFixtureValidation {
   private val _checks = Vector(C.Check("compile1", 1, WorkflowSbtValidation.Kind.Compile),
@@ -291,6 +292,7 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
     sys.props.get("smworkflow.spec.sbt") should not be empty
     _installed
     val scenario = F.fresh("installed-review-input", sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), bootstrapSelectedInput = false)
+    if (mixedOnly) scenario.selectOfflineAiRuntime(isolateHome = true)
     val root = scenario.root
     val repository = root.resolve("repository")
     Files.createDirectories(repository.resolve("src/main/scala"))
@@ -380,8 +382,9 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
       Files.writeString(scalafix, rules.replace("DisableSyntax.noFinalize = false", "DisableSyntax.noFinalize = true"), UTF_8)
     }
     _examples.foreach(path => Files.writeString(peer.resolve(path), "{\"value\": 1}\n"))
+    if (mixedOnly) _append_ignore_rule(peer, "/project/**/metals.sbt")
     val peeradd = Vector("-C", peer.toString, "add", "--", "value.txt", "src", "README.md", "scripts", "skills") ++
-      (if (supplemental) _added_paths else Vector.empty)
+      (if (supplemental) _added_paths else Vector.empty) ++ Option.when(mixedOnly)(".gitignore")
     git(root, peeradd*)
     git(root, "-C", peer.toString, "commit", "-m", "Remote actual product and unknown classification inputs")
     git(root, "-C", peer.toString, "push", root.resolve("upstream.git").toString, "HEAD:refs/heads/main")
@@ -413,6 +416,11 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
       }
     }
     _configure(scenario, corrected = false, checks = checks, remotePhase = remotePhase, supplemental = supplemental)
+    if (mixedOnly) {
+      val file = root.resolve(".textus/config.json")
+      val config = parse(Files.readString(file)).toOption.get
+      Files.writeString(file, config.mapObject(_.add("sm-workflow.repository-sync.fix-check", Json.False)).noSpaces)
+    }
     scenario
   }
   private def _prepare(live: Live, operation: String, issued: F.Result, result: String,
@@ -426,7 +434,7 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
       _save(directory, "result.json", result), _save(directory, "reference.json", _json(reference)),
       _save(directory, "execution.json", _json(execution)), "normal-development-host", java.time.Instant.now().toString,
       "entity:smworkflow.cli.host_evidence", Option.when(operation == "validation-continuation")("participant"))
-    val format = if (_supplemental || localrepair || sys.env.contains("SM_WORKFLOW_SPEC_REVIEW_INPUT_CAR_LAUNCHER"))
+    val format = if (_supplemental || localrepair || mixedOnly || sys.env.contains("SM_WORKFLOW_SPEC_REVIEW_INPUT_CAR_LAUNCHER"))
       Vector("--preparationFormat", "legacy-full") else Vector.empty
     val prepared = live.call("NativeWorkflowPreparationService", "prepareEvidence", Vector("--input", _json(input)) ++ format)
     withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1121,7 +1129,64 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
     (_configuration_(false), _configuration_(true))
   }
 
-  if (!localrepair) "Installed P8-03 semantic remote-phase classification" should {
+  if (mixedOnly) "Installed mixed RepositorySync validation" should {
+    "converge with the same successful checks after complete independent review of an unregistered input" in {
+      val scenario = _scenario(checks = _checks.take(2))
+      val chosen = Live(scenario, "").repositoryCall("startRepositorySync", Vector("--input",
+        "{\"repositoryIdentity\":\"sm-workflow-repository\",\"syncMode\":\"FULL_STATE\"}"))
+        .business[V.RepositorySyncStartResult]
+      val live = Live(scenario, chosen.sessionId)
+      live.advance().business[V.RepositorySyncAdvanceResult].condition shouldBe Some("MergeConflicted")
+      val (conflict, _) = live.advanceDetail(live.advance())
+      val resolved = V.RepositorySyncConflictResult("resolved", conflict.conflict.get.conflicts.map(value =>
+        V.RepositorySyncConflictResolution(value.identity, "resolved product input\n")), "Fixture conflict resolution")
+      val conflictRef = V.WorkflowArtifactReference("mixed-validation-conflict", "1")
+      val executor = V.WorkflowExecutionEvidence(Vector(conflictRef), Some("fixture-conflict-author"), None, None)
+      live.repositoryCall("submitRepositorySyncWorkResult", Vector("--sessionId", live.session,
+        "--result", _json(resolved), "--resultReference", _json(conflictRef), "--executionEvidence", _json(executor)))
+        .business[V.RepositorySyncConflictSubmissionResult].accepted shouldBe true
+
+      val (issued, request) = live.advanceDetail(live.advance())
+      val review = issued.review.get
+      review.selectedChecks shouldBe Vector("compile1", "test2")
+      review.uncertainties should contain("Unexamined unknown input: .gitignore")
+      val successful = _formal(live)
+      val invoked = _lines(live.root, "sbt-invocations.txt")
+      successful.size shouldBe 2
+      invoked.size shouldBe 2
+
+      val assessment = RepositorySyncDocumentInputs.Policy(Vector("README.md"), Vector("scripts", "skills", ".gitignore"),
+        "The registered product checks consume the script and skill. The ignore rule controls generated Git paths.")
+      val coverage = GoalPhaseNativeMetadata.record(Json.obj("classification" -> assessment.asJson,
+        "examinedScope" -> Json.obj("paths" -> review.changedPaths.asJson, "parentDiffs" -> Vector("local", "remote").asJson,
+          "outstandingQuestions" -> Json.arr())))
+      val reviewed = V.RepositorySyncNativeMergeReviewResult("decision-needed",
+        "Fixture independent review examined both parent diffs and every changed path; only the unregistered ignore rule needed classification.",
+        Vector.empty, Some(coverage))
+      val ref = V.WorkflowArtifactReference("mixed-validation-independent-review", "1")
+      val author = V.WorkflowExecutionEvidence(Vector(ref), Some("fixture-independent-reviewer"), None, None)
+      _prepare(live, "review", request, _json(reviewed), ref, author)
+      live.repositoryCall("submitNativeMergeReview", Vector("--sessionId", live.session, "--result", _json(reviewed),
+        "--resultReference", _json(ref), "--executionEvidence", _json(author)))
+        .business[V.RepositorySyncNativeMergeReviewSubmissionResult].accepted shouldBe true
+      val described = live.repositoryCall(N.describeOperation, Vector("--sessionId", live.session))
+        .business[V.RepositorySyncValidationContinuationDescriptionResult]
+      described.choices should contain(R.choices.head)
+      val target = R.decodePublicTarget(parse(take(described.target.toJsonStringC)).toOption.get).toOption.get
+      target.continuationPolicy shouldBe R.ordinaryPolicy
+      target.applicabilityIssues shouldBe empty
+      live.advance().business[V.RepositorySyncAdvanceResult].condition shouldBe Some("ReviewInputContinuationAdmitted")
+      live.advance().business[V.RepositorySyncAdvanceResult].condition shouldBe Some("MergeAdmitted")
+      val completed = live.advance().business[V.RepositorySyncAdvanceResult]
+      completed.kind shouldBe "Terminal"
+      _current(live).lifecycle shouldBe Lifecycle.Completed
+      _formal(live) shouldBe successful
+      _lines(live.root, "sbt-invocations.txt") shouldBe invoked
+      git(live.root, "-C", live.repository.toString, "rev-parse", "HEAD^{tree}") shouldBe review.indexTree
+    }
+  }
+
+  if (!localrepair && !mixedOnly) "Installed P8-03 semantic remote-phase classification" should {
     val modes = if (correctiononly) Vector("correct-incomplete") else Vector("continue", "consumed-demotion")
     for (mode <- modes) {
       s"P8-03 REMOTE technical classification $mode with actual retained product checks" in {
@@ -1328,7 +1393,7 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
     }
   }
 
-  if (!localrepair && !correctiononly) "Installed retained review input continuation" should {
+  if (!localrepair && !correctiononly && !mixedOnly) "Installed retained review input continuation" should {
     "capture REVIEW-INPUT actual saved decision-needed" in {
       assume(!_supplemental || !Files.exists(_episode_path), "reuse the explicitly selected supplemental episode for continuation")
       Given("the old normal published CAR, a new tiny real local/bare Git fixture and one unused private episode path")
@@ -1802,3 +1867,9 @@ final class NativeRepositoryReviewClassificationCorrectionCliSpec
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeRepositoryLocalRepairReviewInputCliSpec extends NativeRepositoryReviewInputContinuationCases(true)
+
+@DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeRepositoryMixedValidationCliSpec
+    extends NativeRepositoryReviewInputContinuationCases(false, mixedOnly = true)

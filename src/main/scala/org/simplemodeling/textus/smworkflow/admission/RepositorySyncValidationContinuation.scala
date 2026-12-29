@@ -252,7 +252,8 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     target <- discriminator match {
       case `policy` => decodeTarget(wire).map(OriginalTarget(_))
       case RepositorySyncRequiredLintContinuation.policy => RepositorySyncRequiredLintContinuation.decodeTarget(wire).map(RequiredLintTarget(_))
-      case RepositorySyncReviewInputContinuation.policy | RepositorySyncReviewInputContinuation.supplementalPolicy =>
+      case RepositorySyncReviewInputContinuation.policy | RepositorySyncReviewInputContinuation.supplementalPolicy |
+          RepositorySyncReviewInputContinuation.ordinaryPolicy =>
         RepositorySyncReviewInputContinuation.decodeTarget(wire).map(ReviewInputsTarget(_))
       case Refresh.policy | Refresh.ordinaryPolicy => Refresh.decodeTarget(wire).map(RefreshReviewDiffTarget(_))
       case RepositorySyncFormalFailureContinuation.policy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
@@ -274,7 +275,8 @@ private[smworkflow] object RepositorySyncValidationContinuation {
   private val _discriminator_names = Vector("continuationPolicy", "continuation_policy", "continuation-policy")
   private def _is_review_input_target(value: Json): Boolean = value != null &&
     _discriminator_names.flatMap(value.hcursor.get[String](_).toOption).exists(Set(
-      RepositorySyncReviewInputContinuation.policy, RepositorySyncReviewInputContinuation.supplementalPolicy))
+      RepositorySyncReviewInputContinuation.policy, RepositorySyncReviewInputContinuation.supplementalPolicy,
+      RepositorySyncReviewInputContinuation.ordinaryPolicy))
   def decodeAnyAnswer(target: AnyTarget, value: Json): Either[String, Answer] = target match {
     case OriginalTarget(_) => decodeAnswer(value)
     case RequiredLintTarget(_) => RepositorySyncRequiredLintContinuation.decodeAnswer(value)

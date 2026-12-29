@@ -173,14 +173,16 @@ private[smworkflow] object RepositorySyncMergeAssessment {
   } yield admitted
 
   private[admission] def examinedUnregisteredApplicable(state: V.State, policy: V.Policy): Boolean =
-    policy.dependencyInputs.isEmpty && state.selected.isEmpty && V.applies(state, policy) &&
-      state.impact.exists(retained =>
-      retained.skippedAll && state.inputs.exists(inputs =>
-        inputs.binaryPaths.isEmpty && !inputs.submoduleChanges &&
-          inputs.unknownPaths.forall(path => inputs.ordinaryUnknownPaths.exists(_.contains(path)) &&
-            retained.skippedInputs.exists(_.contains(path))) &&
-          V.setupReason(policy, inputs).isEmpty && V.ordinarySelection(policy, inputs).exists(current =>
-            current.skippedAll && current.skippedInputs == retained.skippedInputs)))
+    policy.skipUnregistered && policy.dependencyInputs.isEmpty && V.applies(state, policy) &&
+      state.impact.exists(retained => state.inputs.exists { inputs =>
+        val skipped = V.applicableProgram(policy, inputs).skipped
+        val explicitlyRequired = policy.impact.flatMap(_.postReviewValidation)
+          .exists(binding => binding.obligations.exists(inputs.unknownPaths.contains))
+        !explicitlyRequired && skipped.nonEmpty && retained.skippedInputs.contains(skipped) &&
+          inputs.binaryPaths.isEmpty && !inputs.submoduleChanges &&
+          inputs.unknownPaths.forall(path => inputs.ordinaryUnknownPaths.exists(_.contains(path)) && skipped.contains(path)) &&
+          V.setupReason(policy, inputs).isEmpty
+      })
 
   private[admission] def admitExaminedUnregisteredC(store: N.Store, source: N.Stage,
     from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord,
@@ -191,7 +193,10 @@ private[smworkflow] object RepositorySyncMergeAssessment {
       .getOrElse(N.invalid("examined merge admission requires its selected assessment policy"))
     assessment <- captureC(store, source, policy)
     payload = source.payload.copy(stage = "MergeAdmitted", assessment = Some(assessment.copy(branch = "admit",
-      reason = "Retained independent review examined every changed path and both parent diffs. No registered product check was applicable; skipped inputs remain recorded.",
+      reason = "Retained independent review examined every changed path and both parent diffs. " +
+        (if (source.payload.validation.exists(_.selected.nonEmpty))
+          "Applicable successful product checks are retained; unregistered inputs remain recorded as skipped."
+        else "No registered product check was applicable; skipped inputs remain recorded."),
       triageReference = Some(reference))))
     saved <- store.saveC(N.candidateKey(namespace, "merge-admitted"), "native-merge-admitted", from, payload)
   } yield saved

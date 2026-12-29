@@ -74,6 +74,48 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
     }
   }
 
+  "Registered validation after independent review" should {
+    "preserve the applicable checks and skip only unregistered inputs in a mixed candidate" in {
+      val registered = "src/main/scala/App.scala"
+      val unregistered = ".gitignore"
+      val inputs = RepositorySyncDocumentInputs.Assessment(Vector(unregistered, registered), Vector(registered),
+        Vector(unregistered), Vector.empty, "Ordinary candidate inputs", ordinaryUnknownPaths = Some(Vector(unregistered)))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val chosen = V.ordinarySelection(configured, inputs).get
+      chosen.checks.map(_.identity) shouldBe Vector("compile", "source-test")
+      chosen.skippedInputs shouldBe Some(Vector(unregistered))
+      val retained = V.State(configured.mode, chosen.reason, chosen.checks, "3", Vector.empty, Some(inputs), Some(chosen))
+      val revised = inputs.copy(consumedPaths = inputs.changedPaths, unknownPaths = Vector.empty,
+        ordinaryUnknownPaths = Some(Vector.empty))
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained, configured) shouldBe true
+      val assessment = RepositorySyncReviewInputContinuation
+      assessment.eligibilityIssues(inputs, revised, configured, chosen.checks, ordinary = true) shouldBe empty
+      V.ordinarySelection(configured, revised, Some(chosen.checks)).get.skippedInputs shouldBe Some(Vector(unregistered))
+      val registeredLater = configured.copy(impact = Some(_merge_policy.copy(fullPaths = Vector("build.sbt", unregistered))))
+      assessment.eligibilityIssues(inputs, revised, registeredLater, chosen.checks, ordinary = true) should
+        contain("Proposed impact selects different ordered checks from the original successful selection")
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained, registeredLater) shouldBe false
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        ordinaryUnknownPaths = Some(Vector.empty)))), configured) shouldBe false
+      val setup = "Selected product check has no registered executable"
+      assessment.eligibilityIssues(inputs, revised, configured.copy(setupRequired = Some(setup)), chosen.checks,
+        ordinary = true) should contain(setup)
+    }
+
+    "keep a fully registered candidate in its normal validation and acceptance path" in {
+      val inputs = _source_inputs(Vector("src/main/scala/App.scala"))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val selected = V.ordinarySelection(configured, inputs).get
+      selected.checks.map(_.identity) shouldBe Vector("compile", "source-test")
+      selected.skippedInputs shouldBe None
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(
+        V.State(configured.mode, selected.reason, selected.checks, "3", Vector.empty, Some(inputs), Some(selected)),
+        configured) shouldBe false
+    }
+  }
+
   "Validation before synchronizing newly committed Purposes" should {
     "select the present Scala edit from a staged deletion and edit" in {
       val root = java.nio.file.Files.createTempDirectory("merge-format-selection")

@@ -797,13 +797,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     }
   }
 
-  private[admission] def ordinarySelection(policy: Policy,
-    inputs: RepositorySyncDocumentInputs.Assessment): Option[RepositorySyncProgramImpact.Selection] = {
+  private[admission] def ordinarySelection(policy: Policy, inputs: RepositorySyncDocumentInputs.Assessment,
+    retained: Option[Vector[Check]] = None): Option[RepositorySyncProgramImpact.Selection] = {
     val selected = applicableProgram(policy, inputs)
-    if (inputs.documentOnly) None
-    else selected.program.map(p => RepositorySyncProgramImpact.withSkipped(
-      RepositorySyncProgramImpact.select(p, selected.inputs), selected.skipped))
-      .orElse(Option.when(selected.skipped.nonEmpty)(RepositorySyncProgramImpact.skipped(selected.skipped)))
+    if (inputs.documentOnly && retained.forall(_.isEmpty)) None
+    else selected.program.map { program =>
+      val impact = retained.fold(RepositorySyncProgramImpact.select(program, selected.inputs))(
+        RepositorySyncProgramImpact.selectRetained(program, selected.inputs, _))
+      RepositorySyncProgramImpact.withSkipped(impact, selected.skipped)
+    }.orElse(Option.when(selected.skipped.nonEmpty)(RepositorySyncProgramImpact.skipped(selected.skipped)))
   }
 
   private def _python_layout_setup(policy: Policy, inputs: RepositorySyncDocumentInputs.Assessment): Option[String] =

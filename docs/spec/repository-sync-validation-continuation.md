@@ -547,6 +547,34 @@ conflict-forced detailed review. Its standard installed FULL_STATE policy is
 conditional; conflict resolution makes detailed review mandatory. These are
 authored scenarios, not claims of validation or independent review execution.
 
+## Ordinary merge acceptance and input applicability
+
+The ordinary RepositorySync check selection and post-review classification use
+the same registered program input scopes. A candidate can include both inputs
+that select checks and inputs with no registered check. Validate the applicable
+selection and retain the skipped paths with the reason. A skipped input supplies
+no validation receipt or product PASS.
+
+When independent detailed review examines every changed path and both complete
+parent diffs, has no findings or outstanding questions, and the remaining
+unknown paths are ordinary inputs already recorded as unregistered, ordinary
+Advance can admit the merge. It requalifies the retained successful validation
+against the same candidate and current selection without entering check
+execution. This works with applicable successful product checks as well as
+with structural checks alone. An applicable missing or broken check, changed
+candidate, incomplete diff or review, unavailable input, or unresolved finding
+continues through its existing owning route.
+
+For ordinary cases that still need input classification, the existing
+describe/adopt operations emit
+`sm-workflow.repository-sync-review-input-continuation.v5`. It applies the
+same applicability rules to the classified candidate and retains the skipped
+paths when saving the revised review source. Only actual changes to the
+applicable check selection require further validation. This does not add a
+Git ignore or lint prerequisite to an ordinary acceptance. Historical v3/v4
+targets and explicitly configured supplemental obligations retain their
+original meaning.
+
 ## Retained review input classification continuation v3
 
 For a direct merge with no configured completion-record files, when native
@@ -658,7 +686,7 @@ qualification results are recorded separately.
 
 The existing `describeRepositorySyncValidationContinuation` operation can
 describe `sm-workflow.repository-sync-review-diff-refresh.v1` from an active
-`MergeValidated` frontier for a previously classified v3 validation source.
+`MergeValidated` frontier for a previously classified v3 or v5 validation source.
 The same operation describes
 `sm-workflow.repository-sync-review-diff-refresh.v2` for an ordinary successful
 merge validation, including a repaired merge under its retained candidate

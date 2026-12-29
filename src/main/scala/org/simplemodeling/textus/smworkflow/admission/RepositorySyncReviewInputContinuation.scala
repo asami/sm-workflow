@@ -30,6 +30,7 @@ import RepositorySyncPostReviewValidation as P
 private[smworkflow] object RepositorySyncReviewInputContinuation {
   val policy = "sm-workflow.repository-sync-review-input-continuation.v3"
   val choices = Vector("AdoptInputClassificationAndContinueReview", "Defer")
+  val ordinaryPolicy = "sm-workflow.repository-sync-review-input-continuation.v5"
   val supplementalPolicy = "sm-workflow.repository-sync-review-input-continuation.v4"
   private val _supplemental_choices = Vector("AuthorizeAdditionalValidationAndContinueReview", "Defer")
   private val _supplemental_message = "The corrected host input mapping requires additional validation. Human adoption " +
@@ -192,6 +193,9 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   private def _configured_obligation(original: D.Assessment, validation: C.Policy): Boolean =
     validation.impact.flatMap(_.postReviewValidation).exists(binding => binding.obligations.exists(original.unknownPaths.contains))
 
+  private def _ordinary(validation: C.Policy, original: D.Assessment): Boolean =
+    C.selectionPolicy(validation, None, Some(original)).skipUnregistered && !_configured_obligation(original, validation)
+
   private def _uncovered(original: D.Assessment, proposed: D.Assessment, validation: C.Policy,
     selected: Vector[C.Check]): Vector[String] = {
     val coverage = validation.impact.toVector.flatMap(_.coverage).filter(c => selected.exists(check => check == c.check || check.copy(testScope = None) == c.check))
@@ -207,8 +211,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         plan.binding.obligations.forall(original.unknownPaths.contains))
 
   private def _applicability_issues(original: D.Assessment, proposed: D.Assessment, validation: C.Policy,
-    selected: Vector[C.Check], supplemental: Option[P.Plan]): Vector[String] = {
-    val issues = eligibilityIssues(original, proposed, validation, selected)
+    selected: Vector[C.Check], supplemental: Option[P.Plan], ordinary: Boolean): Vector[String] = {
+    val issues = eligibilityIssues(original, proposed, validation, selected, ordinary)
     supplemental match {
       case Some(plan) =>
         val covered = plan.binding.obligations.map(_uncovered_issue + _)
@@ -224,7 +228,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   /** Only previously unknown inputs may acquire meaning. Program consumption
     * is determined by declared selected coverage, never by filename suffix. */
   def eligibilityIssues(original: D.Assessment, proposed: D.Assessment, validation: C.Policy,
-    selected: Vector[C.Check]): Vector[String] = {
+    selected: Vector[C.Check], ordinary: Boolean = false): Vector[String] = {
     if (!_assessment(original) || !_assessment(proposed) || validation == null ||
         !validation.validateC.isSuccess || selected == null)
       return Vector("Input assessment or fixed validation selection is incomplete")
@@ -233,10 +237,16 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     val coverage = validation.impact.toVector.flatMap(_.coverage).filter(c => selected.exists(check => check == c.check || check.copy(testScope = None) == c.check))
     // Preserve already-known documents even under broad program coverage;
     // only newly classified old unknown paths require this consumption check.
-    val programdocs = proposeddocs.filter(original.unknownPaths.contains)
-      .filter(path => coverage.exists(c => RepositorySyncProgramImpact.covers(c.inputPaths, path)))
-    val uncovered = _uncovered(original, proposed, validation, selected)
-    val selection = validation.impact.map(p => RepositorySyncProgramImpact.selectRetained(p, proposed, selected).checks)
+    val newlyClassifiedDocuments = proposeddocs.filter(original.unknownPaths.contains)
+    val programdocs = if (ordinary) {
+      val affected = original.copy(consumedPaths = newlyClassifiedDocuments, unknownPaths = Vector.empty)
+      newlyClassifiedDocuments.filterNot(C.applicableProgram(validation, affected).skipped.contains)
+    } else newlyClassifiedDocuments.filter(path => coverage.exists(c => RepositorySyncProgramImpact.covers(c.inputPaths, path)))
+    val uncovered = if (ordinary) Vector.empty else _uncovered(original, proposed, validation, selected)
+    val applicable = if (ordinary) C.ordinarySelection(validation, proposed, Some(selected)) else None
+    val selection = if (ordinary) Some(applicable.toVector.flatMap(_.checks))
+      else validation.impact.map(p => RepositorySyncProgramImpact.selectRetained(p, proposed, selected).checks)
+    val setup = if (ordinary) C.setupReason(validation, proposed).orElse(applicable.flatMap(_.setupReason)).toVector else Vector.empty
     (if (original.changedPaths != proposed.changedPaths) Vector("Actual changed paths differ from the original assessed candidate") else Vector.empty) ++
       (if (original.binaryPaths != proposed.binaryPaths) Vector("Actual binary observations differ from the original candidate") else Vector.empty) ++
       (if (proposed.binaryPaths.nonEmpty) Vector("Binary inputs remain unexamined: " + proposed.binaryPaths.mkString(",")) else Vector.empty) ++
@@ -249,7 +259,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         .map("Previously known input changed to a submodule reference: " + _) ++
       programdocs.map("Proposed document is a selected consumed program input: " + _) ++
       uncovered.map(_uncovered_issue + _) ++
-      (if (validation.impact.isEmpty) Vector("Current fixed program impact policy is absent") else Vector.empty) ++
+      (if (!ordinary && validation.impact.isEmpty) Vector("Current fixed program impact policy is absent") else Vector.empty) ++
+      setup ++
       (if (!selection.contains(selected)) Vector(_different_selection) else Vector.empty) ++
       (if (validation.checks.flatMap(check => selected.find(original => original == check || original.copy(testScope = None) == check)) != selected) Vector("Current fixed check identity, kind, ordinal or order differs from original selection") else Vector.empty)
   }
@@ -273,17 +284,19 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     t.proposedPolicy != null && t.proposedPolicy.forall(D.validateC(_).isSuccess) && _assessment(t.proposedInputs) &&
     t.validationPolicy != null && t.validationPolicy.validateC.isSuccess && t.validationPolicy.impact != null &&
     t.validationPolicy.impact.forall(RepositorySyncProgramImpact.validateC(_).isSuccess) &&
-    t.selectedChecks != null && t.selectedChecks.nonEmpty &&
-    C.Policy("retained-review-inputs", 1, "required", "Retained original checks", t.selectedChecks).validateC.isSuccess &&
+    t.selectedChecks != null && (t.selectedChecks.nonEmpty || t.continuationPolicy == ordinaryPolicy) &&
+    C.Policy("retained-review-inputs", 1, if (t.selectedChecks.isEmpty) "explicit-no-product-tests" else "required",
+      "Retained original checks", t.selectedChecks).validateC.isSuccess &&
     _observed(t.actual) && _oid(t.indexTree) && t.actual == t.candidate.after &&
     t.indexTree == t.candidate.tree && t.candidate.before.head == t.actual.head &&
     t.actual.trackingTip.contains(t.candidate.mergeHead) && t.actual.dirty.forall(p => p.worktree == ' ' && p.index != '?' && p.index != '!') &&
     t.applicabilityIssues != null && t.applicabilityIssues.distinct == t.applicabilityIssues && t.applicabilityIssues.forall(_text) &&
     t.supplemental != null && ((t.continuationPolicy == policy && t.supplemental.isEmpty) ||
+      (t.continuationPolicy == ordinaryPolicy && t.supplemental.isEmpty && _ordinary(t.validationPolicy, t.originalInputs)) ||
       (t.continuationPolicy == supplementalPolicy && t.proposedPolicy.nonEmpty && t.supplemental.nonEmpty &&
         t.supplemental == _plan(t.originalInputs, t.proposedInputs, t.validationPolicy, t.selectedChecks))) &&
-    _applicability_issues(t.originalInputs, t.proposedInputs, t.validationPolicy, t.selectedChecks, t.supplemental)
-      .forall(t.applicabilityIssues.contains) &&
+    _applicability_issues(t.originalInputs, t.proposedInputs, t.validationPolicy, t.selectedChecks, t.supplemental,
+      t.continuationPolicy == ordinaryPolicy).forall(t.applicabilityIssues.contains) &&
     (t.proposedPolicy.nonEmpty || t.applicabilityIssues.contains("Current proposed document-input mapping is absent")) &&
     (t.continuationPolicy != supplementalPolicy || t.validationPolicy.mode == "required")
   def decodeTarget(value: Json): Either[String, Target] = Option(value).toRight("Review-input target is absent")
@@ -451,7 +464,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   } yield ()
 
   private def _proposal_c(store: N.Store, pending: N.Stage, original: D.Assessment, submitted: Option[D.Policy],
-    validation: C.Policy, selected: Vector[C.Check], allowcorrection: Boolean): Consequence[(Option[D.Policy], D.Assessment)] = {
+    validation: C.Policy, selected: Vector[C.Check], allowcorrection: Boolean,
+    ordinary: Boolean): Consequence[(Option[D.Policy], D.Assessment)] = {
     val host = store.declaration.documentInputs
     val configured = _configured_obligation(original, validation)
     val primary = if (configured) host else submitted.orElse(host)
@@ -459,7 +473,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       D.captureC(store, pending, mapping.map(D.withRetainedClassification(original, _)))
     _capture_(primary).flatMap { assessed =>
       if (allowcorrection && !configured && host.nonEmpty && host != primary &&
-          eligibilityIssues(original, assessed, validation, selected).nonEmpty)
+          eligibilityIssues(original, assessed, validation, selected, ordinary).nonEmpty)
         _capture_(host).map { corrected =>
           if (corrected.unknownPaths.size < original.unknownPaths.size) (host, corrected)
           else (primary, assessed)
@@ -470,7 +484,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
 
   def sourceC(identity: String, declaration: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
     validation: C.Policy, acknowledge: String => Consequence[Unit], review: R.Port,
-    allowcorrection: Boolean = true): Consequence[Source] = for {
+    allowcorrection: Boolean = true, legacyClassification: Boolean = false): Consequence[Source] = for {
     session <- F.sessionC(identity, declaration, definition, core)
     current = session.started.current
     _ <- if (current.lifecycle == Lifecycle.Active && current.suspension.isEmpty &&
@@ -495,16 +509,17 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     _ <- validation.impact.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
     state = validated.payload.validation.get
     original <- state.inputs.map(Consequence.success).getOrElse(N.invalid("review-input original input assessment is absent"))
+    ordinary = !legacyClassification && _ordinary(validation, original)
     proposal <- _proposal_c(store, candidate.pending, original, saved.result.result.value.inputClassification,
-      validation, state.selected, allowcorrection)
+      validation, state.selected, allowcorrection, ordinary)
     (proposedpolicy, proposed) = proposal
-    supplemental = _plan(original, proposed, validation, state.selected)
+    supplemental = if (ordinary) None else _plan(original, proposed, validation, state.selected)
     present <- supplemental.fold(Consequence.success(true))(plan => _candidate_inputs_c(store, candidate.pending, plan))
     scopeissue = supplemental.flatMap(_host_scope_issue(store, _))
     native <- G.inspectC(core)
     tree <- G.indexTreeC(core)
     _ <- C.preconditionsC(store, candidate.pending)
-    issues = (_applicability_issues(original, proposed, validation, state.selected, supplemental) ++
+    issues = (_applicability_issues(original, proposed, validation, state.selected, supplemental, ordinary) ++
       (if (C.applies(state, validation)) Vector.empty else Vector("Current validation mode or selected check effects differ")) ++
       (if (proposedpolicy.nonEmpty) Vector.empty else Vector("Current proposed document-input mapping is absent")) ++
       (if (present) Vector.empty else Vector("Supplemental inputs must be regular indexed blobs with matching physical worktree bytes")) ++
@@ -518,7 +533,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       NativeReference(ContextReference(_identity(identity, candidate.namespace, "merge-validated", store.phase), "1"), validated.record.revision.value.toString),
       Review(saved.result.continuationId.value, saved.result.resultReference, saved.next.revision.value.toString, saved.result.result.value.decision),
       original, proposedpolicy, proposed, validation, state.selected, native.observed, tree, issues,
-      if (supplemental.nonEmpty) supplementalPolicy else policy, store.phase, supplemental)
+      if (supplemental.nonEmpty) supplementalPolicy else if (ordinary) ordinaryPolicy else policy, store.phase, supplemental)
     _ <- if (validTarget(target)) Consequence.unit else N.invalid("review-input native target is incomplete or crossed")
   } yield Source(session, store, candidate, saved, target)
 
@@ -527,7 +542,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     */
   private[admission] def semanticDirectionC(target: Target, result: RepositorySyncNativeMergeReview.Result,
     reference: ContextReference): Consequence[Direction] =
-    if (validTarget(target) && target.continuationPolicy == policy &&
+    if (validTarget(target) && Set(policy, ordinaryPolicy)(target.continuationPolicy) &&
         result != null && result.decision == "decision-needed" && result.findings == Vector.empty &&
         result.inputClassification != null && result.inputClassification.nonEmpty &&
         result.inputClassification == target.proposedPolicy && reference == target.review.result &&
@@ -547,6 +562,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     saved <- review.savedReviewC(identity, core)
     result <- saved match {
       case Some(prior) if prior.result.result.value.inputClassification.nonEmpty &&
+          !R.examinedUnregistered(prior, validation, declaration) &&
           !prior.validated.payload.reviewInputs.exists(_.target.supplemental.nonEmpty) => for {
         source <- sourceC(identity, declaration, definition, core, validation, acknowledge, review,
           allowcorrection = false)
@@ -591,7 +607,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     review: R.Port): Consequence[V.RepositorySyncValidationContinuationAdoptionResult] = for {
     supplied <- input.target.toJsonStringC.flatMap(raw => io.circe.parser.parse(raw).left.map(_.message)
       .flatMap(decodePublicTarget).fold(N.invalid, Consequence.success))
-    source <- sourceC(input.sessionId, declaration, definition, core, validation, acknowledge, review)
+    source <- sourceC(input.sessionId, declaration, definition, core, validation, acknowledge, review,
+      legacyClassification = supplied.continuationPolicy == policy)
     _ <- if (supplied == source.target && supplied.sessionId == input.sessionId && input.executionEvidence != null &&
         input.executionEvidence.workerIdentity != null && input.executionEvidence.workerIdentity.contains(source.session.context.participantIdentity))
       Consequence.unit else N.invalid("review-input target is stale or its execution worker is foreign")
@@ -602,7 +619,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       input.sessionId, false, "deferred", "No direction or effect was stored; original validation and review remain unchanged."))
       else for {
         _ <- installation.evidence.admitC(core, reference, binding)
-        actual <- sourceC(input.sessionId, declaration, definition, core, validation, acknowledge, review)
+        actual <- sourceC(input.sessionId, declaration, definition, core, validation, acknowledge, review,
+          legacyClassification = supplied.continuationPolicy == policy)
         _ <- if (actual.target == supplied) Consequence.unit else N.invalid("review-input target drifted before managed adoption")
         direction = Direction(supplied, input.choice, input.rationale, source.session.context.participantIdentity, reference,
           input.priorExecutionEnded, input.acceptOriginalUncertainty)
@@ -858,7 +876,9 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     evidence: Option[SupplementalEvidence]): N.Payload = {
     val state = original.validation.get
     val selected = state.selected ++ direction.target.supplemental.toVector.flatMap(_.checks)
-    val impact = direction.target.validationPolicy.impact.map(p => RepositorySyncProgramImpact.selectRetained(p, direction.target.proposedInputs, selected))
+    val impact = if (direction.target.continuationPolicy == ordinaryPolicy)
+      C.ordinarySelection(direction.target.validationPolicy, direction.target.proposedInputs, Some(selected))
+      else direction.target.validationPolicy.impact.map(p => RepositorySyncProgramImpact.selectRetained(p, direction.target.proposedInputs, selected))
     original.copy(stage = "MergeValidated", validation = Some(state.copy(selected = selected,
       receipts = state.receipts ++ evidence.toVector.flatMap(value => value.lint.toVector ++ value.native), inputs = Some(direction.target.proposedInputs),
       impact = impact.map(i => i.copy(checks = selected, reused = state.impact.toVector.flatMap(_.reused))))),
@@ -878,7 +898,10 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         !_assessment(proposed)) return Vector("Current retained validation or input assessment is incomplete")
     val supplemental = target.supplemental
     val selected = target.selectedChecks ++ supplemental.toVector.flatMap(_.checks)
-    (_applicability_issues(target.originalInputs, proposed, validation, target.selectedChecks, supplemental) ++
+    val ordinary = target.continuationPolicy == ordinaryPolicy
+    if (ordinary && !_ordinary(validation, target.originalInputs))
+      return Vector("Current merge policy no longer permits ordinary unregistered-input skips")
+    (_applicability_issues(target.originalInputs, proposed, validation, target.selectedChecks, supplemental, ordinary) ++
       (if (C.applies(original, validation)) Vector.empty else Vector("Current validation mode or selected check effects differ")) ++
       (if (original.selected == target.selectedChecks) Vector.empty else Vector("Original native selected checks differ from adopted selection")) ++
       (if (_coverage_scope(validation, selected) == _coverage_scope(target.validationPolicy, selected))
