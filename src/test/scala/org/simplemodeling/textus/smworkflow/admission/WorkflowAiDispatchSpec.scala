@@ -106,6 +106,99 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
     }
   }
 
+  "Split review integration evidence" should {
+    "keep every use line and same-name declaration in either the prompt or its requestable manifest" in {
+      import GoalPhaseBoundedContext.{Budget, FirstRequest}
+      import WorkflowEvidenceForm.*
+      import WorkflowEvidenceSelection.{Index, SourceFile}
+      import io.circe.Json
+      val declarationPath = "sample/Definitions.scala"
+      val usePath = "sample/Uses.scala"
+      val declarations = Vector("object Alpha {", "  def resolveValue(i: Int): Int = i + 1", "}",
+        "object Beta {", "  def resolveValue(i: Int): Int = i - 1", "}")
+      val invalidCall = 22
+      val marker = "later line supplies an invalid argument"
+      val uses = Vector("object Uses {") ++ (1 to 36).map { i =>
+        val argument = if (i == invalidCall) "-1" else i.toString
+        val padding = if (i == invalidCall) marker.padTo(180, 'x') else "x" * 180
+        s"  def caller$i: Int = Alpha.resolveValue($argument) // $padding"
+      } ++ Vector("}")
+      val files = Vector(declarationPath -> declarations, usePath -> uses)
+      val index = Index.of(files.map((path, lines) => SourceFile(path, "blob:" + path, lines.mkString("\n"))))
+      val candidate = Candidate("fixture", "tree-1")
+      val items = files.map((path, lines) => Item("change:" + path, Vector("AC-01"), Origin.ToolFact,
+        candidate, index.source(path).get.excerpt(1, lines.size)))
+      val collection = Collection(Request(TaskKind.Review, candidate,
+        Vector(Requirement("AC-01", "Check the contract", Vector.empty))), items, Vector.empty)
+      val instructions = "Review the groups together."
+      val request = FirstRequest(collection, Vector.empty, index, instructions)
+      val split = WorkflowEvidenceSplit.split(request, instructions, Budget(5200, 0, 1000000, 1000), 1000000L)
+        .fold(refusal => fail(refusal.toString), identity)
+      val results = split.groups.map(g => WorkflowEvidenceSplit.Result(g.ordinal, true, "accept", "Group complete",
+        Vector.empty, Vector.empty))
+      def groupLines(path: String): Vector[(Int, Int)] = split.groups.flatMap { g =>
+        g.prepared.request.collection.items.filter(item => g.changes.contains(item.identity)).flatMap(_.fact match {
+          case Fact.Excerpt(Location(`path`, Some(range)), _) => (range.firstLine to range.lastLine).map(g.ordinal -> _)
+          case _ => Vector.empty
+        })
+      }.distinct
+      val definitions = groupLines(declarationPath).filter((_, line) => Set(2, 5)(line))
+      val useLines = groupLines(usePath).filter((_, line) => (2 to 37).contains(line))
+      val expected = (for {
+        (declGroup, declLine) <- definitions
+        (useGroup, useLine) <- useLines
+        if declGroup != useGroup
+      } yield (declGroup, declLine, useGroup, useLine)).toSet
+      expected.map(_._3).size should be > 1
+      expected.groupBy(_._3).values.exists(_.map(_._4).size > 1) shouldBe true
+      expected.map(_._2) shouldBe Set(2, 5)
+      withClue(expected.toVector.sorted.mkString(", "))(expected.exists(_._4 == invalidCall + 1) shouldBe true)
+      split.links.filter(_.name == "resolveValue").map(l => (l.declaration.group, l.declaration.line, l.use.group, l.use.line)).toSet shouldBe expected
+      split.links.map(_.identity).distinct shouldBe split.links.map(_.identity)
+
+      def joined(budget: Budget) = WorkflowEvidenceSplit.joining(request, split, results, instructions, budget)
+        .fold(refusal => fail(refusal.toString), identity)
+      def json(text: String): Json = io.circe.parser.parse(text).fold(error => fail(error.message), identity)
+      def links(value: Json): Vector[Json] = value.hcursor.get[Vector[Json]]("evidence").toOption.get
+        .flatMap(_.hcursor.downField("about").downField("link").focus)
+        .filter(_.hcursor.get[String]("name").contains("resolveValue"))
+      def sites(link: Json, lines: Vector[Int]): Vector[(Int, Int, Int, Int)] = {
+        val declaration = link.hcursor.downField("declaration")
+        val use = link.hcursor.downField("use")
+        declaration.get[String]("path") shouldBe Right(declarationPath)
+        use.get[String]("path") shouldBe Right(usePath)
+        lines.map(line => (declaration.get[Int]("group").toOption.get, declaration.get[Int]("line").toOption.get,
+          use.get[Int]("group").toOption.get, line))
+      }
+      def sent(value: Json) = links(value).flatMap(link => sites(link,
+        Vector(link.hcursor.downField("use").get[Int]("line").toOption.get))).toSet
+
+      val wide = joined(Budget(120000, 0, 1000000, 1000))
+      sent(json(wide.first.text)) shouldBe expected
+      wide.first.text should include (marker)
+      val tight = joined(Budget(80000, 73000, 1000000, 1000))
+      val packet = json(tight.first.text)
+      val manifest = packet.hcursor.downField("manifest").get[Vector[Json]]("available").toOption.get
+      val requestable = manifest.filter(_.hcursor.downField("links").succeeded)
+      requestable should not be empty
+      val omitted = requestable.flatMap(_.hcursor.get[Vector[Json]]("links").toOption.get)
+        .filter(_.hcursor.get[String]("name").contains("resolveValue")).flatMap { link =>
+        val lines = link.hcursor.downField("use").get[String]("lines").toOption.get.split(",").toVector.flatMap { range =>
+          val ends = range.split("-").map(_.toInt)
+          ends.head to ends.last
+        }
+        sites(link, lines)
+      }.toSet
+      sent(packet).intersect(omitted) shouldBe Set.empty
+      sent(packet) ++ omitted shouldBe expected
+      val ids = requestable.map(_.hcursor.get[String]("id").toOption.get)
+      val followup = GoalPhaseBoundedContext.followupById(tight.first, tight.request, candidate, ids, instructions, retained = true)
+        .fold(fail(_), identity)
+      sent(json(followup.encoded)) shouldBe omitted
+      followup.encoded should include (marker)
+    }
+  }
+
   "The v2 assignment evidence boundary" should {
     "send the exact v2 assignment and reject crossed response evidence" in {
       given ExecutionContext = ExecutionContext.create()

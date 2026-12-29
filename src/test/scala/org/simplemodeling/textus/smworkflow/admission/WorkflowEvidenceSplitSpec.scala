@@ -177,8 +177,8 @@ final class WorkflowEvidenceSplitSpec extends AnyWordSpec with Matchers with Giv
       Then("a used declaration is known where it is used, although another group judges it")
       value.links should not be empty
       value.links.foreach { link =>
-        link.declared should not be link.used
-        val user = value.groups(link.used - 1).prepared.first
+        link.declaration.group should not be link.use.group
+        val user = value.groups(link.use.group - 1).prepared.first
         withClue(link.toString)(user.text should include("def " + link.name))
       }
       And("each group is told what the others judge")
@@ -186,7 +186,7 @@ final class WorkflowEvidenceSplitSpec extends AnyWordSpec with Matchers with Giv
         g.prepared.first.text should include("changes that other reviews judge, group " + other)))
       And("the joining review has each link with its place")
       val joined = joining(change.request, value, _results(value), _instructions, _budget(60000)).fold(r => fail(r.toString), identity)
-      value.links.foreach(link => joined.request.collection.items.map(_.identity) should contain("link:" + link.name + ":" + link.declaredIn + ":" + link.usedIn))
+      value.links.foreach(link => joined.request.collection.items.map(_.identity) should contain(link.identity))
     }
 
     "be requestable in the review that joins the groups" in {
@@ -381,11 +381,11 @@ final class WorkflowEvidenceSplitSpec extends AnyWordSpec with Matchers with Giv
       }
       outcomes.map(_.status).distinct shouldBe Vector("completed")
       And("the group that uses the value does not have the text that changed it")
-      packets(link.used - 1) should not include (_change.index.source(link.declaredIn).get.lines(5))
+      packets(link.use.group - 1) should not include (_change.index.source(link.declaration.path).get.lines(5))
       And("the joining review names the declaration and its use, so the defect can be reported there")
       val results = review.split.groups.map(g => Result(g.ordinal, true, "accept", "The part is right if " + link.name + " keeps its result", Vector.empty, Vector.empty))
       val (joined, _) = review.joining(results).fold(fail(_), identity)
-      joined should (include("link:" + link.name + ":" + link.declaredIn + ":" + link.usedIn) and include("keeps its result"))
+      joined should (include("entrance") and include("keeps its result"))
       val verdict = _observe(joined, _judgment("repair", Vector(link.name + " no longer accepts zero, but its caller passes zero")))
       verdict.status shouldBe "completed"
       verdict.result.map(_.outcome) shouldBe Some("repair")

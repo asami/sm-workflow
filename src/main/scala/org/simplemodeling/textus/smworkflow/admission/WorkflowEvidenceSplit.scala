@@ -24,8 +24,30 @@ private[smworkflow] object WorkflowEvidenceSplit {
   /** Room in the joining review for the result of one group. */
   val resultBytes = 12000
 
-  /** A name that one group declares and another group uses. `line` is the first use. */
-  final case class Link(name: String, declared: Int, declaredIn: String, used: Int, usedIn: String, line: Int)
+  final case class Site(group: Int, path: String, line: Int) {
+    def json: Json = Json.obj("group" -> group.asJson, "path" -> path.asJson, "line" -> line.asJson)
+  }
+
+  /** One possible connection between two groups at the given source lines. */
+  final case class Link(name: String, qualifiedName: String, declaration: Site, use: Site) {
+    def json: Json = Json.obj("name" -> name.asJson, "qualifiedName" -> qualifiedName.asJson,
+      "declaration" -> declaration.json, "use" -> use.json)
+    def identity: String = "link:" + GoalPhaseApiReview.diffDigest(json.noSpaces)
+  }
+
+  /** The unsent connection locations are kept even when several excerpts share a manifest entry. */
+  def linkLocations(items: Vector[Item]): Vector[Json] = {
+    val found = for {
+      item <- items
+      link <- item.extension.flatMap(_.value.hcursor.downField("link").focus)
+      site <- link.hcursor.downField("use").focus
+      line <- site.hcursor.get[Int]("line").toOption
+    } yield (link.mapObject(_.remove("use")), site.mapObject(_.remove("line"))) -> line
+    found.groupMap(_._1)(_._2).toVector.sortBy { case ((link, site), _) => (link.noSpaces, site.noSpaces) }
+      .map { case ((link, site), lines) =>
+        link.mapObject(_.add("use", site.mapObject(_.add("lines", compact(lines).asJson))))
+      }
+  }
   /** `changes` are the parts of the diff that only this group shows. */
   final case class Group(ordinal: Int, changes: Vector[String], paths: Vector[String], prepared: Prepared)
   /** Tokens of all rounds. `planned` counts every first round and the joining review. `maximum` also counts one
@@ -56,7 +78,7 @@ private[smworkflow] object WorkflowEvidenceSplit {
 
   // Parts of the change
 
-  private final case class Part(item: Item, path: String, first: Int, last: Int, bytes: Int, declared: Vector[Definition], words: Set[String])
+  private final case class Part(item: Item, path: String, bytes: Int, declared: Vector[Definition], uses: Map[String, Vector[Int]])
 
   private def _is_change(item: Item): Boolean = item.identity.startsWith("change:")
   private def _is_file(item: Item): Boolean = item.identity.startsWith("file:")
@@ -151,11 +173,16 @@ private[smworkflow] object WorkflowEvidenceSplit {
     val source = index.source(path)
     val declared = if (_is_file(item)) Vector.empty else source.toVector.filter(_.scala).flatMap(_.scan.all).filter(d => !d.local && d.name.length > 3 &&
       (d.kind == DeclarationKind.Member || d.kind == DeclarationKind.Type) && range._1 <= d.line && d.line <= range._2)
-    val text = item.fact match {
-      case Fact.Excerpt(_, content) => content.text
-      case _ => ""
+    val uses = item.fact match {
+      case Fact.Excerpt(_, _) => source.toVector.flatMap { s =>
+        val first = math.max(1, range._1)
+        (first to math.min(range._2, s.named.size)).flatMap { line =>
+          identifiers(s.named(line - 1)).map(_ -> line)
+        }
+      }.groupMap(_._1)(_._2)
+      case _ => Map.empty[String, Vector[Int]]
     }
-    Part(item, path, range._1, range._2, _item_bytes(item), declared.map(Definition(path, _)), if (source.exists(_.scala)) identifiers(text).toSet else Set.empty)
+    Part(item, path, _item_bytes(item), declared.map(Definition(path, _)), uses)
   }
 
   // Groups
@@ -164,7 +191,7 @@ private[smworkflow] object WorkflowEvidenceSplit {
   private def _pack(parts: Vector[Part], capacity: Int): Vector[Vector[Part]] = {
     val common = parts.flatMap(_.declared.map(_.declaration.name).distinct).groupBy(identity).collect { case (name, uses) if uses.size > 3 => name }.toSet
     val names = parts.map(p => p -> (p.declared.map(_.declaration.name).toSet -- common)).toMap
-    def _affinity_(a: Part, b: Part): Int = names(a).count(b.words) + names(b).count(a.words)
+    def _affinity_(a: Part, b: Part): Int = names(a).count(b.uses.contains) + names(b).count(a.uses.contains)
     @annotation.tailrec def _fill_(group: Vector[Part], rest: Vector[Part], sum: Int): (Vector[Part], Vector[Part]) = {
       val fitting = rest.filter(p => sum + p.bytes <= capacity)
       if (fitting.isEmpty) (group, rest)
@@ -182,20 +209,16 @@ private[smworkflow] object WorkflowEvidenceSplit {
     _go_(parts, Vector.empty)
   }
 
-  private def _links(groups: Vector[Vector[Part]], index: Index): Vector[Link] = (for {
+  private def _links(groups: Vector[Vector[Part]]): Vector[Link] = (for {
     (group, i) <- groups.zipWithIndex
     part <- group
     definition <- part.declared
     (other, j) <- groups.zipWithIndex
     if i != j
     user <- other
-    if user.words(definition.declaration.name)
-  } yield {
-    val name = definition.declaration.name
-    val first = math.max(1, user.first)
-    val line = index.source(user.path).fold(0)(s => (first to math.min(user.last, s.lines.size)).find(n => identifiers(s.lines(n - 1)).contains(name)).getOrElse(first))
-    Link(name, i + 1, definition.path, j + 1, user.path, line)
-  }).distinctBy(l => (l.name, l.declaredIn, l.used, l.usedIn))
+    line <- user.uses.getOrElse(definition.declaration.name, Vector.empty)
+  } yield Link(definition.declaration.name, definition.declaration.qualified,
+    Site(i + 1, definition.path, definition.declaration.line), Site(j + 1, user.path, line))).distinct
 
   /** The evidence of one group. The other parts are named, and their changed lines stay counted as not shown. */
   private def _group_request(request: FirstRequest, parts: Vector[Part], others: Vector[(Int, Vector[Part])], links: Vector[Link],
@@ -205,8 +228,11 @@ private[smworkflow] object WorkflowEvidenceSplit {
     val shared = collection.items.filterNot(i => _is_change(i) || _is_file(i))
     val conditions = collection.request.requirements.map(_.identity)
     // The declaration of a used name comes with its signature when another group shows the text.
-    val definitions = links.filter(_.used == ordinal).flatMap(link => others.flatMap(_._2).flatMap(_.declared)
-      .find(d => d.path == link.declaredIn && d.declaration.name == link.name)).distinct.map { d =>
+    val declared = others.flatMap { (group, parts) =>
+      parts.flatMap(_.declared).map(d => (Site(group, d.path, d.declaration.line), d.declaration.qualified) -> d)
+    }.toMap
+    val definitions = links.filter(_.use.group == ordinal).flatMap(link =>
+      declared.get(link.declaration -> link.qualifiedName)).distinct.map { d =>
       val fact = symbol(d)
       Item("definition:" + d.path + ":" + d.declaration.line + ":" + fact.name, conditions, Origin.Inference, collection.request.candidate, fact,
         Some(unconfirmed("definition", request.index.source(d.path).fold("")(_.file.blob), "changedInOtherGroup" -> Json.True)))
@@ -276,7 +302,7 @@ private[smworkflow] object WorkflowEvidenceSplit {
         val packed = _pack(parts, capacity)
         if (packed.size > maximumGroups) Left(Refusal.TooManyGroups(packed.size))
         else {
-          val links = _links(packed, request.index)
+          val links = _links(packed)
           val built = packed.zipWithIndex.map { (group, i) =>
             val (own, items) = _group_request(request, group, packed.zipWithIndex.collect { case (g, j) if j != i => (j + 1, g) }, links, i + 1)
             GoalPhaseBoundedContext.prepareFirst(own, budget, items).map(first => Group(i + 1, group.map(_.item.identity), group.map(_.path).distinct, Prepared(first, own)))
@@ -357,11 +383,11 @@ private[smworkflow] object WorkflowEvidenceSplit {
               "status" -> Json.fromString(status), "detail" -> Json.fromString(_short(detail))))),
             "paths" -> Json.fromValues(group.paths.map(Json.fromString))))))
       }
-      val linked = split.links.flatMap { link =>
-        request.index.source(link.usedIn).filter(s => link.line >= 1 && link.line <= s.lines.size).map(source =>
-          Item("link:" + link.name + ":" + link.declaredIn + ":" + link.usedIn, conditions, Origin.Inference, candidate, source.excerpt(link.line, link.line),
-            Some(unconfirmed("link", source.file.blob, "names" -> Json.arr(Json.fromString(link.name)), "of" -> Json.arr(Json.fromString(link.declaredIn)),
-              "declaredInGroup" -> Json.fromInt(link.declared), "usedInGroup" -> Json.fromInt(link.used)))))
+      val linked = split.links.distinct.flatMap { link =>
+        request.index.source(link.use.path).filter(s => link.use.line >= 1 && link.use.line <= s.lines.size).map(source =>
+          Item(link.identity, conditions, Origin.Inference, candidate, source.excerpt(link.use.line, link.use.line),
+            Some(unconfirmed("link", source.file.blob, "names" -> Json.arr(link.name.asJson), "of" -> Json.arr(link.declaration.path.asJson),
+              "link" -> link.json))))
       }
       val parts = split.groups.flatMap(g => g.prepared.request.collection.items.filter(i => _is_change(i) || _is_file(i))).distinctBy(_.identity)
       val declarations = split.groups.flatMap(_.prepared.request.collection.items.filter(_.extension.exists(_.value.hcursor.get[Boolean]("changedInOtherGroup").contains(true))))

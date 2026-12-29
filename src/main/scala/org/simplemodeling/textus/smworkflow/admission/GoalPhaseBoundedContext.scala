@@ -309,7 +309,8 @@ private[admission] object GoalPhaseBoundedContext {
 
   /** Evidence that is not sent, as one line. `items` are the identities that a request for `id` supplies. */
   final case class Available(id: String, relation: String, source: Option[String], lines: Vector[(Int, Int)],
-    description: String, bytes: Int, serves: Vector[String], items: Vector[String])
+    description: String, bytes: Int, serves: Vector[String], items: Vector[String],
+    links: Vector[io.circe.Json] = Vector.empty)
   /** `state` tells how the file changed. `hidden` counts the added and removed lines that no supplied text shows. */
   final case class ChangedSource(path: String, state: String, hidden: Int = 0)
   /** `changed` names the evidence that shows each changed file. A file without any is also a gap. `withheld` tells
@@ -498,7 +499,8 @@ private[admission] object GoalPhaseBoundedContext {
       if (brief || source.isEmpty) Vector.empty else sorted.flatMap(_source(_).flatMap(_._2)).distinct,
       if (sources.size <= 1) about else sorted.size.toString + " facts in " + sources.size + " files from " + sources.head + " to " + sources.last +
         (if (about.isEmpty) "" else ": " + about),
-      sized.map(_._2).sum, sorted.flatMap(_.serves).distinct.sorted, sorted.map(_.identity))
+      sized.map(_._2).sum, sorted.flatMap(_.serves).distinct.sorted, sorted.map(_.identity),
+      if (relation == "link") WorkflowEvidenceSplit.linkLocations(sorted) else Vector.empty)
   }
 
   /** Facts of many sources that are requested together. */
@@ -577,7 +579,8 @@ private[admission] object GoalPhaseBoundedContext {
           a.source.map(s => "source" -> _text(s)) ++ Option.when(a.lines.nonEmpty)("lines" -> _text(a.lines.take(_listed_sources).map((x, y) =>
             if (x == y) x.toString else x.toString + "-" + y).mkString(",") +
             (if (a.lines.size > _listed_sources) " and " + (a.lines.size - _listed_sources) + " more" else ""))) ++ Option.when(a.description.nonEmpty)("about" -> _text(a.description)) ++
-          Vector("bytes" -> Json.fromInt(a.bytes)) ++ _serves_json(a.serves, all))*))),
+          Vector("bytes" -> Json.fromInt(a.bytes)) ++
+          Option.when(a.links.nonEmpty)("links" -> Json.fromValues(a.links)) ++ _serves_json(a.serves, all))*))),
         "repeated" -> Json.fromValues(manifest.repeated.map((a, b) => Json.obj("evidence" -> _text(a), "within" -> _text(b)))))).noSpaces
   }
 
