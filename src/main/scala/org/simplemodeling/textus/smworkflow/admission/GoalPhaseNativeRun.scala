@@ -371,6 +371,7 @@ private[smworkflow] object GoalPhaseNativeRun {
             GoalPhaseValidationRepairAdoption.describeOperation, GoalPhaseValidationRepairAdoption.adoptionOperation,
             GoalPhaseCompletionPolicyAdoption.describeOperation, GoalPhaseCompletionPolicyAdoption.adoptionOperation,
             GoalPhaseStepReviewRequest.describeOperation, GoalPhaseStepReviewRequest.requestOperation,
+            GoalPhaseProtectedHistoryReview.describeOperation, GoalPhaseProtectedHistoryReview.adoptionOperation,
             GoalPhaseQualification.describeOperation, GoalPhaseQualification.selectOperation,
             GoalPhaseRepairPolicyAdoption.describeOperation, GoalPhaseRepairPolicyAdoption.adoptionOperation,
             GoalPhaseOrderedHumanDecision.completionOperation.operation,

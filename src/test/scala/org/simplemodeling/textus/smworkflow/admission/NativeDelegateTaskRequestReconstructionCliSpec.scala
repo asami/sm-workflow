@@ -87,7 +87,7 @@ final class NativeDelegateTaskRequestReconstructionCliSpec extends AnyWordSpec w
     val resource = _save(scenario.root, role + "-" + admission + "-input", input)
     val prepared = _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(
       V.WorkflowDelegateTaskStartPreparationInput(resource, role + "-" + admission + "-selection", "participant", "ExplicitHuman",
-        role + "-" + admission + "-key", "entity:smworkflow.cli.goal_selection"))))
+        role + "-" + admission + "-key", "entity:smworkflow.cli.goal_selection", None))))
     withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
     scenario.selectPreparedImport(prepared)
     prepared

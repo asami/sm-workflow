@@ -1017,7 +1017,7 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         val requesterFile = root.resolve("SPEC-requester-input.json")
         Files.writeString(requesterFile, json(requesterInput))
         val startPrep = V.WorkflowDelegateTaskStartPreparationInput(requesterFile.toUri.toASCIIString,
-          "SPEC-requester-selection", "participant", "ExplicitHuman", "SPEC-requester-key", "entity:smworkflow.cli.goal_selection")
+          "SPEC-requester-selection", "participant", "ExplicitHuman", "SPEC-requester-key", "entity:smworkflow.cli.goal_selection", None)
         val preparedStart = publicCall("NativeWorkflowPreparationService", "prepareDelegateTaskStart",
           List(Property("input", startPrep, None), Property("preparationFormat", "legacy-full", None)),
           Vector("--input", json(startPrep), "--preparationFormat", "legacy-full"))

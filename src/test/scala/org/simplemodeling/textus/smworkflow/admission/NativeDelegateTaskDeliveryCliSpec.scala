@@ -80,7 +80,7 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
       val file = root.resolve("request.json")
       Files.writeString(file, json(request))
       val prepare = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
-        "selection", "participant", "ExplicitHuman", "key", "entity:smworkflow.cli.goal_selection")
+        "selection", "participant", "ExplicitHuman", "key", "entity:smworkflow.cli.goal_selection", None)
       val prepared = call("NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", json(prepare)))
       withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
       scenario.selectPreparedImport(prepared)
@@ -253,7 +253,7 @@ final class NativeDelegateTaskTwoChatCliSpec extends AnyWordSpec with Matchers w
     Files.writeString(file, material)
     _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(
       V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString, role + "-selection", "participant",
-        "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection"))))
+        "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection", existingChanges = None))))
   }
   private def _start(scenario: F.Scenario, input: V.DelegateTaskInput): V.DelegateTaskView = {
     val role = input.delegation.role
@@ -494,7 +494,7 @@ final class NativeDelegateTaskTwoChatCliSpec extends AnyWordSpec with Matchers w
       val answer = V.DelegateTaskSemanticContinuationInput(developing, description.target, "ReevaluateDelivery",
         "Admit the qualification for the unresolved conditions", "participant", direction,
         Vector(V.WorkflowArtifactReference("SPECIFICATION-OWNED-qualification", "1")),
-        Some(V.DelegateTaskDeliveryQualification(target.sourceCommit, target.sourceTree, conditions, Vector.empty, None)), Vector.empty)
+        Some(V.DelegateTaskDeliveryQualification(target.sourceCommit, target.sourceTree, conditions, Vector.empty, None, managementCompletion = None)), Vector.empty)
       def _resume_() = _call(destination, "DelegateTaskService", "resumeDelegateTaskSemanticContinuation", Vector("--input", _json(answer)))
       _resume_().exitCode should not be 0
       _evidence(destination, "semantic-continuation", description, answer, direction, "participant", Some("participant"))

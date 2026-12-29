@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 27, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -223,7 +223,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
     _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
-    initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace))
+    initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace),
+      closureInstallation = initial.goal.closureInstallation.map(_.copy(planOrdered = true)))
     binding <- session match {
       case None => Consequence.success(loaded._1 -> initialGoal.candidatePaths)
       case Some(identity) => for {
@@ -233,7 +234,9 @@ private[smworkflow] object StandardWorkflowRuntime {
         port <- GoalPhaseNativeWorkContinuation.bindC(initialGoal, catalog.definition)
         reviewinventory = Set(GoalPhaseRemainingPlanAdoption.describeOperation,
           GoalPhaseRemainingPlanAdoption.adoptionOperation)(request.operation)
-        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory,
+        registration <- if (reviewinventory) parameters.resolve(ThreeWorkflowRuntimeParameters.currentInventoryRegistration).map(_.value)
+          else Consequence.success(Option.empty[GoalPhaseRemainingPlanAdoption.InventoryRegistration])
+        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory, registration,
           earlierState = request.operation == GoalPhaseNativeRun.advanceOperation.operation)
       } yield selected
     }
@@ -245,6 +248,7 @@ private[smworkflow] object StandardWorkflowRuntime {
       def loadForCallC(identity: String, call: ActionCall.Core) = Consequence.success(loaded._2)
     }
     declaration = composition.goal.copy(managedValidationWorkspace = managed.map(_.workspace),
+      closureInstallation = composition.goal.closureInstallation.map(_.copy(planOrdered = true)),
       managedDevelopment = composition.goal.managedDevelopment.map(p =>
       loaded._4.filter(retained => retained.dependencyDelivery.nonEmpty || p.definition.edges.exists(edge =>
         p.dependencyWorkEdge.contains(edge.identity) && edge.provider.repository == retained.plan.repository))
@@ -283,10 +287,10 @@ private[smworkflow] object StandardWorkflowRuntime {
   private def goalProposalC(request: Request): Consequence[Option[GoalPhasePlanRevision.Proposal]] =
     if (request.operation == GoalPhaseRemainingPlanAdoption.describeOperation)
       NativeWorkflowOperationInput.valueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionInput](request, "input")
-        .flatMap(value => GoalPhasePlanRevision.fromPublicProposalC(Some(value.proposal)))
+        .flatMap(value => _goal_remaining_proposal_c(value.proposal))
     else if (request.operation == GoalPhaseRemainingPlanAdoption.adoptionOperation)
       NativeWorkflowOperationInput.valueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput](request, "input")
-        .flatMap(value => GoalPhasePlanRevision.fromPublicProposalC(Some(value.proposal)))
+        .flatMap(value => _goal_remaining_proposal_c(value.proposal))
     else Consequence.success(None)
 
   /** Without a Session record nothing shows which host owned it. Advance then belongs
@@ -299,6 +303,11 @@ private[smworkflow] object StandardWorkflowRuntime {
     instances <- storage.bindInstancesC()(using context)
     current <- instances.loadC(InstanceIdentity(session))(using context)
   } yield current.isEmpty
+
+  private def _goal_remaining_proposal_c(value: org.goldenport.record.Record):
+    Consequence[Option[GoalPhasePlanRevision.Proposal]] =
+    if (GoalPhaseStructuralReplan.selects(value)) Consequence.success(None)
+    else GoalPhasePlanRevision.fromPublicProposalC(Some(value))
 
   private def retainedGoalC(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
     definition: DefinitionBinding, session: String, core: ActionCall.Core): Consequence[GoalPhaseNativeRun.Payload] = for {
@@ -1069,7 +1078,7 @@ private[smworkflow] object StandardWorkflowRuntime {
     installation: Option[GoalPhaseNativeClosure.Installation],
     plan: GoalPhaseOrderedProgression.Plan
   ): Option[GoalPhaseNativeClosure.Installation] =
-    installation.map(value => value.copy(policy = stepClosurePolicy(plan)))
+    installation.map(value => if (value.planOrdered) value.copy(policy = stepClosurePolicy(plan)) else value)
 
   private[admission] def normalRepositoryValidation(programInputs: Option[RepositorySyncProgramImpact.Policy],
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None,

@@ -126,7 +126,7 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
       val file = root.resolve("scope-request.json")
       Files.writeString(file, _json(request))
       val preparation = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
-        "dispatch-scope-selection", "participant", "ExplicitHuman", "dispatch-scope-key", "entity:smworkflow.cli.goal_selection")
+        "dispatch-scope-selection", "participant", "ExplicitHuman", "dispatch-scope-key", "entity:smworkflow.cli.goal_selection", None)
       scenario.selectPreparedImport(_call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart",
         Vector("--input", _json(preparation))))
       val started = _call(scenario, "DelegateTaskService", "startDelegateTask", Vector("--input", _json(request),
@@ -211,7 +211,7 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
       val requestfile = scenario.root.resolve("delegate-request.json")
       Files.writeString(requestfile, _json(request))
       val startpreparation = V.WorkflowDelegateTaskStartPreparationInput(requestfile.toUri.toASCIIString,
-        "initial-selection", "participant", "ExplicitHuman", "initial-key", "entity:smworkflow.cli.goal_selection")
+        "initial-selection", "participant", "ExplicitHuman", "initial-key", "entity:smworkflow.cli.goal_selection", None)
 
       When("the installed public preparation reads the request and the fixture independently selects its passive import")
       val prepared = _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart",

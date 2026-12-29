@@ -117,6 +117,23 @@ final class GoalPhaseClosureRecoverySpec extends AnyWordSpec with Matchers with 
       R.choicesFor(ordinary) should not contain "CompletePartialCommit"
     }
 
+    "refuse a retained check that names a different historical closure ordinal" in {
+      Given("the original Closing input and its retained check and intent")
+      val (from, input, attempt) = _pending
+      val check = attempt.check.get
+      val intent = attempt.intent.get
+      val crossed = attempt.copy(check = Some(check.copy(payload = check.payload.copy(ordinal = 2))),
+        intent = Some(intent.copy(payload = intent.payload.copy(ordinal = 2))))
+
+      When("the attempt is reconciled using the ordinal from the Plan at Closing")
+      val original = K.reconcileAttemptsC(from, input, 1, Vector(attempt))
+      val invalid = K.reconcileAttemptsC(from, input, 1, Vector(crossed))
+
+      Then("the original is retained and a consistent pair with the wrong ordinal is refused")
+      take(original).pending shouldBe attempt.intent
+      invalid.isSuccess shouldBe false
+    }
+
     "preserve legacy v3 receipt bytes and distinguish absent execution observations from an actual failed result" in {
       Given("a legacy pending intent without a terminal summary and a separate actual-shaped failed summary")
       val (from, input, attempt) = _pending

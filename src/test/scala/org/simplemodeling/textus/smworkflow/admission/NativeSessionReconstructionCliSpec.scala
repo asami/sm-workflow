@@ -517,7 +517,7 @@ private[admission] abstract class NativeSessionReconstructionEpisodes(report: St
     protected def start(): Unit = {
       val input = _request.copy(delegation = _request.delegation.copy(role = "destination"))
       prepare("prepareDelegateTaskStart", V.WorkflowDelegateTaskStartPreparationInput(file("input", _json(input)),
-        _name + "-selection", "participant", "ExplicitHuman", _name + "-key", "entity:smworkflow.cli.goal_selection"))
+        _name + "-selection", "participant", "ExplicitHuman", _name + "-key", "entity:smworkflow.cli.goal_selection", existingChanges = None))
       session = begin("startDelegateTask", _name, input).business[V.DelegateTaskView].sessionId
     }
   }

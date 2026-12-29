@@ -572,6 +572,13 @@ selection and execution records. No implicit cross-edge/latest discovery occurs.
 pointing to the completed B publication; rollback explicitly selects the exact
 retained A publication. Each new execution gets a fresh input and typed SBT
 invocation. Existing input files and chosen dependency sets are never rewritten.
+After reading back verified Compile, the invocation may release its Cozy generator
+launch-request files from a consumer adapter directory it created. It derives
+only the launch-request filenames from the matching successful generator report
+and uses the admitted owner workspace's single-file delete operation. The raw
+report, child results, generator resolution audit and published artifacts remain
+available. Existing directories, failed builds and replays carry no disposal
+authority. Disposal outcomes are recorded separately from Compile evidence.
 `detachDevelopmentArtifact` requires the existing immutable selection, invokes
 ordinary typed Compile without scoped input, and retains the prior selection
 and actual process outcome. Status can report its retained `detached` outcome.

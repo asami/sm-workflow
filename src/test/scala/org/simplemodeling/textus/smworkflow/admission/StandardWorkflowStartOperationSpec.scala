@@ -15,17 +15,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import SplitPhaseExplicitPartitionFixture.take
 
-/** A managed host may have storage/process policy without pinning any Phase
-  * or Plan. Business selection below is specification input, not live Human
-  * evidence. Subject calls are the actual public Start/Advance Operations.
-  * @since   Oct. 27, 2026
-  *  version Nov. 28, 2026
-  * @version Dec. 12, 2026
-  */
-@org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers with GivenWhenThen
-    with ThreeWorkflowManagedRepositoryFixture {
+private[admission] trait StandardGoalPhaseHostFixture extends ThreeWorkflowManagedRepositoryFixture {
   override protected def standard_runtime: Boolean = true
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val descriptor = take(GenericSubsystemDescriptor.loadComponentArchive(Path.of("src/main/car").toAbsolutePath))
@@ -45,6 +35,19 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
       prior.replace("${" + key + "}", value) }).mapArray(_.map(expand)).mapObject(_.mapValues(expand))
     expand(template)
   }
+}
+
+/** A managed host may have storage/process policy without pinning any Phase
+  * or Plan. Business selection below is specification input, not live Human
+  * evidence. Subject calls are the actual public Start/Advance Operations.
+  * @since   Oct. 27, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 12, 2026
+  */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers with GivenWhenThen
+    with StandardGoalPhaseHostFixture {
   private def savedC(call: Setup, session: String): Consequence[GoalPhaseNativeRun.Payload] = for {
     catalog <- GoalPhaseRuntimeCatalog.loadC()
     storage <- WorkflowComponentStorage.bindC(ComponentCreate(call.core.component.get.subsystem.get, ComponentOrigin.Builtin),

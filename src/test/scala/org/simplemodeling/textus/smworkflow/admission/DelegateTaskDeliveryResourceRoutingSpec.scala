@@ -30,7 +30,7 @@ final class DelegateTaskDeliveryResourceRoutingSpec extends AnyWordSpec with Mat
       val path = s.root.resolve("requester-input.json")
       Files.writeString(path, json(request))
       val preparation = V.WorkflowDelegateTaskStartPreparationInput(path.toUri.toASCIIString,
-        "resource-requester-selection", "participant", "ExplicitHuman", "resource-requester-key", "entity:smworkflow.cli.goal_selection")
+        "resource-requester-selection", "participant", "ExplicitHuman", "resource-requester-key", "entity:smworkflow.cli.goal_selection", None)
       val prepared = s.callService("NativeWorkflowPreparationService", "prepareDelegateTaskStart",
         Vector("--input", json(preparation)))
       prepared.exitCode shouldBe 0

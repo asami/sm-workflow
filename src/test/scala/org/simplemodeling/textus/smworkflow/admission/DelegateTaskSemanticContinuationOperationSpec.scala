@@ -32,6 +32,38 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
   import StandaloneFixExecution as S
   import S.given
   private def _take[A](value: Consequence[A]): A = value.toOption.getOrElse(fail(s"Operation refused: $value"))
+
+  "Delivery management completion" should {
+    "admit only the exact originally owned regular Phase records" in {
+      Given("a separately admitted direct successor and two tracked Phase documents")
+      import org.goldenport.cncf.processexecution.{GitObjectId, GitPath, GitTreeChange}
+      val original = "a" * 40
+      val paths = Vector("docs/phase/plan.md", "docs/phase/progress.md")
+      val completion = DelegateTaskDeliveryContinuation.ManagementCompletion("b" * 40, "c" * 40, paths)
+      val before = Some(_take(GitObjectId.parseC("d" * 40)))
+      val after = Some(_take(GitObjectId.parseC("e" * 40)))
+      val changes = paths.map(path => GitTreeChange("100644", "100644", before, after, "M", _take(GitPath.parseC(path))))
+      val program = changes.head.copy(path = _take(GitPath.parseC("src/main/cozy/model.cml")))
+      val spec = changes.head.copy(path = _take(GitPath.parseC("docs/spec/acceptance.md")))
+
+      When("the continuation compares the actual selected delta and ownership")
+      val candidates = Vector(
+        (completion, paths, changes.reverse),
+        (completion, paths.take(1), changes),
+        (completion, paths, changes :+ program),
+        (completion.copy(paths = Vector(spec.path.value)), Vector(spec.path.value), Vector(spec)),
+        (completion, paths, Vector(changes.head.copy(newMode = "120000"), changes.last)),
+        (completion.copy(commit = original), paths, changes)
+      )
+      val admitted = candidates.map { (selected, owned, delta) =>
+        DelegateTaskDeliveryContinuation.managementChangesC(selected, original, owned, delta).isSuccess
+      }
+
+      Then("only the exact complete delta is admitted")
+      admitted shouldBe Vector(true, false, false, false, false, false)
+    }
+  }
+
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val git = TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",
       root.resolve("upstream.git").toString), kinds = TypedGitHostPlanFixture.observations ++ Vector(

@@ -100,8 +100,19 @@ authority remain separate from this Step acceptance.
 When a Step closed on a descendant of the preceding accepted tip, the next
 Step design uses that Step's actual committed tree. Native history binds the
 accepted candidate, its validation and review, and the commit that closed it.
-Before issuing a new design, the runtime checks the recorded Git parent chain
-and each intervening commit's delta. Disjoint regular-file changes qualify.
+Before issuing a new design, the runtime verifies the retained candidate
+ancestry against Git. It checks each intervening commit's full tree delta
+against its first parent, including the result of a merge. The first-parent
+chain must reach the preceding accepted tip. If the retained candidate proof
+reached that tip through a secondary parent, the runtime separately observes
+the bounded first-parent chain. Disjoint regular-file changes qualify.
+The runtime assesses the complete interval before permitting advisory design
+for readable history with protected changes. Advisory design requires the
+exact clean committed Step base. Each affected commit binds the actual first
+parent, changed paths and old and new blobs to the accepted closing commit.
+The normal Advance checks the protected history again before dispatching the
+adopted design. A refusal reports the first affected commit and the full number
+of affected paths and commits, including paths changed more than once.
 A separate commit can also record a document-backed Plan revision that the same
 Session formally adopted before capturing the accepted candidate. The commit
 must modify only its selected Phase document. The parent and child Plan blocks
@@ -116,8 +127,34 @@ regular file, and its Plan block must stay as it was, or stay absent. The Sessio
 retains its own Plan, so such an edit changes no requirement of the running
 Session. The Phase checklist stays protected.
 
-Other changes to a completed Step's owned paths or the selected documents,
-unsupported Git changes, and contradictions in the lineage stop issuance.
+Other changes to a completed Step's owned paths or the selected documents
+still stop implementation and renewed validation or repair. Unsupported Git
+changes and contradictions in the lineage also stop advisory design.
+
+Describe the outstanding effects with `describeGoalPhaseProtectedHistoryReview`
+after adopting the advisory design. The runtime checks the clean committed
+base and returns every affected first-parent delta, the exact protected paths,
+and a StandaloneFix review input linked to the native Phase Session and
+frontier revision. The review
+checks the current immutable candidate, adopted requirements, and prior
+acceptance evidence. It uses the host's registered Compile and focused
+TestOnly and independently evaluates every returned review condition.
+
+`adoptGoalPhaseProtectedHistoryReview` accepts the Phase Session and completed native review Session identifiers.
+It uses the review’s native source reference, participant, scope, actual
+reviewed commit and tree, required successful checks and accepted conditions. An external report
+cannot replace that result. The runtime retains the qualification in the Phase
+history without reopening accepted Steps. Ordinary Advance compares actual
+current effects against the recorded qualification before dispatch; any
+additional effects or changed requirements require a new review.
+The same qualification covers an exact current-Step file inventory append
+when the adopted Plan preserves every other value and the protected effects
+still match. Later edits to that file follow the current Step's ordinary
+validation and review.
+Replay uses the admitted qualification in the native Phase history. Existing
+qualifications read through the same native references and ignore the older
+result digest. A completed review prepared under the earlier format retains
+its native Phase frontier reference and can be adopted through the same route.
 
 Earlier results remain attached to the candidates they actually qualified.
 The next Step receives the current accepted base and uses its own required

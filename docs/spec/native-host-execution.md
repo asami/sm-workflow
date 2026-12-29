@@ -743,6 +743,17 @@ one explicit outer Advance. Changed routing, rejection or uncertainty stops with
 raw outputs preserved and no replay. See the
 [installed finite caller contract](native-goal-command-task.md).
 
+An issued GoalPhase `ReviewStep` or `ReviewPhase` uses `complete` with
+`--review-provenance`, a JSON file containing the actual host `issuer`,
+`occurredAt` and admitted dotted `collection`. The submission supplies the
+independent reviewer's `resultReference` and `executionEvidence`. The caller
+projects the retained result, passes that same result and issued work to
+`prepareEvidence`, and attaches the importer to Submit. When preparation
+returns a retained reference, `readPreparedImport` supplies the importer.
+Only the review Submit receives the importer configuration. Missing provenance
+or failed preparation stops before Submit. The runtime admits the evidence
+against the actual candidate and review target.
+
 The same finite `complete` action accepts the ordinary Goal Human pair
 `submitGoalPhaseOrderedDecision` / `GoalPhaseOrderedDecisionAnswer` only under
 the retained `GoalPhase` Session. This branch requires an explicit existing
@@ -2693,14 +2704,17 @@ already does. No other helper action gains Resource result transport.
 
 Keep ordinary sm-workflow [tasks](native-goal-command-task.md), logs and
 validation evidence in the development checkout's `target/`. The task root is
-`<development-checkout>/target/sm-workflow/tasks`. On completion, copy the
-minimum evidence needed for later decisions or comparisons to
-`~/backup/work.d/YYYY/MM/`. For performance work, keep the baseline,
-measurement conditions, results and log excerpts useful for comparison or
-diagnosis. Keep raw data when needed for verification or reanalysis.
-Verify the saved evidence is readable, then remove the
-completed work's unused task directory. The year/month directory is the
-cleanup unit for `work.d`.
+`<development-checkout>/target/sm-workflow/tasks`. Keep the runtime's retained
+references readable for evidence, recovery and downstream work. The owning
+runtime determines which completed scratch it can release after evidence is
+secured and all consumers have finished. A caller may release only its own
+independent scratch under its execution policy. Completion alone gives the
+caller no authority to remove a managed task directory.
+
+Keep archived inspection material under `~/backup/work.d/YYYY/MM/` when
+needed. For performance work, retain the baseline, measurement conditions
+and the results needed for later comparison. Verify the archive is readable.
+The year/month directory is the cleanup unit for `work.d`.
 
 The current public caller returns compact control summaries and exact owner
 references. Follow [Workflow response references](workflow-response-artifact-references.md)

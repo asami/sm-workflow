@@ -277,6 +277,75 @@ class NativeHostProgressionSpecification(unittest.TestCase):
                 self.assertFalse((output / "response.json").exists())
                 self.assertEqual(list((output / "advance").iterdir()), [])
 
+    def test_retained_goal_review_imports_evidence_for_the_projected_result_before_submit(self):
+        # Given an independently completed review of the exact retained work.
+        output = self.output()
+        _result, projection = self.retained_goal(output, "resource")
+        detail = json.loads(self.request.read_text())
+        detail["response"]["work"] = {"kind": "ReviewStep", "review": {"review_context": {"fixture": True}}}
+        self.save(self.request, detail)
+        supplied = json.loads(self.submission.read_text())
+        result = {"outcome": "repair", "summary": "Fixture independent review",
+                  "findings": ["An assigned result omitted its disposition"]}
+        projection["result_json"] = json.dumps(result)
+        self.save(self.root / "worker-result.json", result)
+        provenance = {"issuer": "fixture-host", "occurredAt": "2026-12-26T10:00:00Z",
+                      "collection": "entity:smworkflow.cli.external_evidence"}
+        source = self.root / "review-provenance.json"
+        self.save(source, provenance)
+        reference = {"schemaVersion": "sm-workflow.prepared-import.v1", "operation": "prepareEvidence"}
+        prepared = {"status": "prepared", "retainedImport": reference}
+        importer = {"datastore": [{"collection": provenance["collection"]}]}
+
+        # When the ordinary complete caller submits the result and advances.
+        responses = [projection, prepared, importer, self.submit_response(), self.advance_response()]
+        status, _observed, diagnostic, calls, _native = self.call(
+            output, responses, argv=self.args(output) + ["--review-provenance", str(source)])
+
+        # Then preparation and submission use the exact same review result and evidence.
+        self.assertEqual(status, 0, diagnostic)
+        self.assertEqual([call[1].rsplit(".", 1)[-1] for call in calls],
+                         ["projectSemanticWorkResult", "prepareEvidence", "readPreparedImport",
+                          GOAL_PAIR[0], "advanceGoalPhase"])
+        prepared_input = json.loads(calls[1][3])
+        expected_result = (output / "projection/public-result.json").as_uri()
+        self.assertEqual(prepared_input,
+                         dict(provenance, family="GoalPhase", kind="review", request=detail["reference"]["resource"],
+                              result=expected_result, reference=(output / "preparation/resultReference.json").as_uri(),
+                              executionEvidence=(output / "preparation/executionEvidence.json").as_uri()))
+        for field in ("resultReference", "executionEvidence"):
+            self.assertEqual(json.loads((output / "preparation" / (field + ".json")).read_text()), supplied[field])
+        self.assertEqual(json.loads(calls[2][3]), reference)
+        self.assertIn("--textus.import.data.file=" + str(output / "preparation/detail/response.json"), calls[3])
+        self.assertEqual(calls[3][calls[3].index("--resultResource") + 1], expected_result)
+        self.assertEqual(json.loads((output / "projection/public-result.json").read_text()), result)
+        self.assertFalse(any(arg.startswith("--textus.import.data.file=") for arg in calls[4]))
+
+    def test_retained_goal_review_stops_before_submit_without_host_evidence(self):
+        # Given issued phase review work and a result.
+        output = self.output()
+        _result, projection = self.retained_goal(output, "resource")
+        detail = json.loads(self.request.read_text())
+        detail["response"]["work"] = {"kind": "ReviewPhase"}
+        self.save(self.request, detail)
+        source = self.root / "review-provenance.json"
+        self.save(source, {"issuer": "fixture-host", "occurredAt": "2026-12-26T10:00:00Z",
+                           "collection": "entity:smworkflow.cli.external_evidence"})
+
+        # When the host handoff is missing or native preparation rejects it.
+        missing = self.call(output, [])
+        retry_output = self.output()
+        failed = self.call(retry_output, [projection, {"status": "setup-required"}],
+                           argv=self.args(retry_output) + ["--review-provenance", str(source)])
+
+        # Then neither attempt submits or advances, and the actual gap is reported.
+        self.assertNotEqual(missing[0], 0)
+        self.assertIn("review completion requires review-provenance", missing[2])
+        self.assertEqual(missing[3], [])
+        self.assertNotEqual(failed[0], 0)
+        self.assertEqual([call[1].rsplit(".", 1)[-1] for call in failed[3]],
+                         ["projectSemanticWorkResult", "prepareEvidence"])
+
     def test_retained_goal_projection_keeps_accepted_submit_when_advance_fails(self):
         for failure in ("transport", "disconnected", "nonzero"):
             with self.subTest(failure=failure):

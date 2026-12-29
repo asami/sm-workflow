@@ -53,6 +53,7 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
       "describeGoalPhaseClosureRecovery", "recoverGoalPhaseClosure",
       "describeGoalPhaseSourceHistoryRecovery", "recoverGoalPhaseSourceHistory",
       "describeGoalPhaseSourceHistoryNormalization", "adoptGoalPhaseSourceHistoryNormalization",
+      "describeGoalPhaseProtectedHistoryReview", "adoptGoalPhaseProtectedHistoryReview",
       "describeGoalPhaseCandidateRecovery", "recoverGoalPhaseCandidate",
       "describeGoalPhaseWholePhaseCandidateRecovery", "recoverGoalPhaseWholePhaseCandidate",
       "describeGoalPhaseCandidateObservationContinuation", "continueGoalPhaseCandidateObservation",

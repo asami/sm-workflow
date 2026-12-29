@@ -14,6 +14,10 @@ Plan: [Phase 7.2](phase-7.2.md).
 - [ ] Before removal recheck the exact worktree's identity, remote inclusion, cleanliness and absence of active or resumable references. Unpublished later commits, dirty/untracked user files, active work, pinned references, other branches, clones and mismatched targets are protected. Use normal, non-forced Git worktree removal and retain delivery/validation evidence.
 - [ ] Sync success and retirement outcome are separately visible. A failed removal retains intent and a reason without undoing a verified sync or closing another worktree.
 
+- [ ] P72-02 — Compare predicted and actual release for a fixture with ignored
+      build output. Retain ignored user files, unmarked session candidates and
+      active worktrees. Verify a repeated report cannot trigger another push.
+
 ## P72-03 — Deferred recovery and installed qualification
 
 - [ ] Automatic sync failure, conflict, deferred or unknown outcome leaves both worktree and intent intact. A later authorized manual RepositorySync for that same binding verifies success and triggers automatic retirement, without reopening the Phase or requiring a new deletion instruction.

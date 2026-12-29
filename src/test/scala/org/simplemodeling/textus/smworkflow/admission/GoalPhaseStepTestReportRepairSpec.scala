@@ -12,6 +12,7 @@ import org.scalatest.GivenWhenThen
 import GoalPhaseStepTestReportRepair as A
 import GoalPhaseOrderedProgression as O
 import GoalPhaseNativeValidation as V
+import GoalPhaseReviewFollowup.given
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Specification-owned native shapes, not process execution or live authority.
@@ -104,6 +105,47 @@ private[admission] object GoalPhaseStepTestReportRepairFixture {
 final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import GoalPhaseStepTestReportRepairFixture.*
   "Terminated Step test-report repair" should {
+    "require the exact fixed program and complete zero counts on the retained Step candidate" in {
+      Given("a fixed supplemental Step TestOnly after successful required checks")
+      val f = fixture(reason = "ZeroTests", supplemental = true)
+      val program = GoalPhaseReleaseFocusedTests.Program(2, "fixture-fixed-suite", Vector("fixture.ModelSpec"))
+      val check = GoalPhaseReviewFollowup.check(program)
+      val initial = f.validation.payload
+      val target = initial.qualification.get.target.copy(policyIdentity = "review-followup-test-only",
+        hostPlan = Json.obj("schema" -> "sm-workflow.review-followup-programs.v1".asJson, "programs" -> Vector(program).asJson).noSpaces,
+        supplemental = Vector(check))
+      val report = "[info] Run completed in 3 milliseconds.\n[info] Total number of tests run: 0\n" +
+        "[info] Suites: completed 0, aborted 0\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0\n" +
+        "[info] No tests were executed.\n"
+      def _capture_(value: String) = {
+        val bytes = value.getBytes(UTF_8).toVector
+        ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      }
+      val original = receipt(check, true, "ZeroTests")
+      val process = original.processObservation.get.copy(stdout = _capture_(report), safeProgramIdentity = program.identity)
+      val result = original.copy(stdout = report, processObservation = Some(process))
+      val validation = initial.copy(selected = checks.take(1) :+ check, receipts = initial.receipts.take(1) :+ result,
+        qualification = Some(GoalPhaseQualification.Selection(target)))
+      def _select_(value: V.Payload) = f.copy(validation = f.validation.copy(payload = value)).selectC
+      def _with_process_(actual: Option[ProcessExecutionResult]) = validation.copy(receipts =
+        validation.receipts.init :+ result.copy(processObservation = actual))
+
+      When("the Step selects report repair from the exact fixed failed check")
+      val accepted = take(_select_(validation)).get
+      Then("the admitted result preserves ZeroTests and rejects crossed or incomplete observations")
+      accepted.reportReason shouldBe "ZeroTests"
+      A.codec.decode(A.codec.encode(A.payload(accepted))) shouldBe Right(A.payload(accepted))
+      val alternatives = Vector(
+        _with_process_(None),
+        _with_process_(Some(process.copy(safeProgramIdentity = "fixture-other-suite"))),
+        _with_process_(Some(process.copy(stdout = _capture_("[info] No tests were executed.\n")))),
+        _with_process_(Some(process.copy(stdout = _capture_("[info] OtherSpec:\n" + report)))),
+        _with_process_(Some(process.copy(stdout = process.stdout.copy(truncated = true)))),
+        _with_process_(Some(process.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed))),
+        validation.copy(candidate = base, qualification = Some(GoalPhaseQualification.Selection(target.copy(candidate = base)))))
+      alternatives.foreach(value => _select_(value).toOption.flatten shouldBe None)
+    }
+
     "reserve one repair for complete SuiteMismatch while preserving the successful prefix and exact selected checks" in {
       Given("specification-owned complete exited-zero SuiteMismatch facts after a successful Compile")
       val f = fixture(reason = "SuiteMismatch")

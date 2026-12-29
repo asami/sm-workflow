@@ -1740,6 +1740,41 @@ OperationResult
 |------+------|--------------|
 | sessionId | string | 1 |
 
+## GoalPhaseProtectedHistoryReviewDescriptionInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+
+## GoalPhaseProtectedHistoryReviewDescriptionResult
+
+### EXTENDS
+
+OperationResult
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| target | record | 1 |
+| reviewInput | string | 1 |
+
+## GoalPhaseProtectedHistoryReviewAdoptionInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| reviewSessionId | string | 1 |
+
 ## GoalPhaseStepReviewDescriptionResult
 
 ### EXTENDS
@@ -4229,6 +4264,14 @@ operation = GoalPhaseService.describeGoalPhaseStepReview
 
 operation = GoalPhaseService.requestGoalPhaseStepReview
 
+#### describeGoalPhaseProtectedHistoryReview
+
+operation = GoalPhaseService.describeGoalPhaseProtectedHistoryReview
+
+#### adoptGoalPhaseProtectedHistoryReview
+
+operation = GoalPhaseService.adoptGoalPhaseProtectedHistoryReview
+
 #### describeGoalPhaseRepairPolicy
 
 operation = GoalPhaseService.describeGoalPhaseRepairPolicy
@@ -4279,6 +4322,11 @@ to = Implementation
 on = ordered-plan-selected
 
 #### Implementation
+
+##### TRANSITION
+
+to = Implementation
+on = protected-history-review-adopted
 
 ##### TRANSITION
 
@@ -9726,6 +9774,62 @@ GoalPhaseStepReviewRequestInput
 ###### TYPE
 
 GoalPhaseStepReviewRequestResult
+
+#### describeGoalPhaseProtectedHistoryReview
+
+##### DESCRIPTION
+
+Describe the exact committed candidate and outstanding protected first-parent effects of an active unissued Step with adopted design. Return the native target and StandaloneFix input for independent code review. This views native history and Git without granting or launching work.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseProtectedHistoryReviewDescriptionInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseProtectedHistoryReviewDescriptionInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseProtectedHistoryReviewDescriptionResult
+
+#### adoptGoalPhaseProtectedHistoryReview
+
+##### DESCRIPTION
+
+Qualify the exact outstanding protected history from a completed independent native StandaloneFix review bound to the GoalPhase frontier and actual reviewed commit and tree. Require the selected passing checks and every scoped review condition. Preserve accepted Step receipts and repair accounting. Ordinary Advance retains its normal implementation authority.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseProtectedHistoryReviewAdoptionInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseProtectedHistoryReviewAdoptionInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseAdvanceResult
 
 #### describeGoalPhaseCompletionPolicy
 
@@ -17611,6 +17715,7 @@ GoalPhaseDiagnosticInformationResult
 ##### DESCRIPTION
 
 Start an idempotent single-repository Task for the selected participant, owned paths and development objective. Native WorkOrder, managed validation, conditional independent review and a typed selected local commit own later completion.
+For an unstarted destination, existingChanges separately adopts the exact authorized dirty paths without writing the index or worktree. The retained Human selection must include the same input.
 
 ##### TYPE
 
@@ -17631,6 +17736,7 @@ DelegateTaskInput
 | participant | string | 1 |
 | idempotencyKey | string | 1 |
 | sessionId | string | ? |
+| existingChanges | DelegateTaskExistingChanges | ? |
 
 ##### OUTPUT
 
@@ -18026,6 +18132,16 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | origin | string | 1 |
 | idempotencyKey | string | 1 |
 | selectionCollection | string | 1 |
+| existingChanges | DelegateTaskExistingChanges | ? |
+
+## DelegateTaskExistingChanges
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| paths | string | + |
+| authorization | WorkflowArtifactReference | 1 |
 
 
 # VALUE
@@ -18647,6 +18763,17 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | conditionIds | string | + |
 | artifactCoordinates | string | * |
 | artifactSha256 | string | ? |
+| managementCompletion | DelegateTaskManagementCompletion | ? |
+
+## DelegateTaskManagementCompletion
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| commit | string | 1 |
+| tree | string | 1 |
+| paths | string | + |
 
 ## DelegateTaskReviewContinuationDescriptionInput
 

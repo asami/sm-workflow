@@ -45,6 +45,21 @@ private[smworkflow] object DelegateTask {
   private given Decoder[ContextReference] = deriveDecoder
   given Encoder[Blocker] = deriveEncoder
   given Decoder[Blocker] = deriveDecoder
+
+  final case class ExistingChanges(paths: Vector[String], authorization: ContextReference) derives io.circe.Codec.AsObject
+
+  def existingChangesC(value: V.DelegateTaskExistingChanges, input: S.Input): Consequence[ExistingChanges] = {
+    val paths = value.paths.toVector
+    val authorization = ContextReference(value.authorization.identity, value.authorization.revision)
+    if (input.delegation.exists(c => c.role == "destination" && c.providerPhase.isEmpty) &&
+        paths.distinct == paths && paths.forall(p => GoalPhasePurposeRepair.path(p) && S.permitted(p, input)) &&
+        reference(authorization))
+      Consequence.success(ExistingChanges(paths, authorization))
+    else invalid("Existing changes require an attributable destination selection within the permitted owned paths")
+  }
+
+  def selectedStartInput(input: S.Input, existingChanges: Option[ExistingChanges]): Json =
+    existingChanges.fold(input.asJson)(value => input.asJson.mapObject(_.add("existingChanges", value.asJson)))
   given Encoder[ArtifactSelection] = deriveEncoder
   given Decoder[ArtifactSelection] = deriveDecoder
   given Encoder[Contract] = deriveEncoder[Contract].mapJson(_.mapObject(_.filter {

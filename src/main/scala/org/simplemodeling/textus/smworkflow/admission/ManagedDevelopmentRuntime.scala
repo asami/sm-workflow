@@ -3,6 +3,7 @@ package org.simplemodeling.textus.smworkflow.admission
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.security.MessageDigest
+import scala.util.Try
 import scala.util.control.NonFatal
 import cats.free.Free
 import io.circe.Json
@@ -768,7 +769,9 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     provider <- roots.get(edge.provider.workspace).map(Consequence.success)
       .getOrElse(invalid("managed provider workspace is absent"))
     result <- useRegisteredWorktreeC(core, Some(policy), provider, "managed:" + input.requestIdentity) { bound =>
-      ManagedDevelopment.runC(operation, policy.definition, input, new NativePort(bound, policy, roots))
+      val port = new NativePort(bound, policy, roots)
+      ManagedDevelopment.runC(operation, policy.definition, input, port)
+        .flatMap(port.releaseCompileScratchC(edge, input, _))
     }(value => Set("published", "selected-unverified", "verified", "adopted", "detached", "pruned").contains(value.status))
   } yield result
 
@@ -1026,6 +1029,8 @@ private[smworkflow] object ManagedDevelopmentRuntime {
   private final class NativePort(core: ActionCall.Core, policy: Policy, roots: Map[String, String]) extends Port {
     val participant = SecuritySubject.from(core.executionContext.security).subjectId
     private val d = policy.definition
+    // A replay can read a completed result, but it cannot acquire this invocation's scratch.
+    private var _fresh_consumer_input = Option.empty[Input]
     private def storageC(key: String) = EntityCollectionId.parse(policy.collection).flatMap { id =>
       ComponentRecordStorage.bindForCallC(core, policy.storeName, DataStore.CollectionId.EntityStore(id), DataStore.StringEntryId(key))
     }
@@ -1048,14 +1053,16 @@ private[smworkflow] object ManagedDevelopmentRuntime {
       text <- value.text.map(Consequence.success).getOrElse(invalid("required adapter output is unavailable: " + path))
       json <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).fold(e => invalid(e.message), Consequence.success)
     } yield json
-    private def directoryC(path: String): Consequence[Unit] = path.split('/').scanLeft("")((p, n) =>
-      if (p.isEmpty) n else p + "/" + n).tail.foldLeft(Consequence.unit) { (prior, name) => for {
+    private def directoryC(path: String): Consequence[FilePrepareDirectoryOutcome] = path.split('/').scanLeft("")((p, n) =>
+      if (p.isEmpty) n else p + "/" + n).tail.foldLeft(
+      Consequence.success[FilePrepareDirectoryOutcome](FilePrepareDirectoryOutcome.AlreadyPresent)) { (prior, name) => for {
         _ <- prior
         target <- ownerC
         path <- pathC(name)
         actual <- WorkflowFileExecution.prepareDirectoryC(core, target, path)
-        _ <- if (actual.outcome != FilePrepareDirectoryOutcome.Conflict) Consequence.unit else invalid("resource directory conflict")
-      } yield () }
+        _ <- if (actual.target == target && actual.path == path && actual.outcome != FilePrepareDirectoryOutcome.Conflict)
+          Consequence.unit else invalid("resource directory conflict")
+      } yield actual.outcome }
     private def folder(e: Edge, input: Input, producer: Boolean): String =
       "inputs/" + e.identity + "/" + (if (producer) "producer" else "consumer") + "/" + input.requestIdentity
     private def resultPath(e: Edge, input: Input, producer: Boolean): String = folder(e, input, producer) + "/result.json"
@@ -1091,7 +1098,7 @@ private[smworkflow] object ManagedDevelopmentRuntime {
       owner <- rootC(d.ownerWorkspace)
       workspace = if (selected.isEmpty) e.provider.workspace else e.consumer.workspace
       build <- rootC(workspace)
-      _ <- directoryC(folder(e, input, selected.isEmpty))
+      directory <- directoryC(folder(e, input, selected.isEmpty))
       _ <- directoryC(d.repository)
       _ <- directoryC(d.staging)
       envelope = executionInput(d, e, input, owner, build, selected, absolute(owner, resultPath(e, input, selected.isEmpty)))
@@ -1109,7 +1116,52 @@ private[smworkflow] object ManagedDevelopmentRuntime {
       sbtTarget = SbtTarget(buildId, scopedInput = Some(scoped))
       operation = if (selected.isEmpty) SbtOperation.ScopedPublish else SbtOperation.Compile
       actual <- new ExecutionCall(core).runC(sbtTarget, operation)
+      _ = actual match {
+        case SbtExecutionAttempt.Observed(result) if result.target == sbtTarget && result.operation == SbtOperation.Compile &&
+          result.outcome == SbtExecutionOutcome.Succeeded && result.processResult.termination == ProcessExecutionTermination.Exited(0) &&
+          directory == FilePrepareDirectoryOutcome.Created && selected.exists(_.edge.batch.exists(_.generator.nonEmpty)) =>
+          _fresh_consumer_input = Some(input)
+        case _ => ()
+      }
     } yield attempt(actual, sbtTarget, operation)
+
+    def releaseCompileScratchC(edge: Edge, input: Input, result: Result): Consequence[Result] = {
+      if (!_fresh_consumer_input.contains(input) || result.status != "verified") Consequence.success(result)
+      else {
+        _fresh_consumer_input = None
+        loadC(key(d, edge, "compile-result", input.requestIdentity)).recoverWith(_ => Consequence.success(None)).flatMap {
+          case Some(saved) if saved.equals(result.asJson) => _release_compile_scratch_c(edge, input, result)
+          case _ => Consequence.success(result)
+        }
+      }
+    }
+
+    private def _release_compile_scratch_c(edge: Edge, input: Input, result: Result): Consequence[Result] = {
+      val relative = folder(edge, input, false)
+      val owner = Path.of(roots(d.ownerWorkspace)).normalize()
+      val scratch = owner.resolve(relative)
+      val conflicts = roots.valuesIterator.exists(root => Path.of(root).normalize().startsWith(scratch)) ||
+        Vector(d.repository, d.staging).map(owner.resolve(_)).exists(path => scratch.startsWith(path) || path.startsWith(scratch))
+      val leaves = if (conflicts) Vector.empty else generatorRequestLeaves(result.detail.hcursor.downField("resolution").focus
+        .getOrElse(Json.Null), d.ownerWorkspace, resultPath(edge, input, false), input.selection,
+        Path.of(roots(edge.consumer.workspace)).normalize())
+      val released = leaves.foldLeft(Consequence.success(Vector.empty[DeleteObservation])) { (prior, leaf) =>
+        prior.flatMap { observations =>
+          val path = relative + "/" + leaf
+          deleteC(path).recoverWith(_ => Consequence.success("Failed"))
+            .map(outcome => observations :+ DeleteObservation(path, outcome))
+        }
+      }
+      released.flatMap { observations =>
+        val held = observations.isEmpty || observations.exists(entry => entry.outcome != "Deleted" && entry.outcome != "Absent")
+        val receipt = Json.obj("workspace" -> d.ownerWorkspace.asJson, "requestIdentity" -> input.requestIdentity.asJson,
+          "observations" -> observations.asJson, "held" -> held.asJson)
+        val response = result.copy(detail = result.detail.mapObject(_.add("scratchRelease", receipt)))
+        createC(key(d, edge, "compile-scratch-release", input.requestIdentity), receipt).map(_ => response)
+          .recoverWith(error => Consequence.success(response.copy(detail = response.detail.mapObject(
+            _.add("scratchReleaseRecordError", error.show.asJson)))))
+      }
+    }
 
     override def detachC(e: Edge, input: Input): Consequence[Execution] = for {
       // A distinct invocation without scoped input actually drops the selection.
@@ -1245,6 +1297,27 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes.toArray).map(b => f"${b & 0xff}%02x").mkString
     compact.mapObject(_.add("rawReport", Json.obj("workspace" -> owner.asJson, "path" -> path.asJson,
       "byteCount" -> bytes.size.asJson, "sha256" -> sha256.asJson)))
+  }
+
+  /** Cozy's successful child generation report identifies the invocations by
+    * order. Derive literal scratch leaves, never deletion paths from the DTO. */
+  private[admission] def generatorRequestLeaves(report: Json, owner: String, resultPath: String,
+    selection: String, build: Path): Vector[String] = {
+    val generation = report.hcursor.downField("generation")
+    val raw = report.hcursor.downField("rawReport")
+    val matched = for {
+      paths <- generation.get[Vector[String]]("results").toOption.filter(p => p.nonEmpty && p.size <= 128)
+      observations <- generation.get[Vector[Json]]("observations").toOption if observations.size == paths.size
+      if build.isAbsolute && id(selection) && generation.get[String]("outcome").contains("generated") &&
+        raw.get[String]("workspace").contains(owner) && raw.get[String]("path").contains(resultPath)
+      runs = Vector.tabulate(paths.size)(index => s"run-$index.json")
+      if paths.zip(observations).zip(runs).forall { case ((path, observation), run) =>
+        observation.hcursor.get[String]("path").contains(path) && observation.hcursor.get[String]("outcome").contains("generated") &&
+          Try(Path.of(path)).toOption.exists(p => p.isAbsolute && p.normalize().equals(p) && p.startsWith(build) &&
+            p.endsWith(Path.of("sbt-cozy", "development-results", selection, run)))
+      }
+    } yield runs.map(run => "result.json." + run + ".generator-request.json")
+    matched.getOrElse(Vector.empty)
   }
 
   /** Convert admitted v1/v2/v3 metadata into literal owned filenames. Absolute

@@ -267,6 +267,28 @@ and estimated bytes. Record removals, skips, failures and observed free-space
 change separately. A partial cleanup must be retryable without replaying work,
 changing the recorded result or reopening a completed Phase.
 
+Exercise nested validation checkouts containing source/target, duplicate
+ScalaDoc output, suite work directories and session candidates. Separate
+durable evidence from copies even when both historically lived under tasks.
+Register nested outputs once and preserve references across retries. Test
+fixtures must release their own data even outside a workflow. For managed
+session candidates consult their actual lifecycle owner. Only temporary
+dependency worktrees with explicit retirement intent enter Phase 7.2.
+Report storage per owner and distinguish peak usage from residual growth.
+
+### First managed build output
+
+Scoped consumer Compile creates a private adapter input directory for each
+request. The CNCF File creation result establishes whether this invocation
+created that directory. After the exact Compile exits successfully and sm-workflow
+reads back its stored verified result, release the Cozy child generator launch requests
+listed by the matching generation evidence. The raw Compile report, child
+results, generator resolution audit, generated Scala, worktrees and published
+artifacts remain available. The completion response reports each deletion or
+hold separately from the build result. Existing directories and interrupted,
+failed or unverified builds retain their files. Other build outputs still require
+an explicit ownership and retention contract.
+
 ## P22-20 — Workflow State Integrity
 
 Make invalid input correctable without damaging the last valid workflow
@@ -649,6 +671,44 @@ What is missing are runs on an installed build:
 - the complete chain after a refused `Future` import and after timeouts;
 - an interruption after a collection and one after an edit, each followed by an ordinary Advance;
 - the single causes of the 29 unclassified exits of December 12 to 18, 2026.
+
+## P22-30 — Continue repair diagnosis without a Human decision
+
+The reference case is a RepairStep owning two documentation files. A test
+outside that inventory failed and a diagnostic selection returned 403.
+Neither observation identified a necessary edit or a choice for the Human.
+A plain `decision-needed` submission nevertheless opened an ordinary Human
+frontier. Preserve that historical result and any outstanding decision.
+
+1. Add a typed internal `diagnosis-needed` continuation to the existing
+   GoalPhase repair path. Bind it to the issued assignment, candidate,
+   failed check, issue identities, available evidence and specific missing
+   observation. Align native program repair prompts, result schemas, decoders,
+   delegated handoffs and submission routing. Replace the binary instruction
+   in `GoalPhaseNativeProgramRepair` that treats insufficient granted files
+   alone as a reason to request a decision. Keep the current contract for
+   older callers. Never reinterpret a genuine Human request as diagnosis.
+2. Classify the missing evidence before persisting a Human frontier. Reuse
+   retained validation diagnostics, `resolveGoalPhaseDiagnosticInformation`
+   and authorized Evidence reads for the exact attempt. Preserve denials,
+   missing coverage and uncertainty. A 403 is not evidence of its own cause.
+   Enforce read permissions independently of edit scope. Never retry a
+   forbidden selection through another route.
+3. Return new evidence to the same repair. No new repair attempt, charge
+   against the repair limit, validation replay, issue closure or Human
+   question follows from diagnosis alone. Deduplicate repeated observations
+   across restart. If no permitted evidence can advance the hypothesis,
+   surface a typed diagnostic or configuration blocker with the missing
+   evidence and a resume condition. Wait for a relevant change without
+   spinning or requesting a generic approval.
+4. Keep the original candidate, required checks, independent review and
+   convergence controls. Route proven missing edit paths through
+   [P22-21](#p22-21--automatic-plan-scope-adjustment). Preserve its structured
+   proposal semantics, including automatic adoption where eligible. Keep
+   actual changes of authority or acceptance and exhausted repair limits
+   on their existing decision routes. Apply [P22-20](#p22-20--workflow-state-integrity)
+   before committing transitions. An unanswered Human choice still requires
+   genuine direction. Resumption alone grants no extra rights.
 
 ## Delivery method
 

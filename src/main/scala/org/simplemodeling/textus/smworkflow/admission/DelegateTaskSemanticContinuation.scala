@@ -521,11 +521,11 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
             _ <- if (host.root == payload.root && host.branch == payload.branch &&
               host.repository == payload.state.input.repositoryIdentity) Consequence.unit
               else N.invalid("Delivery continuation crosses the original source boundary")
-            _ <- N._delivery_fresh_c(payload, core)
             references = Vector(target.resultReference, admission.reference) ++ admission.upstream
             next = payload.copy(state = payload.state.copy(stage = "DeliveryAcceptance",
               evidenceReferences = (payload.state.evidenceReferences ++ references).distinct),
               deliveryContinuations = Some(prior :+ admission))
+            _ <- N._delivery_fresh_c(next, core)
             _ <- N.saveC(host, storage, current, next, core)
           } yield D.output(target, "resumed-awaiting-advance", "Ordinary Advance issues a fresh read-only DeliveryAcceptance")
       } yield response

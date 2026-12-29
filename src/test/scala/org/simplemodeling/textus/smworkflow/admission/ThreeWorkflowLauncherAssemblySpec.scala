@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import org.goldenport.Consequence
 import java.nio.file.{Files, Path}
+import java.util.Comparator
 import org.goldenport.cncf.component.{ComponentCreate, ComponentDescriptor, ComponentInstanceMetadata, ComponentOrigin}
 import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterKey}
 import org.goldenport.cncf.context.ExecutionContext
@@ -17,6 +18,7 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.goldenport.protocol.{Property, Request}
 import org.simplemodeling.textus.smworkflow.value as V
 import SplitPhaseExplicitPartitionFixture.take
+import scala.util.Using
 
 /**
  * @since   Oct.  6, 2026
@@ -106,6 +108,10 @@ final class ThreeWorkflowLauncherAssemblySpec extends AnyWordSpec with Matchers 
           Then("the real native result boundary refuses the unissued completion")
           refused.isSuccess shouldBe false
           refused.toString should include("result session has no pending assignment")
+        }
+        // The runtime has closed. Keep failed fixtures for diagnosis and release successful ones.
+        Using.resource(Files.walk(root)) { paths =>
+          paths.sorted(Comparator.reverseOrder[Path]()).forEach(path => Files.delete(path))
         }
       }
     }

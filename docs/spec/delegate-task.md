@@ -365,6 +365,18 @@ independently admitted Human direction binds those references to the recorded
 judgment and publication. The evidence issuer verifies the semantics and material
 origin of an external report.
 
+When the only later effect was recording completion, `deliveryQualification`
+may include a `managementCompletion` with the successor `commit`, `tree` and
+exact `paths`. The independently admitted Human direction attests that this
+diff records actual progress and preserves the requirements and acceptance
+criteria. Bind that judgment and its supporting evidence to the exact successor.
+The runtime admits only a clean direct child of the qualified commit. Its
+entire delta must modify the nominated, originally owned, existing regular
+text files under `docs/phase/`. The original qualification still names the
+tested commit and tree. Ordinary issue and Submit each enforce the admitted
+source boundary, and the independent worker assesses all original conditions.
+With no such admission, the normal original-commit requirement applies.
+
 Use the existing `prepareEvidence` kind `semantic-continuation` for the complete
 direction and the usual independently authorized import. Ordinary Advance
 issues a new read-only judgment with the actual prior result and supplemental

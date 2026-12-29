@@ -12,7 +12,7 @@ import GoalPhaseOrderedProgression.*
  * Pure controller evidence, not native Git/SBT, permission, storage or CLI proof.
  * @since   Oct.  6, 2026
  *  version Oct. 28, 2026
- * @version Nov. 29, 2026
+ * @version Dec. 27, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -33,7 +33,7 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
   private val directive = RepairDirective("Complete the selected boundary", Vector("Handle the missing failure case"))
   private def reviewed(s: State, tree: String): State = {
     val ready = take(s.acceptC(SemanticCompleted(work(s), "Assigned implementation is ready")))
-    val snap = Snapshot(s.completed.lastOption.map(_.commit.identity).getOrElse(base.head), tree)
+    val snap = Snapshot(s.tipSnapshot.head, tree)
     val inspect = take(ready.acceptC(CandidateObserved(snap)))
     val validated = take(inspect.acceptC(ChecksObserved(snap, inspect.next.asInstanceOf[Validate].checks, "native-check", true)))
     take(validated.acceptC(ReviewAdmitted(work(validated), snap, "native-check", "independent-review", ReviewOutcome.Accept)))
@@ -43,6 +43,57 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
     val pending = take(accepted.acceptC(ClosureIntentSaved(accepted.candidate.get, "intent-" + id)))
     take(pending.acceptC(StepCommitObserved("intent-" + id,
       Commit(id, pending.candidate.get.head, tree))))
+  }
+
+  "A structural replan after accepted Steps" should {
+    "reuse the applicable prefix and close new work from the actual historical Git tip" in {
+      Given("two accepted Steps followed by an open Implementation and two insertions in the revised order")
+      val last = Step("S3", "Finish the original Plan", Vector("src/three.scala"), Vector("S2"), Vector("focused-2"))
+      val original = plan.copy(steps = plan.steps :+ last)
+      val accepted = close(close(take(startC(original, base)), oid('c'), oid('d')), oid('e'), oid('f'))
+      val model = Step("Model", "Qualify the generated model", Vector("src/one.scala"), Vector("S1"), Vector("focused-1"))
+      val store = Step("Store", "Qualify the replacement store", Vector("src/two.scala"), Vector("Model"), Vector("focused-2"))
+      val replanned = original.copy(revision = "5", steps = Vector(original.steps.head, model, store,
+        original.steps(1).copy(dependencies = Vector("Store")), last))
+
+      When("the native replan owner selects the revised order")
+      val selection = take(GoalPhaseStructuralReplan.selectC(original, replanned, accepted.completed))
+      val adopted = take(accepted.adoptStructuralReplanC(replanned))
+      val closed = close(adopted, oid('1'), oid('2'))
+
+      Then("the old acceptance remains readable, while new work and Git ancestry use their respective orders")
+      selection.reused shouldBe accepted.completed.take(1)
+      selection.requalify shouldBe accepted.completed.drop(1)
+      adopted.plan shouldBe replanned
+      adopted.base shouldBe base
+      adopted.tipSnapshot shouldBe accepted.tipSnapshot
+      adopted.completed shouldBe accepted.completed.take(1)
+      adopted.repairs shouldBe accepted.repairs
+      adopted.ordinaryRepairs shouldBe accepted.ordinaryRepairs
+      work(adopted).step shouldBe Some("Model")
+      closed.completed.last.commit.parent shouldBe accepted.tipSnapshot.head
+      acceptedPredecessorsValid(closed) shouldBe true
+      work(closed).step shouldBe Some("Store")
+      closed.adoptStructuralReplanC(replanned).isSuccess shouldBe false
+    }
+
+    "require fresh work when a previously accepted Step contract changed and refuse an unresolved native stage" in {
+      Given("a revised Plan that changes an accepted Step and inserts an additional one")
+      val accepted = close(initial, oid('c'), oid('d'))
+      val newstep = Step("New", "Qualify the new boundary", Vector("src/one.scala"), Vector("S1"), Vector("focused-1"))
+      val changed = plan.steps.head.copy(checks = Vector("replacement"))
+      val proposal = plan.copy(revision = "5", steps = Vector(changed, newstep, plan.steps(1)))
+      val inspecting = take(accepted.acceptC(SemanticCompleted(work(accepted), "Original assignment returned")))
+
+      When("the same selection is applied to an Implementation and an unresolved InspectCandidate")
+      val adopted = take(accepted.adoptStructuralReplanC(proposal))
+
+      Then("the obsolete result supplies ancestry but cannot satisfy the changed Step or supersede the inspection")
+      adopted.completed shouldBe empty
+      adopted.tipSnapshot shouldBe accepted.tipSnapshot
+      work(adopted).step shouldBe Some("S1")
+      inspecting.adoptStructuralReplanC(proposal).isSuccess shouldBe false
+    }
   }
 
   "A retained Step FixCheck exclusion" should {

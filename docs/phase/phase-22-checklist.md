@@ -111,6 +111,23 @@ changes neither that history nor any earlier successful or uncertain result.
       that retained evidence remains readable, suspended work resumes and
       completed work stays closed. Compare estimated bytes with observed
       free-space change on repeated runs using disposable fixtures.
+- [ ] P22-19.a — Repeat three equivalent tasks with nested builds, test
+        workspaces and candidate checkouts. Verify bounded residual bytes,
+        single counting, readable evidence, resume after interruption and
+        no deletion of unknown historical trees.
+  - [ ] P22-19.b — Verify that an active candidate, a completed disposable
+        candidate and a temporary dependency worktree reach their distinct
+        lifecycle owners. Record each removal or hold reason.
+- [x] P22-19 test fixtures — After the embedded runtime closes, each
+      successful launcher assembly case releases its own fixture directory.
+      Three consecutive runs left the set of existing fixture directories intact.
+      [Local verification log](../../target/storage-qualification-2026-12-29/run-3.log).
+- [x] P22-19 scoped Compile — Release only Cozy generator launch requests
+      from newly owned input directories after reading back verified Compile.
+      Qualify successful cleanup, a failed compile, an existing directory,
+      retained build evidence and replay using the native build route.
+      [Local verification log](../../target/storage-qualification-2026-12-29/p22-19/managed-build.log).
+
 - [ ] P22-20: [Workflow State Integrity](phase-22.md#p22-20--workflow-state-integrity).
       Complete the following cases across the five workflow owners using
       the installed entry points and disposable persistence fixtures.
@@ -210,3 +227,21 @@ changes neither that history nor any earlier successful or uncertain result.
       Run every entry point, one real Metals and Scalafix chain, the refused
       suggestion with timeouts and both interruptions on an installed build.
       Classify the 29 exits. Carries forward P36-04-AC-01 to 04 and P36-10-AC-04.
+- [ ] P22-30: [Continue repair diagnosis without a Human decision](phase-22.md#p22-30--continue-repair-diagnosis-without-a-human-decision).
+  - [ ] P22-30.a: Reproduce a two-document repair with an out-of-inventory
+        failing test and a 403 diagnostic read. Preserve the refusal, candidate
+        and failed check. No Human frontier, write or test replay occurs.
+  - [ ] P22-30.b: Round-trip the typed diagnosis continuation through native
+        and delegated repair prompts, schemas and submission. Reject stale or
+        mismatched evidence before transition. Preserve legacy valid results.
+  - [ ] P22-30.c: Resolve the cause from permitted retained evidence and
+        resume the same repair. Verify unchanged issue IDs, repair count,
+        required validation and independent review. Reading a source alone
+        never grants edits.
+  - [ ] P22-30.d: With no usable evidence, surface a bounded diagnostic
+        blocker. Repeat and restart without duplicate requests, repeated
+        denial or repair charges. Resume once when relevant evidence arrives.
+  - [ ] P22-30.e: Prove necessary edits use P22-21. Verify genuine changes
+        to authority or acceptance and exhausted limits still follow the
+        existing decision paths. Preserve an already pending Human choice
+        and confirm ResumeAssignedWork neither expands scope nor skips checks.

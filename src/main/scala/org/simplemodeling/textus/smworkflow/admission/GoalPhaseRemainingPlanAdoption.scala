@@ -30,7 +30,7 @@ import RepositorySyncManagedGitObservation as G
   * @since   Oct. 20, 2026
   *  version Oct. 28, 2026
   *  version Nov. 19, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 27, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRemainingPlanAdoption {
@@ -49,6 +49,18 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     "Ordinary same-purpose inventory-only semantic results use native automatic continuation before Human; this manual contract remains readable for past receipts and actual concerns. No check, Submit, Advance or commit runs here."
 
   final case class CheckedReview(candidate: O.Snapshot, checksReceipt: String) derives io.circe.Codec.AsObject
+  final case class InventoryRegistration(sessionId: String, stepIdentity: String,
+    currentRevision: String, proposedRevision: String, path: String) derives io.circe.Codec.AsObject {
+    def selectC(session: String, step: String, current: O.Plan, proposed: O.Plan): Consequence[Vector[String]] =
+      if (session != sessionId || step != stepIdentity || current.revision != currentRevision ||
+          proposed.revision != proposedRevision) Consequence.success(Vector.empty)
+      else O.currentInventoryPathsC(current, proposed.copy(effectiveAcceptance = current.effectiveAcceptance), step)
+        .flatMap { added =>
+          if (added == Vector(path)) Consequence.success(added)
+          else F.invalid("Current inventory differs from the single registered host path")
+        }
+  }
+
   final case class CurrentInventoryTarget(componentInstance: String, stepIdentity: String,
     appendedPaths: Vector[String], candidatePaths: Vector[String], review: Option[CheckedReview] = None)
   object CurrentInventoryTarget {
@@ -125,7 +137,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         "identity" -> Json.fromString(reference.identity), "revision" -> Json.fromString(reference.revision)))))
 
   def selectBinding(value: Json): Either[String, Json] =
-    if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
+    if (Option(value).exists(GoalPhaseStructuralReplan.matchesBinding))
+      GoalPhaseStructuralReplan.selectBinding(value)
+    else if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
       GoalPhaseRepairInventoryContinuation.selectBinding(value)
     else for {
     supplied <- Option(value).toRight("remaining Plan directive binding is absent")

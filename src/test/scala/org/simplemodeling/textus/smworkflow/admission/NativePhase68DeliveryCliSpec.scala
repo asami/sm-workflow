@@ -202,7 +202,7 @@ final class NativePhase68DeliveryCliSpec extends AnyWordSpec with Matchers with 
         task.repairLimit, task.sourceKind, task.dependencies, contract, Vector.empty, None)
       _prepare(scenario, "prepareDelegateTaskStart", V.WorkflowDelegateTaskStartPreparationInput(
         _file(scenario, "delegate-input", input), "delegate-selection", "participant", "ExplicitHuman", "delegate-start",
-        "entity:smworkflow.cli.goal_selection"))
+        "entity:smworkflow.cli.goal_selection", None))
       def start() = _call(scenario, "DelegateTaskService", "startDelegateTask", Vector("--input", _json(input),
         "--selectionId", "delegate-selection", "--participant", "participant", "--idempotencyKey", "delegate-start")).business[V.DelegateTaskView]
       val started = start()

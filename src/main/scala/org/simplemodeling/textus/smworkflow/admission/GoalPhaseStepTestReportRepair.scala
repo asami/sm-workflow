@@ -7,6 +7,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -18,7 +19,7 @@ import GoalPhaseRuntimeRepairControl as R
 import GoalPhaseDependencySourceRevision as D
 
 /** Append-only ordinary repair for a genuinely ended selected Step TestOnly
-  * whose complete native report was unverified/InvalidReport or SuiteMismatch. Historical validation
+  * whose complete native report was unverified. Historical validation
   * remains failed and unverified. No old process is replayed or reclassified.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
@@ -81,7 +82,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
       actualcandidate = candidate.get
       actualvalidation = validation.get
       reason <- _report_reason(actualvalidation.payload).map(Consequence.success)
-        .getOrElse(F.invalid("Step test report repair source is missing InvalidReport or SuiteMismatch"))
+        .getOrElse(F.invalid("Step test report repair source has no supported terminal report failure"))
       _ <- _check(_candidate_valid(actualcandidate.payload) && _roundtrip_candidate(actualcandidate.payload) &&
         _revision(actualvalidation.payload.sourceRevision) && _roundtrip_validation(actualvalidation.payload),
         "source has no complete codec-proven candidate and validation")
@@ -287,7 +288,25 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
       }
 
   private def _report_reason(value: V.Payload): Option[String] =
-    value.receipts.lastOption.flatMap(_.sbt).flatMap(_.reason).filter(Set("InvalidReport", "SuiteMismatch"))
+    value.receipts.lastOption.flatMap(_.sbt).flatMap(_.reason).filter {
+      case "ZeroTests" => _zero_test_program(value).nonEmpty
+      case reason => Set("InvalidReport", "SuiteMismatch")(reason)
+    }
+
+  private def _zero_test_program(value: V.Payload): Option[GoalPhaseReleaseFocusedTests.Program] = for {
+    selection <- value.qualification.map(_.target).filter(target =>
+      !target.scope.startsWith("phase:") && target.required.nonEmpty &&
+        value.selected == GoalPhaseQualification.orderedChecks(target) && value.receipts.size == value.selected.size)
+    check <- value.selected.lastOption
+    program <- GoalPhaseReviewFollowup.captured(selection).flatMap(_.find(GoalPhaseReviewFollowup.check(_) == check))
+    process <- value.receipts.lastOption.flatMap(_.processObservation).filter(actual =>
+      actual.termination == ProcessExecutionTermination.Exited(0) && actual.safeProgramIdentity == program.identity)
+    report = SbtTestReassessment.assess(program.classes, process)
+    observation = report.observation
+    if report.selection == SbtTestSelectionResult.Rejected(SbtTestSelectionFailure.ZeroTests) &&
+      observation.captureComplete && observation.suiteNames.isEmpty && observation.testsRun.contains(0L) &&
+      observation.completedSuites.contains(0L) && observation.abortedSuites.contains(0L) && observation.failed.contains(0L)
+  } yield program
 
   private def _dependency_source_c(from: InstanceRecord, controller: O.State,
     candidate: GoalPhaseNativeCandidate.Payload, validation: V.Payload, required: Vector[V.Check],
@@ -402,10 +421,14 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
 
   private def _directive(value: V.Payload, reason: String): O.RepairDirective = {
     val failed = value.selected(value.receipts.size - 1)
+    val selection = if (reason == "ZeroTests") _zero_test_program(value).map { program =>
+      " Make the fixed selection execute all intended tests in " + program.classes.mkString(", ") +
+        " and verify that the new result covers those suites."
+    }.getOrElse("") else ""
     O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " + reason,
       Vector("Retain the original failed/unverified receipt for " + value.step + "; repair the selected test orchestration " +
         "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +
-        "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract))
+        "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract + selection))
   }
   private def _relation_c(exhausted: Boolean, stage: String): Consequence[Unit] =
     _check(domain.statemachine.GoalPhaseRunLifecycle.permits("Decision",

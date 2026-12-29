@@ -137,7 +137,8 @@ private[smworkflow] object BoundedWorkRuntime {
     formatting: Option[FormattingProgress] = None,
     validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None,
     commitCandidate: Option[RepositorySyncPurpose.Candidate] = None,
-    recoveries: Option[Vector[BoundedWorkReconstruction.Recovery]] = None)
+    recoveries: Option[Vector[BoundedWorkReconstruction.Recovery]] = None,
+    existingChanges: Option[DelegateTask.ExistingChanges] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -185,7 +186,8 @@ private[smworkflow] object BoundedWorkRuntime {
       "formatting" -> payload.formatting.asJson,
       "validationSbtIntent" -> payload.validationSbtIntent.asJson,
       "commitCandidate" -> payload.commitCandidate.asJson,
-      "recoveries" -> payload.recoveries.asJson)
+      "recoveries" -> payload.recoveries.asJson,
+      "existingChanges" -> payload.existingChanges.asJson)
     Json.fromFields(fields.filterNot { case (key, value) =>
       value.isNull && key != "implementationWorker"
     })
@@ -223,6 +225,7 @@ private[smworkflow] object BoundedWorkRuntime {
       validationSbtIntent <- cursor.get[Option[WorkflowSbtCompletion.Intent]]("validationSbtIntent")
       commitCandidate <- cursor.get[Option[RepositorySyncPurpose.Candidate]]("commitCandidate")
       recoveries <- cursor.get[Option[Vector[BoundedWorkReconstruction.Recovery]]]("recoveries")
+      existingChanges <- cursor.get[Option[DelegateTask.ExistingChanges]]("existingChanges")
     } yield Payload(
       state, root, branch,
       baseHead, implementationWorker, unrelated,
@@ -233,7 +236,7 @@ private[smworkflow] object BoundedWorkRuntime {
       validationCaptureReservation, managedDependency, requestReconstruction,
       dependencyDelivery, queueActivated, supplementalOwnedPaths,
       deliveryContinuations, includedAi, phaseWorktreeStart,
-      formatting, validationSbtIntent, commitCandidate, recoveries)
+      formatting, validationSbtIntent, commitCandidate, recoveries, existingChanges)
   }
 
 
@@ -814,7 +817,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   def startC(input: S.Input, participant: String, key: String, selection: String,
     selections: ProfileStartAdmission.CallScopedSelectionPort, h: Host, definition: DefinitionBinding,
-    core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
+    core: ActionCall.Core, existingChanges: Option[DelegateTask.ExistingChanges] = None): Consequence[V.StandaloneFixView] = for {
     _ <- S.inputC(input)
     _ <- if (input.task.nonEmpty == task && input.delegation.nonEmpty == delegation) Consequence.unit else invalid("Entry completion policy differs from the adopted input")
     requester = delegation && DelegateTask.requester(input)
@@ -830,7 +833,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         _ <- if (current.definition == definition && current.correlation == CorrelationReference(key)) Consequence.unit
           else invalid("Delegation request identity belongs to a different native definition or original idempotency key")
         payload <- currentPayloadC(store, current.identity.value, core)
-        _ <- if (payload.state.input == input && payload.state.participant == participant) Consequence.unit
+        _ <- if (payload.state.input == input && payload.state.participant == participant &&
+          payload.existingChanges == existingChanges) Consequence.unit
           else invalid("Redelivery changes the existing delegation request or owners")
       } yield Some(payload)
       case None => Consequence.success(Option.empty[Payload])
@@ -876,15 +880,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     inputtype = if (input.commitSelection.nonEmpty) "CommitExistingInput"
       else if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
     binding = ProfileStartAdmission.Binding(admissionoperation, definition.workflowIdentity, definition.workflowRevision, inputtype)
-    _ <- if (inherited.nonEmpty) Consequence.unit else for {
+    selectedinput = DelegateTask.selectedStartInput(input, existingChanges)
+    _ <- if (inherited.nonEmpty && existingChanges.isEmpty) Consequence.unit else for {
       // Check one retained selection for both metadata and complete input.
       chosen <- selections.loadForCallC(selection, core)
       actualSelection = new ProfileStartAdmission.SelectionPort {
         def loadC(id: String) = if (id == selection) Consequence.success(chosen)
           else invalid("Selection read crossed its actual managed identity")
       }
-      _ <- ProfileStartAdmission.admitC(binding, TypedValue(inputtype, input.asJson), selection, participant, key, actualSelection)
-      _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputtype && v.value == input.asJson))
+      _ <- ProfileStartAdmission.admitC(binding, TypedValue(inputtype, selectedinput), selection, participant, key, actualSelection)
+      _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputtype && v.value == selectedinput))
         Consequence.unit else invalid("Actual human selection does not bind this complete standalone request")
     } yield ()
     deliverypolicy = configuredpolicy.map(p => capture.flatMap(_.route).orElse(requesterroute.flatMap(_.route))
@@ -904,8 +909,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       _ <- CommitExisting.policyC(selected, policy)
       _ <- CommitExisting.hooksC(core)
     } yield ())
-    _ <- if (requester || prior.nonEmpty || !task || !observed.dirty.exists(d => S.owned(d.path, input.ownedPaths))) Consequence.unit
-      else invalid("Task Start requires clean selected ownership so pre-existing edits cannot be silently captured")
+    _ <- if (requester || prior.nonEmpty || !task) Consequence.unit else {
+      val ownedchanges = observed.dirty.filter(d => S.owned(d.path, input.ownedPaths))
+      existingChanges match {
+        case Some(selection) if ownedchanges.flatMap(d => d.path +: d.renamedFrom.toVector).toSet == selection.paths.toSet =>
+          Consequence.unit
+        case Some(_) => invalid("Task Start existing changes differ from the selected dirty paths")
+        case None if ownedchanges.isEmpty => Consequence.unit
+        case None => invalid("Task Start requires clean selected ownership so pre-existing edits cannot be silently captured")
+      }
+    }
     _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, root, "standalone:" + identity.value)
     _ <- if (preflight eq core) Consequence.unit else for {
       confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(preflight, h.managedDevelopment, root)
@@ -937,7 +950,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         saved <- saveC(h, store, active, Payload(capturedState, root, observed.branch, observed.head,
           unrelated = if (requester) Some(observed.dirty)
             else Some(observed.dirty.filterNot(d => S.owned(d.path, input.ownedPaths))).filter(values => task || values.nonEmpty),
-          managedDependency = dependency, dependencyDelivery = deliverybinding, phaseWorktreeStart = inherited), core)
+          managedDependency = dependency, dependencyDelivery = deliverybinding, phaseWorktreeStart = inherited,
+          existingChanges = existingChanges), core)
       } yield (saved, capturedState, deliverybinding)
     }
     _ <- if (!requester && retainedStart._3.exists(_.mode == DependencyDevelopmentDelivery.assignedChat))
@@ -2058,15 +2072,25 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield ()
 
   /** Delivery evaluation is read-only over the actual committed source. */
-  private[admission] def _delivery_fresh_c(payload: Payload, core: ActionCall.Core): Consequence[Unit] = for {
-    root <- G.rootC(core)
-    current <- G.observeC(core)
-    tree <- G.indexTreeC(core)
-    _ <- if (root == payload.root && current.branch == payload.branch &&
-      payload.state.commit.exists(c => c.identity == current.head && c.tree == tree) &&
-      (payload.managedDependency.isEmpty || current.dirty.isEmpty)) Consequence.unit
-      else invalid("Delivery acceptance changed committed source")
-  } yield ()
+  private[admission] def _delivery_fresh_c(payload: Payload, core: ActionCall.Core): Consequence[Unit] =
+    payload.deliveryContinuations.flatMap(_.lastOption).flatMap(_.qualification)
+      .flatMap(q => q.managementCompletion.map(q -> _)) match {
+      case Some((qualification, completion)) => payload.state.commit.filter(commit =>
+        qualification.sourceCommit == commit.identity && qualification.sourceTree == commit.tree) match {
+        case Some(commit) => DelegateTaskDeliveryContinuation.managementSourceC(completion, commit,
+          payload.state.input.ownedPaths, payload.root, payload.branch, core)
+        case None => invalid("Delivery management completion has no retained qualified source")
+      }
+      case None => for {
+        root <- G.rootC(core)
+        current <- G.observeC(core)
+        tree <- G.indexTreeC(core)
+        _ <- if (root == payload.root && current.branch == payload.branch &&
+          payload.state.commit.exists(c => c.identity == current.head && c.tree == tree) &&
+          (payload.managedDependency.isEmpty || current.dirty.isEmpty)) Consequence.unit
+          else invalid("Delivery acceptance changed committed source")
+      } yield ()
+    }
 
   private def dirtyCovers(payload: Payload, dirty: Vector[G.DirtyPath]): Boolean = {
     val owners = payload.state.input.ownedPaths

@@ -1,6 +1,8 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.file.{Files, Path}
+import io.circe.generic.auto.*
+import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.component.{Component, ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.context.ExecutionContext
@@ -26,14 +28,39 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 20, 2026
   *  version Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 27, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWhenThen
-    with ThreeWorkflowManagedRepositoryFixture {
+    with StandardGoalPhaseHostFixture {
   "Remaining Plan adoption through normal Operations" should {
+    "project only the literal path registered for the actual current Step and Plan revisions" in {
+      Given("a host registration bound to one Session, Step and exact inventory append")
+      val step = _plan.steps.head
+      val path = "display-provider.scala"
+      val proposed = _plan.copy(revision = "2", steps = _plan.steps.updated(0,
+        step.copy(ownedPaths = step.ownedPaths :+ path)))
+      val registration = GoalPhaseRemainingPlanAdoption.InventoryRegistration(
+        "session", step.identity, _plan.revision, proposed.revision, path)
+
+      When("the host selects candidates for the matching and crossed proposals")
+      val selected = registration.selectC("session", step.identity, _plan, proposed)
+      val crossed = Vector(
+        registration.copy(sessionId = "other"),
+        registration.copy(stepIdentity = "other"),
+        registration.copy(currentRevision = "0"),
+        registration.copy(proposedRevision = "3")
+      ).map(_.selectC("session", step.identity, _plan, proposed))
+      val broader = proposed.copy(steps = proposed.steps.updated(0,
+        proposed.steps.head.copy(ownedPaths = proposed.steps.head.ownedPaths :+ "other.scala")))
+
+      Then("only the matching path is selected and a broader append is refused")
+      take(selected) shouldBe Vector(path)
+      crossed.map(take(_)) shouldBe Vector.fill(crossed.size)(Vector.empty)
+      registration.selectC("session", step.identity, _plan, broader).isSuccess shouldBe false
+    }
     "carry retained original-purpose inventory authority through ABI selection and one ordinary commit" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyRetainedInventoryAuthority(this)
     }
@@ -45,6 +72,85 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
     }
     "retain the actual blocker review and unanswered Human while adopting one new condition and reopening at RepairStep" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyReviewRepairAdoption(this)
+    }
+    "replay historical closure ordinals after the standard runtime inserts a Step" in {
+      Given("a standard native Session that accepted two Steps and issued its third Implementation")
+      val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/structural-replan")
+        .toAbsolutePath), "episode-").toRealPath()
+      val repository = root.resolve("repository")
+      _episode(root, initialize = true) { episode =>
+        val session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+        episode.advance(session)
+        _paths.take(2).zipWithIndex.foreach { (path, index) =>
+          Files.writeString(repository.resolve(path), "Accepted Step " + (index + 1) + "\n")
+          episode.submit(episode.work(session))
+          val review = episode.advance(session)
+          episode.submit(episode.work(session), "accept", displayed = Some(review))
+          episode.authority(session, episode.advance(session))
+          episode.advance(session)
+        }
+        val work = episode.work(session)
+        val original = _business(work)
+        val before = episode.current(session)
+        original.completed.size shouldBe 2
+        original.stepIdentity shouldBe Some("step-3")
+        val model = O.Step("model", "Qualify the generated model", _plan.steps.head.ownedPaths, Vector("step-1"), Vector("test"))
+        val storage = O.Step("storage", "Qualify the revised storage", _plan.steps(1).ownedPaths, Vector("step-2"), Vector("test"))
+        val revised = _plan.copy(revision = "structural-2", steps = Vector(_plan.steps.head, model,
+          _plan.steps(1).copy(dependencies = Vector("model")), storage, _plan.steps.last.copy(dependencies = Vector("storage"))))
+        val proposal = R.Proposal("spec-structural", "1", "SPECIFICATION-OWNED revised execution order", revised)
+        val pending = ContextReference(_request(work).continuationId.value, before.revision.value.toString)
+        val ended = GoalPhaseStructuralReplan.EndedWork(pending, "spec-ended-editor",
+          ContextReference("spec-terminal-editor-observation", "1"), "interrupted", "retained-worktree-only")
+        val phase = "structural-phase.md"
+        val checklist = "structural-checklist.md"
+        Files.writeString(repository.resolve("intervening.txt"), "Intervening producer change\n")
+        take(_run_setup_command_(Vector("-C", repository.toString, "add", "intervening.txt")))
+        take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
+          "-c", "user.email=fixture@example.invalid", "commit", "-m", "Intervening documentation")))
+        Files.writeString(repository.resolve(phase), "# Revised Phase\n")
+        Files.writeString(repository.resolve(checklist), "# Revised checklist\n")
+        Files.writeString(repository.resolve(_paths.last), "Retained staged version\n")
+        take(_run_setup_command_(Vector("-C", repository.toString, "add", _paths.last)))
+        Files.writeString(repository.resolve(_paths.last), "Retained editor version\n")
+        val index = Files.readAllBytes(repository.resolve(".git/index")).toVector
+
+        When("the participant describes and independently adopts the revision against the ended WorkOrder")
+        val raw = GoalPhaseStructuralReplan.Proposal(GoalPhaseStructuralReplan.schemaVersion, phase, checklist, proposal, ended)
+        def _describe_(value: GoalPhaseStructuralReplan.Proposal) = episode.call(GoalPhaseRemainingPlanAdoption.describeOperation,
+          List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session,
+            GoalPhaseNativeMetadata.record(value.asJson)).toRecord(), None)))
+        _describe_(raw.copy(endedWork = ended.copy(effect = "UNKNOWN"))).isSuccess shouldBe false
+        val description = read_value[V.GoalPhaseRemainingPlanDescriptionResult](take(_describe_(raw)))
+        val target = take(GoalPhaseStructuralReplan.inputTargetC(description.target))
+        val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, GoalPhaseNativeMetadata.record(raw.asJson),
+          "SPECIFICATION-OWNED selection of the new order and ended editor observation", V.WorkflowArtifactReference("spec-structural", "1"))
+        val properties = List(Property("input", input.toRecord(), None))
+        episode.call(GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).isSuccess shouldBe false
+        episode.remaining(description, input, Vector(V.WorkflowArtifactReference(
+          ended.terminalObservation.identity, ended.terminalObservation.revision)))
+        episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).outcome shouldBe "adopted"
+        episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).outcome shouldBe "already-adopted"
+
+        Then("the old acceptance and index remain intact")
+        target.completed shouldBe original.completed
+        target.selection.firstStep shouldBe "model"
+        target.selection.reused shouldBe original.completed.take(1)
+        target.selection.requalify shouldBe original.completed.drop(1)
+        target.history.get.changedPaths shouldBe Vector("intervening.txt")
+        episode.current(session).history.take(before.history.size) shouldBe before.history
+        Files.readAllBytes(repository.resolve(".git/index")).toVector shouldBe index
+        Files.readString(repository.resolve(_paths.last)) shouldBe "Retained editor version\n"
+        When("ordinary Advance replays the second Step's closure under its original ordinal")
+        val next = episode.advance(session)
+        val selected = _business(episode.work(session))
+        Then("the same Session issues its first inserted Step without executing historical checks again")
+        next.sessionId shouldBe session
+        selected.stepIdentity shouldBe Some("model")
+        selected.originalBase shouldBe original.originalBase
+        selected.repairProgress shouldBe original.repairProgress
+        _checks(root) shouldBe 2
+      }
     }
   }
   "E4 CBD12-PLAN-HUMAN-409 public remaining Plan continuation" should afterWord(
@@ -158,10 +264,11 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
       _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
     } yield ())
-    def remaining(description: V.GoalPhaseRemainingPlanDescriptionResult, input: V.GoalPhaseRemainingPlanAdoptionInput): Unit =
+    def remaining(description: V.GoalPhaseRemainingPlanDescriptionResult, input: V.GoalPhaseRemainingPlanAdoptionInput,
+      observations: Vector[V.WorkflowArtifactReference] = Vector.empty): Unit =
       prepare(call => for {
         prepared <- NativeRemainingPlanPreparation.prepareC(description, input, input.reference,
-          V.WorkflowExecutionEvidence(Vector(input.reference), Some("participant"), None, None), "participant",
+          V.WorkflowExecutionEvidence(Vector(input.reference) ++ observations, Some("participant"), None, None), "participant",
           "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
         _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
       } yield ())

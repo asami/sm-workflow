@@ -135,6 +135,7 @@ private[admission] object DelegateTaskTestOnlyRecoveryFixture {
 private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowManagedRepositoryFixture {
   val suite = "org.simplemodeling.textus.smworkflow.p62authored.LineWriterSpec"
   val testPath = "src/test/scala/org/simplemodeling/textus/smworkflow/p62authored/LineWriterSpec.scala"
+  val deliveryProgressPath = "docs/phase/delivery-progress.md"
   val component = "org.example.CommonDelegateFixture"
   val publication = "common-delegate-fixture"
   private val _returned_capture_workspace = "specification-returned-capture"
@@ -192,11 +193,13 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
   }
   /** Each selected detail is another actual installed process. Keep ordinary
     * control available separately for output and route assertions below. */
-  def view(scenario: F.Scenario, result: F.Result, call: (F.Scenario, String, String, Vector[String]) => F.Result): V.DelegateTaskView = {
+  def view(scenario: F.Scenario, result: F.Result, call: (F.Scenario, String, String, Vector[String]) => F.Result,
+    includeCheckReceipts: Boolean = false): V.DelegateTaskView = {
     val control = result.business[V.DelegateTaskView]
     val work = control.retainedWork.map { reference =>
+      val detail = if (includeCheckReceipts) Vector("--view", ReviewCheckEvidence.legacyView) else Vector.empty
       call(scenario, WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
-        Vector("--input", take(reference.toRecord().toJsonStringC))).business[V.WorkflowRetainedWorkReadResult].response
+        Vector("--input", take(reference.toRecord().toJsonStringC)) ++ detail).business[V.WorkflowRetainedWorkReadResult].response
     }.getOrElse(control.toRecord())
     val complete = control.retainedMaterials.foldLeft(work) { (prior, field) =>
       val detail = call(scenario, WorkflowRetainedWork.serviceName, WorkflowRetainedSnapshot.readOperation,
@@ -213,12 +216,18 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
   val privatePluginComponent = "org.goldenport.cozy.CozyPlugin"
   val privatePluginCoordinate = "org.goldenport:sbt-cozy:0.1.18-SNAPSHOT"
 
-  def fresh(componentFile: Option[Path], privateProducer: Option[Path] = None): F.Scenario = {
+  def fresh(componentFile: Option[Path], privateProducer: Option[Path] = None,
+    managementRecord: Boolean = false): F.Scenario = {
     val scenario = F.fresh("installed-common-delegate", bootstrapSelectedInput = false,
       sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable))
     val root = scenario.root
     Files.createDirectories(root.resolve("isolated-home/.textus"))
     val repository = Path.of(scenario.host.target.root)
+    if (managementRecord) {
+      val progress = repository.resolve(deliveryProgressPath)
+      Files.createDirectories(progress.getParent)
+      Files.writeString(progress, "# Delivery progress\n\nQualification pending.\n")
+    }
     TypedSbtHostPlanFixture.buildAuthoring(root)
     if (privateProducer.isEmpty) Files.writeString(repository.resolve("build.sbt"),
       "\norganization := \"org.example.sm-workflow-common-delegate-fixture\"\n" +
@@ -275,10 +284,12 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
         "Select an actual absolute Component archive")
       logical.mapObject(_.add("textus.component.file", component.toString.asJson))
     }
-    val configured = if (privateProducer.isEmpty) installed else {
+    val configured = if (privateProducer.isEmpty && !managementRecord) installed else {
       val descriptor = root.resolve(".textus/assembly.yaml")
       val source = Files.readString(descriptor)
-      val companion = "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n"
+      val companion = "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n" +
+        "    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, " +
+        "textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"
       Files.writeString(descriptor, source.replace("security:\n", companion + "security:\n"))
       installed.mapObject(_.add("textus.ai.bounded-task.openai", "false".asJson)
         .add("textus.ai.bounded-task.local-ollama", "false".asJson))
@@ -345,24 +356,27 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
   private def _call(scenario: F.Scenario, service: String, operation: String, arguments: Vector[String]): F.Result =
     commonDelegateCall(scenario, service, operation, arguments)
 
-  private def _view(scenario: F.Scenario, result: F.Result): V.DelegateTaskView =
-    NativeCommonDelegateTaskFixture.view(scenario, result, commonDelegateCall)
+  private def _view(scenario: F.Scenario, result: F.Result, includereceipts: Boolean = false): V.DelegateTaskView =
+    NativeCommonDelegateTaskFixture.view(scenario, result, commonDelegateCall, includereceipts)
 
   protected def qualifyCommonDelegate(outcome: String, successor: Option[Path] = None,
     privateProducer: Option[Path] = None): Unit = {
       Given("one tiny isolated normal host with no runtime.definition and SPECIFICATION-OWNED request authority")
-      val scenario = NativeCommonDelegateTaskFixture.fresh(commonDelegateComponentFile, privateProducer)
+      val scenario = NativeCommonDelegateTaskFixture.fresh(commonDelegateComponentFile, privateProducer, successor.nonEmpty)
       val root = scenario.root
       val config = parser.parse(Files.readString(root.resolve(".textus/config.json"))).toOption.get
       config.hcursor.get[String](ThreeWorkflowRuntimeParameters.definition.name).toOption shouldBe None
       val conditions = NonEmptyVector.of("preserve-input-text", "append-one-terminator")
       val privateMode = privateProducer.nonEmpty
+      val testpath = NativeCommonDelegateTaskFixture.testPath
+      val progresspath = NativeCommonDelegateTaskFixture.deliveryProgressPath
+      val owned = if (successor.nonEmpty) NonEmptyVector.of(testpath, progresspath) else NonEmptyVector.one(testpath)
       val instructions = if (privateMode)
         "Use a destination-owned task-private publication scoped to " + root.resolve("phase-plugin-delivery/repository") + "; no shared fallback."
       else "SPECIFICATION-OWNED artifact return; consumer selection and activation remain separate"
       val request = V.DelegateTaskInput(scenario.host.goal.input.repositoryIdentity, "installed-common-request",
         "SPECIFICATION-OWNED author tiny LineWriter behavior and return the genuinely published source",
-        NonEmptyVector.one(NativeCommonDelegateTaskFixture.testPath), NonEmptyVector.of("compile", "test-only"), conditions,
+        owned, NonEmptyVector.of("compile", "test-only"), conditions,
         NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-original-request", "1")), successor.nonEmpty || privateMode,
         "code", "off", 10, "direct-instruction", Vector.empty,
         V.DelegateTaskContract("SPECIFICATION-OWNED-requester", "SPECIFICATION-OWNED-destination",
@@ -380,14 +394,14 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
         val wire = parser.parse(_json(input)).toOption.get.mapObject(_.remove("submissionConditions")).noSpaces
         Files.writeString(file, wire)
         val preparation = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
-          role + "-selection", "participant", "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection")
+          role + "-selection", "participant", "ExplicitHuman", role + "-key", "entity:smworkflow.cli.goal_selection", None)
         val prepared = _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(preparation)))
         scenario.selectPreparedImport(prepared)
         _view(scenario, _call(scenario, "DelegateTaskService", "startDelegateTask", Vector("--input", wire,
           "--selectionId", role + "-selection", "--participant", "participant", "--idempotencyKey", role + "-key")))
       }
       def _advance_(id: String) = _view(scenario, _call(scenario, "DelegateTaskService", "advanceDelegateTask",
-        Vector("--sessionId", id)))
+        Vector("--sessionId", id)), successor.nonEmpty)
       def _observe_(id: String, event: String, destination: String, result: Option[org.goldenport.record.Record] = None) =
         _view(scenario, _call(scenario, "DelegateTaskDeliveryService", "observeDelegateTaskDelivery", Vector("--input", _json(
           V.DelegateTaskObservationInput(id, event, V.WorkflowArtifactReference("SPECIFICATION-OWNED-" + event, "1"),
@@ -564,12 +578,23 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
         human.ordinaryCount shouldBe acceptedwork.state.ordinaryCount
         human.conditionReport.forall(_.satisfied) shouldBe false
         _state(_advance_(destination.sessionId)) shouldBe human
-        successor.foreach { car =>
+        val delivered = successor.map { car =>
           import DelegateTaskDeliveryContinuation.given
+          val repository = Path.of(scenario.host.target.root)
+          val progress = repository.resolve(progresspath)
+          val record = "# Delivery progress\n\nQualification passed.\n"
+          Files.writeString(progress, record)
+          take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", progresspath)))
+          take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid", "commit", "-m", "Record observed delivery qualification")))
+          val successorhead = scenario.candidateHead
+          val tree = scenario.candidateHeadTree
           val query = V.DelegateTaskSemanticContinuationDescriptionInput(destination.sessionId)
           def describe() = _call(scenario, "DelegateTaskService", "describeDelegateTaskSemanticContinuation",
             Vector("--input", _json(query)))
-          describe().exitCode should not be 0
+          val beforeupgrade = describe()
+          if (beforeupgrade.exitCode == 0)
+            beforeupgrade.business[V.DelegateTaskSemanticContinuationDescriptionResult].outcome shouldBe "decision-required"
           val configfile = root.resolve(".textus/config.json")
           val config = parser.parse(Files.readString(configfile)).toOption.get
           Files.writeString(configfile, config.mapObject(_.add("textus.component.file", car.toString.asJson)).noSpaces)
@@ -579,8 +604,9 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
           target.pendingConditions shouldBe conditions.toVector
           target.sourceCommit shouldBe human.commit.get.identity
           val reference = V.WorkflowArtifactReference("SPECIFICATION-OWNED-delivery-direction", "1")
+          val management = V.DelegateTaskManagementCompletion(successorhead, tree, NonEmptyVector.one(progresspath))
           val qualification = V.DelegateTaskDeliveryQualification(target.sourceCommit, target.sourceTree, conditions,
-            Vector.empty, None)
+            Vector.empty, None, Some(management))
           val answer = V.DelegateTaskSemanticContinuationInput(destination.sessionId, described.target, "ReevaluateDelivery",
             "Admit source-bound qualification for the unresolved conditions", "participant", reference,
             Vector(V.WorkflowArtifactReference("SPECIFICATION-OWNED-supplemental-qualification", "1")),
@@ -606,12 +632,16 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
           resume(answer.copy(deliveryQualification = Some(qualification.copy(conditionIds = NonEmptyVector.one("foreign"))))).exitCode should not be 0
           resume(answer.copy(upstream = answer.upstream ++ answer.upstream)).exitCode should not be 0
           resume(answer.copy(target = target.copy(frontierRevision = target.frontierRevision + 1).asJson.noSpaces)).exitCode should not be 0
+          Files.writeString(progress, record + "Unadmitted edit\n")
+          resume(answer).exitCode should not be 0
+          Files.writeString(progress, record)
           resume(answer).business[V.DelegateTaskSemanticContinuationDescriptionResult].outcome shouldBe "resumed-awaiting-advance"
           val issued = _advance_(destination.sessionId)
           val work = _work(issued)
           work.kind shouldBe "DeliveryAcceptance"
           work.state.conditionReport shouldBe human.conditionReport
           work.deliveryReevaluation.get.admissions.head.qualification.get.conditionIds shouldBe conditions.toVector
+          work.deliveryReevaluation.get.admissions.head.qualification.get.managementCompletion.map(_.commit) shouldBe Some(successorhead)
           work.deliveryReevaluation.get.originalResult.outcome shouldBe "decision-needed"
           resume(answer).business[V.DelegateTaskSemanticContinuationDescriptionResult].outcome shouldBe "already-resumed"
           _advance_(destination.sessionId).issuedWorkContext shouldBe issued.issuedWorkContext
@@ -627,10 +657,11 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
           ready.repairControl shouldBe human.repairControl
           ready.automaticCount shouldBe human.automaticCount
           ready.ordinaryCount shouldBe human.ordinaryCount
+          successorhead
         }
         Files.readString(root.resolve("sbt-executions.txt")) shouldBe checks
         _publication_invocations_() shouldBe publications
-        scenario.candidateHead shouldBe acceptedwork.state.commit.get.identity
+        scenario.candidateHead shouldBe delivered.getOrElse(acceptedwork.state.commit.get.identity)
         scenario.candidateStatus shouldBe ""
       } else {
       When("the exact DeliveryAcceptance result evaluates every obligation against those retained actual effects")
@@ -719,7 +750,7 @@ final class NativeDelegateTaskStartReadinessCliSpec extends AnyWordSpec with Mat
       val inputfile = root.resolve("start-readiness-input.json")
       Files.writeString(inputfile, wire)
       val preparation = V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
-        "start-readiness-selection", "participant", "ExplicitHuman", "start-readiness-key", "entity:smworkflow.cli.goal_selection")
+        "start-readiness-selection", "participant", "ExplicitHuman", "start-readiness-key", "entity:smworkflow.cli.goal_selection", None)
       val preparedargs = Vector("--input", take(preparation.toRecord().toJsonStringC))
       val startargs = Vector("--input", wire, "--selectionId", "start-readiness-selection", "--participant", "participant",
         "--idempotencyKey", "start-readiness-key")
@@ -837,7 +868,9 @@ final class NativeDelegateTaskDeliveryContinuationCliSpec extends AnyWordSpec wi
       val content = try new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8) finally stream.close()
       parser.parse(content).toOption.get.hcursor.downField("runtime").downField("cncf").get[String]("minimum").toOption.get
     } finally archive.close()
-    scenario.callInstalledCar(commonDelegateExecutable, car, runtime, service, operation, arguments)
+    val ai = sys.env("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE")
+    val fixture = Vector("--component-file=" + ai, "--textus.ai.profile=air-local-claude")
+    scenario.callInstalledCar(commonDelegateExecutable, car, runtime, service, operation, fixture ++ arguments)
   }
   "Installed DeliveryAcceptance continuation" should {
     "re-evaluate an old-runtime decision with new evidence while retaining earlier effects" in {
@@ -1063,7 +1096,7 @@ private[admission] trait NativeDelegateTaskTestOnlyQualification extends AnyWord
         NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-request-authority", "1")), None, Vector.empty, "SPEC-only", None, None, None), Vector("behavior"), None)
     if (prior.isEmpty) Files.writeString(inputfile, _json(input))
     val preparation = V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
-      "SPEC-TestOnly-selection", "participant", "ExplicitHuman", "SPEC-TestOnly-key", "entity:smworkflow.cli.goal_selection")
+      "SPEC-TestOnly-selection", "participant", "ExplicitHuman", "SPEC-TestOnly-key", "entity:smworkflow.cli.goal_selection", None)
     When("the unchanged unaccepted input is prepared through the ordinary public route")
     _select_import(scenario, _call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart", Vector("--input", _json(preparation))))
     When("the first ordinary Start selects that same prepared input and original properties")
