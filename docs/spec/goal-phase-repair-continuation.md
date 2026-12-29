@@ -103,13 +103,25 @@ The failed report, successful prefix, and original check selection remain
 recorded. Opening the question reserves no batch.
 
 The same Step report repair applies to `ZeroTests` for a retained fixed review
-follow-up. Its required checks and preceding selected checks must have passed
-on the same candidate. The exact registered TestOnly program must have exited
-zero and retained a complete typed report of zero tests and zero suites.
-An empty report remains unsuccessful. Ordinary Advance issues one scoped
-RepairStep within the existing budget. Completion requires fresh validation
-with actual execution of the intended suite and the applicable independent
-review. Re-reading the pending work spends no additional repair or process.
+follow-up or an ordinary fixed managed TestOnly without supplemental
+qualification. The preceding selected checks must have passed on the same
+candidate. The original receipt remains unverified. For ordinary fixed TestOnly,
+fresh admission reads the authorized managed completion for the retained
+Session, Step, source revision, candidate, check, workspace, and attempt. The
+program and complete stream lengths must match the receipt. The typed result
+must confirm exit zero, rejection as `ZeroTests`, no reported suites, and zero
+tests, completed suites, aborted suites, and failed tests. Missing, incomplete,
+or contradictory completion evidence cannot issue a repair. The retained
+program identifies the original fixed selection. When the receipt has no
+literal suite names, the current program configuration does not supply past
+names.
+
+Ordinary Advance issues one scoped RepairStep within the existing budget.
+Completion requires fresh validation through the normal authorized TestOnly
+selection, with actual execution of the intended suite and the applicable
+independent review. Reconstruction uses the retained admission, original
+validation receipt, and unchanged Step selection. Re-reading the pending work
+spends no additional repair or process.
 
 Other historical `failed` outcomes remain noncontinuable Decisions. A new outcome
 string alone cannot upgrade them. Ordinary `NativeFailure`, indeterminate,

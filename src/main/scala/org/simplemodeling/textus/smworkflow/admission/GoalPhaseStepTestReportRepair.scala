@@ -7,7 +7,8 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult}
+import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionOutcome, SbtOperation,
+  SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -23,7 +24,8 @@ import GoalPhaseDependencySourceRevision as D
   * remains failed and unverified. No old process is replayed or reclassified.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseStepTestReportRepair {
@@ -104,6 +106,8 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         actualcandidate.payload.candidate.contains(actualvalidation.payload.candidate) &&
         controller.decision.contains("Selected native checks failed: " + _checks_reference(actualvalidation)),
         "Decision changes its original candidate, Step or failed receipt identity")
+      _ <- _check(ordinaryZeroTestReference(actualvalidation.payload).forall(_.intent.ownerContext.session == from.identity),
+        "ordinary fixed TestOnly completion crosses its original Session")
       _ <- _dependency_source_c(from, controller, actualcandidate.payload, actualvalidation.payload, requiredchecks, dependencyChain)
       _ <- _coverage_c(controller.stepValidationChecks, requiredchecks, actualvalidation.payload)
       directive = _directive(actualvalidation.payload, reason)
@@ -221,6 +225,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     saved <- retained match {
       case Some(value) => Consequence.success(value)
       case None => for {
+        _ <- _verify_ordinary_zero_tests_c(core, source.validation.payload)
         value <- Consequence.success(payload(source))
         state <- admittedStateC(source, value)
         _ <- _relation_c(source.exhausted, source.targetStage)
@@ -289,8 +294,62 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
 
   private def _report_reason(value: V.Payload): Option[String] =
     value.receipts.lastOption.flatMap(_.sbt).flatMap(_.reason).filter {
-      case "ZeroTests" => _zero_test_program(value).nonEmpty
+      case "ZeroTests" => _zero_test_program(value).nonEmpty || ordinaryZeroTestReference(value).nonEmpty
       case reason => Set("InvalidReport", "SuiteMismatch")(reason)
+    }
+
+  /** Select the compact receipt without loading process evidence during replay. */
+  private[admission] def ordinaryZeroTestReference(value: V.Payload): Option[WorkflowSbtCompletion.Reference] = for {
+    payload <- Option(value).filter(v => v.qualification.isEmpty && v.dependency.isEmpty &&
+      v.dependencySource.isEmpty && v.sourceConsumption.isEmpty && v.reviewFollowupFailure.isEmpty &&
+      v.outcome.contains("failed") && v.sbtIntent.isEmpty && v.newAttempts.isEmpty && v.stopped.isEmpty &&
+      v.admissionFailures.isEmpty && v.uncertainties.isEmpty)
+    check <- payload.selected.lift(payload.receipts.size - 1).filter(c =>
+      c.kind == WorkflowSbtValidation.Kind.TestOnly && c.metadata.isEmpty && c.operation.isEmpty &&
+      c.native.isEmpty && c.hostIdentity.isEmpty && c.dependency.isEmpty && !c.carLint && c.testOnlySuites.isEmpty)
+    receipt <- payload.receipts.lastOption.filter(r => r.identity == check.identity &&
+      r.termination == "exited" && r.exitCode.contains(0) && r.sbt.exists(facts =>
+        facts.kind == WorkflowSbtValidation.Kind.TestOnly && facts.outcome == WorkflowSbtValidation.Outcome.Unverified &&
+        facts.selection.isEmpty && facts.reason.contains("ZeroTests")))
+    ref <- receipt.managedSbt.filter(r => r.valid && _text(r.program) && !r.program.exists(_.isControl) &&
+      r.termination == "exited" && r.exitCode.contains(0) && r.stdoutComplete && r.stderrComplete)
+    intent = ref.intent
+    target = intent.target
+    context = intent.ownerContext
+    if intent.operation == SbtOperation.TestOnly && target.workspace.value == check.workspaceIdentity &&
+      target.scenario.isEmpty && !target.discovery && target.testOnlySuites.isEmpty && target.estimate.isEmpty &&
+      target.validationMode.isEmpty && target.validationProvider.isEmpty && target.batch.isEmpty &&
+      context.step.contains(payload.step) && context.sourceRevision.value.toString == payload.sourceRevision &&
+      context.candidateHead.value == payload.candidate.head && context.candidateTree.value == payload.candidate.tree &&
+      context.check == check.identity && context.attempt == 0
+  } yield ref
+
+  /** The authorized reader already checks the retained intent and execution context. */
+  private[admission] def ordinaryZeroTestEvidenceValid(ref: WorkflowSbtCompletion.Reference,
+    observed: WorkflowSbtCompletion.Observed): Boolean = {
+    val completion = observed.completion
+    val evidence = observed.evidence
+    val zerooutcome = evidence.outcome match {
+      case SbtExecutionOutcome.UnverifiedTests(SbtTestSelectionFailure.ZeroTests) |
+          SbtExecutionOutcome.TestValidationFailed(SbtTestSelectionFailure.ZeroTests) => true
+      case _ => false
+    }
+    completion.provenance.programIdentity == ref.program && completion.termination == ProcessExecutionTermination.Exited(0) &&
+      completion.stdout.complete && completion.stdout.retainedBytes == ref.stdoutBytes &&
+      completion.stderr.complete && completion.stderr.retainedBytes == ref.stderrBytes &&
+      zerooutcome && evidence.testSelection.contains(SbtTestSelectionResult.Rejected(SbtTestSelectionFailure.ZeroTests)) &&
+      evidence.testObservation.exists(observation => observation.captureComplete && observation.suiteNames.isEmpty &&
+        observation.testsRun.contains(0L) && observation.completedSuites.contains(0L) && observation.abortedSuites.contains(0L) &&
+        observation.failed.contains(0L) && observation.succeeded.forall(_ == 0L) && observation.canceled.forall(_ == 0L))
+  }
+
+  private def _verify_ordinary_zero_tests_c(core: ActionCall.Core, value: V.Payload): Consequence[Unit] =
+    ordinaryZeroTestReference(value).fold(Consequence.unit) { ref =>
+      WorkflowManagedProcessExecution.readSbtCompletionC(core, ref.intent).flatMap {
+        case None => F.invalid("Step test report repair: original managed TestOnly completion is absent or unfinished")
+        case Some(observed) => _check(ordinaryZeroTestEvidenceValid(ref, observed),
+          "original managed TestOnly completion differs from its retained program, complete streams or typed zero-test report")
+      }
     }
 
   private def _zero_test_program(value: V.Payload): Option[GoalPhaseReleaseFocusedTests.Program] = for {
@@ -424,7 +483,10 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     val selection = if (reason == "ZeroTests") _zero_test_program(value).map { program =>
       " Make the fixed selection execute all intended tests in " + program.classes.mkString(", ") +
         " and verify that the new result covers those suites."
-    }.getOrElse("") else ""
+    }.orElse(ordinaryZeroTestReference(value).map { ref =>
+      " Repair discovery for the intended fixed selection of program " + ref.program + " in workspace " +
+        ref.intent.target.workspace.value + " (check " + failed.identity + "). Use normal TestOnly selection for fresh validation."
+    }).getOrElse("") else ""
     O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " + reason,
       Vector("Retain the original failed/unverified receipt for " + value.step + "; repair the selected test orchestration " +
         "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +

@@ -1030,6 +1030,16 @@ and the [sm-workflow selection contract](label-driven-test-selection.md).
 Bind a focused check to the affected suites or cases and retain the selected
 CNCF metadata with the actual workflow result.
 
+Verify that the configured runner excludes an explicit-only suite from broad
+`test`, `testOnly` and `testQuick` and still runs it by its exact approved
+selector. A class annotation alone cannot prove either behavior. When ordinary
+named TestOnly requires a discoverable suite, scope the build's test filters
+to the broad task or check express opt-in inside the fixture before host setup.
+Use an inert fixture to verify selection when the real route has a one-run
+allowance. Prepare resources or start host effects only after establishing the
+exact selected route and its inputs. A completed named TestOnly with zero
+executed tests stays unverified. The runtime owns any subsequent repair.
+
 Runtime owns selection, preparation, execution and evidence. Apply new selections
 through supported planning/adoption; preserve active Sessions, captured checks,
 accepted results, history and counts. Documentation does not prove deployed support.
