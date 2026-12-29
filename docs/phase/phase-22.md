@@ -267,6 +267,28 @@ and estimated bytes. Record removals, skips, failures and observed free-space
 change separately. A partial cleanup must be retryable without replaying work,
 changing the recorded result or reopening a completed Phase.
 
+Exercise nested validation checkouts containing source/target, duplicate
+ScalaDoc output, suite work directories and session candidates. Separate
+durable evidence from copies even when both historically lived under tasks.
+Register nested outputs once and preserve references across retries. Test
+fixtures must release their own data even outside a workflow. For managed
+session candidates consult their actual lifecycle owner. Only temporary
+dependency worktrees with explicit retirement intent enter Phase 7.2.
+Report storage per owner and distinguish peak usage from residual growth.
+
+### First managed build output
+
+Scoped consumer Compile creates a private adapter input directory for each
+request. The CNCF File creation result establishes whether this invocation
+created that directory. After the exact Compile exits successfully and sm-workflow
+reads back its stored verified result, release the Cozy child generator launch requests
+listed by the matching generation evidence. The raw Compile report, child
+results, generator resolution audit, generated Scala, worktrees and published
+artifacts remain available. The completion response reports each deletion or
+hold separately from the build result. Existing directories and interrupted,
+failed or unverified builds retain their files. Other build outputs still require
+an explicit ownership and retention contract.
+
 ## P22-20 — Workflow State Integrity
 
 Make invalid input correctable without damaging the last valid workflow

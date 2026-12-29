@@ -111,6 +111,23 @@ changes neither that history nor any earlier successful or uncertain result.
       that retained evidence remains readable, suspended work resumes and
       completed work stays closed. Compare estimated bytes with observed
       free-space change on repeated runs using disposable fixtures.
+- [ ] P22-19.a — Repeat three equivalent tasks with nested builds, test
+        workspaces and candidate checkouts. Verify bounded residual bytes,
+        single counting, readable evidence, resume after interruption and
+        no deletion of unknown historical trees.
+  - [ ] P22-19.b — Verify that an active candidate, a completed disposable
+        candidate and a temporary dependency worktree reach their distinct
+        lifecycle owners. Record each removal or hold reason.
+- [x] P22-19 test fixtures — After the embedded runtime closes, each
+      successful launcher assembly case releases its own fixture directory.
+      Three consecutive runs left the set of existing fixture directories intact.
+      [Local verification log](../../target/storage-qualification-2026-12-29/run-3.log).
+- [x] P22-19 scoped Compile — Release only Cozy generator launch requests
+      from newly owned input directories after reading back verified Compile.
+      Qualify successful cleanup, a failed compile, an existing directory,
+      retained build evidence and replay using the native build route.
+      [Local verification log](../../target/storage-qualification-2026-12-29/p22-19/managed-build.log).
+
 - [ ] P22-20: [Workflow State Integrity](phase-22.md#p22-20--workflow-state-integrity).
       Complete the following cases across the five workflow owners using
       the installed entry points and disposable persistence fixtures.

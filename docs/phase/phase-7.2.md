@@ -8,6 +8,14 @@ Owner: sm-workflow-dev development; RepositorySync owns retirement.
 Depends on: [Phase 7](phase-7.md) managed dependency delivery and direct synchronization.
 Checklist: [Phase 7.2 acceptance](phase-7.2-checklist.md).
 
+## Storage accounting for P72-02
+
+Return the temporary dependency worktree identity, estimated allocated bytes
+including ignored build output, verified sync reference and retirement outcome
+to [Phase 22](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion).
+Check ignored files for unowned changes before retirement. Hold an uncertain
+tree. A storage report never selects a worktree for removal.
+
 ## Goal
 
 Retire an explicitly temporary, Phase-owned dependency Git worktree after

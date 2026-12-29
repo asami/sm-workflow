@@ -82,6 +82,23 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
   }
 
   "Minimal managed development" should {
+    "derive only generator launch requests from the matching successful report" in {
+      val build = Path.of("/work/consumer")
+      val path = "inputs/consumer-provider/consumer/verify-one/result.json"
+      val expectedResult = build.resolve("target/sbt-cozy/development-results/selection-a/run-0.json").toString
+      def report(workspace: String, child: String, outcome: String) = Json.obj(
+        "rawReport" -> Json.obj("workspace" -> workspace.asJson, "path" -> path.asJson),
+        "generation" -> Json.obj("outcome" -> outcome.asJson, "results" -> Vector(child).asJson,
+          "observations" -> Json.arr(Json.obj("path" -> child.asJson, "outcome" -> "generated".asJson))))
+      def requests(value: Json) = ManagedDevelopmentRuntime.generatorRequestLeaves(value, "owner", path, "selection-a", build)
+      requests(report("owner", expectedResult, "generated")) shouldBe Vector("result.json.run-0.json.generator-request.json")
+      requests(report("other", expectedResult, "generated")) shouldBe empty
+      requests(report("owner", expectedResult, "child-failed")) shouldBe empty
+      requests(report("owner", expectedResult.replace("/work/consumer/", "/work/other/"), "generated")) shouldBe empty
+      requests(report("owner", expectedResult.replace("run-0.json", "run-5.json"), "generated")) shouldBe empty
+      requests(report("owner", expectedResult.replace("run-0.json", "../run-0.json"), "generated")) shouldBe empty
+    }
+
     "settle a validation Wait only after every selected check has an exit receipt" in {
       val checks = Vector(
         V.GoalPhaseNativeValidationCheck("compile", "compile", None, None),
@@ -1368,6 +1385,15 @@ allowedKinds = ["text"]
         When("fresh invocations update and roll back A to B to A using unchanged build definitions")
         Vector("a", "b", "a").zipWithIndex.foreach { (name, index) =>
           val selected = input.copy(requestIdentity = "verify-" + index, publication = name, selection = "selection-" + name)
+          val reportPath = "inputs/" + selected.edgeIdentity + "/consumer/" + selected.requestIdentity + "/result.json"
+          val reportDirectory = owned.resolve(reportPath).getParent
+          val requestFile = reportDirectory.resolve("result.json.run-0.json.generator-request.json")
+          val auditFile = reportDirectory.resolve("result.json.run-0.json.generator-resolution.json")
+          val beforeBuild = reportDirectory.resolve("operator-note.txt")
+          if (index == 2) {
+            Files.createDirectories(reportDirectory)
+            Files.writeString(beforeBuild, "retain this existing content")
+          }
           call("selectDevelopmentArtifact", selected).status shouldBe "selected-unverified"
           val result = call("verifyDevelopmentArtifact", selected)
           withClue(result.toRecord().toString) { result.status shouldBe "verified" }
@@ -1378,8 +1404,25 @@ allowedKinds = ["text"]
           val resolution = io.circe.parser.parse(details).toOption.get.hcursor.downField("data").downField("resolution").focus.get
           val reference = resolution.hcursor.downField("rawReport")
           reference.get[String]("workspace").toOption shouldBe Some(declared.ownerWorkspace)
-          val reportPath = "inputs/" + selected.edgeIdentity + "/consumer/" + selected.requestIdentity + "/result.json"
           reference.get[String]("path").toOption shouldBe Some(reportPath)
+          Files.isRegularFile(auditFile) shouldBe true
+          Files.isRegularFile(reportDirectory.resolve("input.json")) shouldBe true
+          if (index == 2) {
+            Files.isRegularFile(requestFile) shouldBe true
+            Files.readString(beforeBuild) shouldBe "retain this existing content"
+          } else {
+            Files.exists(requestFile) shouldBe false
+            val release = io.circe.parser.parse(details).toOption.get.hcursor.downField("data").downField("scratchRelease")
+            release.get[Vector[DeleteObservation]]("observations").toOption shouldBe
+              Some(Vector(DeleteObservation(owned.relativize(requestFile).toString, "Deleted")))
+            if (index == 0) {
+              Files.writeString(requestFile, "added after completion", java.nio.file.StandardOpenOption.CREATE_NEW)
+              try {
+                call("verifyDevelopmentArtifact", selected).status shouldBe "verified"
+                Files.readString(requestFile) shouldBe "added after completion"
+              } finally Files.deleteIfExists(requestFile)
+            }
+          }
           val originalBytes = Files.readAllBytes(owned.resolve(reportPath))
           reference.get[Int]("byteCount").toOption shouldBe Some(originalBytes.length)
           reference.get[String]("sha256").toOption shouldBe Some(java.security.MessageDigest.getInstance("SHA-256")
@@ -1477,6 +1520,8 @@ allowedKinds = ["text"]
             } shouldBe true
           }
         }
+        val failedRequests = owned.resolve("inputs/" + oldInput.edgeIdentity + "/consumer/" + oldInput.requestIdentity)
+        Files.isRegularFile(failedRequests.resolve("result.json.run-0.json.generator-request.json")) shouldBe true
         val oldEvidence = Files.readString(root.resolve("consumer-two/old-compiler/target/p7-old-runtime-evidence.txt"))
         oldEvidence should include ("runtime=org.goldenport:goldenport-cncf_3:0.5.2")
         oldEvidence.linesIterator.filter(_.startsWith("source=")).map(_.stripPrefix("source=")).toSet shouldBe
