@@ -6,7 +6,6 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.ProcessExecutionStream
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -232,7 +231,9 @@ private[admission] object GoalPhaseNativeProgramRepair {
       else GoalPhaseNativeReviewPackage.candidateIndexC(core, snapshot.tree, paths)
         .map(value => Some(Right(value))).recoverWith(_ => Consequence.success(Some(Left("candidate-sources-unavailable"))))
     reviewevidence <- if (!enabled || !reviewfinding || groupCount(version).nonEmpty || observed.isLeft) Consequence.success(None)
-      else _review_evidence_c(core, original, input, validation, index.getOrElse(Left("candidate-sources-unavailable")),
+      else if (original.identity.value != input.instanceIdentity)
+        Consequence.success(Some(Json.obj("unavailable" -> "review-validation-receipt-mismatch".asJson)))
+      else GoalPhaseReviewMaterial.selectC(core, input, validation, index.getOrElse(Left("candidate-sources-unavailable")),
         math.min(limit, ReviewCheckEvidence.maximumExcerptBytes)).map(Some(_))
     result <- (observed, diagnostics) match {
       case (Left(reason), _) => Consequence.success(Left(reason))
@@ -296,54 +297,14 @@ private[admission] object GoalPhaseNativeProgramRepair {
     }
   } yield result
 
-  private def _review_evidence_c(core: ActionCall.Core, original: InstanceRecord, input: S.Request,
-    validation: GoalPhaseNativeValidation.Saved, index: Either[String, WorkflowEvidenceSelection.Index],
-    limit: Int): Consequence[Json] = {
-    val saved = validation.payload
-    val revision = validation.record.revision.value
-    val source = reviewEvidenceSource(original.identity.value, validation.record.identity.value, revision, input.stepIdentity,
-      saved, input.review.toVector.flatMap(_.priorReviews))
-    source match {
-      case None => Consequence.success(Json.obj("unavailable" -> "review-validation-receipt-mismatch".asJson))
-      case Some((subject, review)) =>
-        val checks = saved.selected.filter(c => c.dependency.isEmpty &&
-          c.sbtKind.exists(Set(WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly))).map(_.identity)
-        checks.foldLeft(Consequence.success(Vector.empty[Json] -> limit)) { (prior, check) =>
-          prior.flatMap { (rows, room) =>
-            val identity = Json.obj("identity" -> check.asJson, "stream" -> "stdout".asJson)
-            WorkflowValidationOutput.selectC(subject, saved.receipts, WorkflowValidationOutput.Selector(check)).flatMap {
-              case WorkflowValidationOutput.Selected.Managed(reference) =>
-                val selected = identity.mapObject(_.add("executionId", reference.intent.executionId.value.asJson))
-                WorkflowProcessOutput.textC(core, WorkflowSbtCompletion.capture(reference), ProcessExecutionStream.Stdout, room)
-                  .map(output => (rows :+ selected.mapObject(_.add("stdout", output.asJson))) -> (room - output.getBytes(UTF_8).length))
-                  .recoverWith(cause => Consequence.success((rows :+ selected.mapObject(_.add("unavailable", cause.show.asJson))) -> room))
-              case _ => Consequence.success((rows :+ identity.mapObject(_.add("unavailable", "managed-stdout-unavailable".asJson))) -> room)
-            }.recoverWith(cause => Consequence.success((rows :+ identity.mapObject(_.add("unavailable", cause.show.asJson))) -> room))
-          }
-        }.map { (outputs, room) =>
-          val definitions = GoalPhaseBoundedContext.reviewFindingDefinitions(review.result.findings, index, room)
-          reviewEvidencePacket(review.checksReceipt, revision, outputs, definitions)
-        }
-    }
-  }
-
   private[admission] def reviewEvidenceSource(session: String, validationSession: String, revision: Long, step: Option[String],
     validation: GoalPhaseNativeValidation.Payload, reviews: Vector[GoalPhaseNativeReview.Prior]):
-    Option[(WorkflowValidationOutput.Subject, GoalPhaseNativeReview.Prior)] = {
-    val candidate = validation.candidate
-    val receipt = session + ":ordered-validation:" + validation.sourceRevision + ":validation"
-    for {
-      _ <- Option.when(validationSession == session && step.contains(validation.step))(())
-      review <- reviews.findLast(prior => prior.kind == "ReviewStep" && prior.step == step)
-        .filter(prior => prior.candidate == candidate && prior.checksReceipt == receipt && prior.result.outcome == "repair")
-    } yield WorkflowValidationOutput.Subject(session, candidate.tree, Some(candidate.head),
-      WorkflowValidationOutput.Scope.Snapshot(step, revision)) -> review
-  }
+    Option[(WorkflowValidationOutput.Subject, GoalPhaseNativeReview.Prior)] =
+    GoalPhaseReviewMaterial.reviewEvidenceSource(session, validationSession, revision, step, validation, reviews)
 
   private[admission] def reviewEvidencePacket(receipt: String, revision: Long, checks: Vector[Json],
     definitions: Vector[Json]): Json =
-    Json.obj("validationReceipt" -> receipt.asJson, "validationRevision" -> revision.asJson, "checks" -> checks.asJson,
-      "readOnlyDefinitions" -> definitions.asJson)
+    GoalPhaseReviewMaterial.reviewEvidencePacket(receipt, revision, checks, definitions)
 
   def task(binding: A.Binding, prompt: String): GoalPhaseApiReview.BoundedRecordTask =
     GoalPhaseApiReview.BoundedRecordTask("program-repair", A.identity(binding), binding.continuation,

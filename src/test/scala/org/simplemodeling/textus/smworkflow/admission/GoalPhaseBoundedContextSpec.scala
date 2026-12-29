@@ -439,6 +439,144 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
           "session", "session", 43L, review.step, validation, Vector(prior)) shouldBe None)
     }
 
+    "admit a finite literal selection and reject unknown fields, duplicate checks and unsafe or overlapping ranges" in {
+      import GoalPhaseReviewMaterial.{Selection, SourceRange}
+
+      Given("a typed request for one test check, a named Scala declaration, and exact candidate source lines")
+      val range = SourceRange("project/Build.scala", 19, 20)
+      val selection = Selection(Vector("test-only"), Vector("Fixture.producerClasspath"), Vector(range))
+
+      When("the request is decoded at the wire boundary")
+      val wire = selection.asJson
+      val malformed = Vector(wire.mapObject(_.add("unexpected", Json.True)),
+        selection.copy(checks = Vector("test-only", "test-only")).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "../Build.scala"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "./project/Build.scala"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "project/.env"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(firstLine = 0))).asJson,
+        selection.copy(sourceRanges = Vector(range, range.copy(firstLine = 20, lastLine = 22))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(lastLine = 420))).asJson)
+
+      Then("only the exact bounded selection can name evidence")
+      wire.as[Selection].toOption shouldBe Some(selection)
+      malformed.foreach(value => value.as[Selection].isLeft shouldBe true)
+    }
+
+    "bind explicit read-only material to its issued review and disclose unavailable source, output and budget" in {
+      import GoalPhaseReviewMaterial.{Selection, SourceRange}
+      import org.goldenport.cncf.action.ActionCall
+      import org.goldenport.cncf.context.ExecutionContext
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+      import GoalPhaseOrderedProgression.{Plan, Snapshot, Step}
+      import GoalPhaseNativeValidation.{Check, Payload, Saved}
+
+      Given("an issued review bound to a passed saved validation and candidate source contains its declared function and build binding")
+      val session = "session"
+      val step = "fixture-step"
+      val snapshot = Snapshot("b" * 40, candidate.revision)
+      val build = "build.sbt"
+      val phase = "docs/fixture-phase.md"
+      val missing = "docs/fixture-checklist.md"
+      val unrelated = "docs/unrelated.md"
+      val component = "project/FixtureBuild.scala"
+      val commentonly = "project/CommentOnly.scala"
+      val stepplan = Step(step, "Fixture", Vector("src/test/scala", build), Vector.empty, Vector("test-only"))
+      val plan = Plan("fixture-plan", "1", "phase", "repo", Vector(stepplan), Vector.empty)
+      val receipt = session + ":ordered-validation:40:validation"
+      val documents = GoalPhaseDocumentSource.Bound(GoalPhaseDocumentSource.Source(phase, missing),
+        Vector(GoalPhaseDocumentPlan.Binding(step, Vector("fixture-criterion"))),
+        Vector(GoalPhaseDocumentPlan.Item("fixture-criterion", "Retain the exact review evidence", false)))
+      val input = GoalPhaseNativeWork.Request(session, "43", "ReviewStep", Some(step), 1L, "Fixture", plan,
+        snapshot, Vector.empty, Some(snapshot), Some(receipt), None, documents = Some(documents))
+      val record = InstanceRecord(InstanceIdentity(session), GoalPhaseRuntimeCatalog.loadC().toOption.get.definition,
+        InstanceRevision(43), Lifecycle.NotStarted, None, CorrelationReference("fixture"), CausationReference("fixture"),
+        None, None, None, Vector.empty)
+      val check = Check("test-only", 1, WorkflowSbtValidation.Kind.TestOnly)
+      val saved = Saved(record, Payload("40", step, snapshot, Vector(check), Vector.empty, Some("passed")))
+      val buildtext = "selectedVersion := \"0.3.9\"\nAPI_KEY=fixture-value-never-send\n" +
+        "settings(FixtureBuild.settings)\nval display = \"CommentOnly.settings\"\n// CommentOnly.settings\n"
+      val buildblob = blobId(candidate.revision, buildtext).get
+      val extras = Vector(phase -> "# Captured Phase document\n", unrelated -> "unrelated tracked bytes\n",
+        component -> "object FixtureBuild {\n  val settings = Seq.empty\n}\n",
+        commentonly -> "object CommentOnly {\n  val settings = Seq.empty\n}\n",
+        "src/external/ExternalBuild.scala" -> "object ExternalBuild {\n  def manifest = \"qualified lineage\"\n  def hiddenBytes = \"unspecified\"\n}\n")
+      val index = Index.of(Vector(SourceFile(path, blob, source), SourceFile(build, buildblob, buildtext)) ++
+        extras.map((file, text) => SourceFile(file, blobId(candidate.revision, text).get, text)))
+      val selection = Selection(Vector("test-only", "crossed-check"),
+        Vector("Fixture.producerClasspath", "ExternalBuild.manifest"), Vector(SourceRange(build, 1, 1), SourceRange(build, 2, 2),
+          SourceRange(build, 99, 99), SourceRange(missing, 1, 1), SourceRange(component, 2, 2), SourceRange(commentonly, 2, 2),
+          SourceRange(phase, 1, 1), SourceRange(unrelated, 1, 1), SourceRange(path, 2, 2)))
+      val core = ActionCall.Core(null, ExecutionContext.create(), None, None)
+
+      When("the same typed request is applied to the matching, crossed and smaller-budget subjects")
+      val packet = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), GoalPhaseReviewMaterial.maximumBytes,
+        Some(selection)).toOption.get
+      val crossed = Vector(input.copy(instanceIdentity = "other"), input.copy(stepIdentity = Some("other")),
+        input.copy(candidate = Some(snapshot.copy(head = "c" * 40))), input.copy(candidate = Some(snapshot.copy(tree = "c" * 40))),
+        input.copy(checksReceipt = Some(receipt + "-crossed"))).map(value =>
+          GoalPhaseReviewMaterial.selectC(core, value, saved, Right(index), 4096, Some(selection)).toOption.get)
+      val small = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), 96, Some(selection)).toOption.get
+      val nohint = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), 4096).toOption.get
+      val indexed = GoalPhaseReviewMaterial.explicitSourcePaths(input, selection)
+
+      Then("the packet identifies its candidate and only supplies complete authorized source with contextual provenance")
+      packet.hcursor.get[String]("validationReceipt").toOption shouldBe Some(receipt)
+      packet.hcursor.downField("candidate").get[String]("head").toOption shouldBe Some(snapshot.head)
+      packet.hcursor.downField("candidate").get[String]("tree").toOption shouldBe Some(snapshot.tree)
+      packet.hcursor.downField("readOnlyDefinitions").downArray.get[String]("text").toOption shouldBe Some(body)
+      val ranges = packet.hcursor.get[Vector[Json]]("sourceRanges").toOption.get
+      ranges.head.hcursor.get[String]("text").toOption shouldBe Some("selectedVersion := \"0.3.9\"")
+      ranges.head.hcursor.get[String]("blob").toOption shouldBe Some(buildblob)
+      ranges.head.hcursor.get[String]("provenance").toOption shouldBe Some("text-only-no-upstream-artifact-attestation")
+      ranges.tail.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector("sensitive-content-omitted", "source-range-unavailable", "source-unavailable", "build-component-not-referenced",
+          "source-outside-issued-review-scope")
+      ranges.tail.flatMap(_.hcursor.get[String]("text").toOption) shouldBe
+        Vector("  val settings = Seq.empty", "# Captured Phase document", "  def producerClasspath: String = {")
+      indexed shouldBe Vector(build, missing, phase, path)
+      packet.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get(1).hcursor.get[String]("unavailable").toOption shouldBe
+        Some("definition-outside-issued-review-scope")
+      packet.noSpaces should not include "fixture-value-never-send"
+      packet.noSpaces should not include "unrelated tracked bytes"
+      And("unavailable checks remain distinct from a successful or substituted execution")
+      packet.hcursor.get[Vector[Json]]("checks").toOption.get.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector("passed-check-receipt-unavailable", "check-not-selected-or-ambiguous")
+      crossed.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe Vector.fill(5)("review-validation-receipt-mismatch")
+      small.hcursor.get[String]("unavailable").toOption shouldBe Some("review-evidence-package-size-limit")
+      small.hcursor.get[Int]("budgetBytes").toOption shouldBe Some(96)
+      small.noSpaces.length should be <= 96
+      nohint shouldBe Json.Null
+
+      When("a same-Step retained independent finding names the declaration in both review and repair")
+      val result = GoalPhaseNativeWork.Result("repair", "Needs evidence",
+        Vector("Fixture.producerClasspath must bind the selected artifact. Supply ExternalBuild.manifest for qualification."))
+      val prior = GoalPhaseNativeReview.Prior("ReviewStep", Some(step), 1L, snapshot, receipt, "review-result", "42", result)
+      val context = GoalPhaseNativeReview.Context(Vector(path), "fixture diff", Vector.empty, priorReviews = Vector(prior))
+      val rereview = input.copy(review = Some(context))
+      val repair = rereview.copy(kind = "RepairStep", candidate = None, checksReceipt = None)
+      val reviewed = GoalPhaseReviewMaterial.selectC(core, rereview, saved, Right(index), 4096).toOption.get
+      val repaired = GoalPhaseReviewMaterial.selectC(core, repair, saved, Right(index), 4096).toOption.get
+      val unbound = Vector(repair.copy(candidate = Some(snapshot.copy(tree = "c" * 40))),
+        repair.copy(checksReceipt = Some(receipt + "-crossed")), rereview.copy(candidate = None), rereview.copy(checksReceipt = None))
+        .map(value => GoalPhaseReviewMaterial.selectC(core, value, saved, Right(index), 4096).toOption.get)
+      val cited = Selection(Vector.empty, Vector("ExternalBuild.manifest", "ExternalBuild.hiddenBytes"), Vector.empty)
+      val explicit = GoalPhaseReviewMaterial.selectC(core, rereview, saved, Right(index), 4096, Some(cited)).toOption.get
+      val crossedprior = rereview.copy(review = Some(context.copy(priorReviews = Vector(prior.copy(checksReceipt = receipt + "-crossed")))))
+      val refused = GoalPhaseReviewMaterial.selectC(core, crossedprior, saved, Right(index), 4096, Some(cited)).toOption.get
+
+      Then("both routes receive the same candidate-bound test and definition packet")
+      reviewed shouldBe repaired
+      reviewed.hcursor.downField("readOnlyDefinitions").downArray.get[String]("text").toOption shouldBe Some(body)
+      And("a conflicting direct repair binding or missing current review binding is refused")
+      unbound.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe Vector.fill(4)("review-validation-receipt-mismatch")
+      And("only a named declaration cited by the authenticated matching review can be selected outside the issued path scope")
+      val definitions = explicit.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get
+      definitions.head.hcursor.get[String]("text").toOption shouldBe Some("  def manifest = \"qualified lineage\"")
+      definitions(1).hcursor.get[String]("unavailable").toOption shouldBe Some("definition-outside-issued-review-scope")
+      refused.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector.fill(2)("definition-outside-issued-review-scope")
+    }
+
     "recognize an oversized named declaration and report the same line limit as its manifest ID" in {
       Given("a declared candidate method longer than a complete bounded source excerpt may be")
       val longsource = source.replace("    selected\n", ("    println(selected)\n" * 401) + "    selected\n")

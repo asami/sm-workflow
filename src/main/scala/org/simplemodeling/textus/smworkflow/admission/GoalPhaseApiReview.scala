@@ -723,15 +723,18 @@ private[smworkflow] object GoalPhaseApiReview {
       .map(_.map(base => limit - base + 2).filter(_ > 2))
 
   private def _native_base_bytes_c(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
-    reviewIssueScope: Option[Set[String]]): Consequence[Option[Int]] =
+    reviewIssueScope: Option[Set[String]], material: Option[Json] = None): Consequence[Option[Int]] =
     if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
         packet <- _native_packet(work, context, workResource, Vector.empty, reviewIssueScope)
         if _package_inputs_match(packet, work, context, workResource, reviewIssueScope)
-      } yield packet.noSpaces.getBytes(UTF_8).length
+      } yield _with_review_material(packet, material).noSpaces.getBytes(UTF_8).length
   }
+
+  private def _with_review_material(packet: Json, material: Option[Json]): Json =
+    material.fold(packet)(value => packet.mapObject(_.add("reviewMaterial", value)))
 
   enum NativePackagePreparation {
     case Ready(text: String)
@@ -785,7 +788,8 @@ private[smworkflow] object GoalPhaseApiReview {
     * built can be extended with more evidence. */
   private[admission] final class SelectedReview(actual: V.GoalPhaseAdvanceResult, workResource: String,
     reviewIssueScope: Option[Set[String]], followup: Boolean,
-    collectC: () => Consequence[Either[String, GoalPhaseBoundedContext.FirstRequest]]) {
+    collectC: () => Consequence[Either[String, GoalPhaseBoundedContext.FirstRequest]],
+    material: Option[Json] = None, requireSinglePackage: Boolean = false) {
     private var _collected = Option.empty[Either[String, GoalPhaseBoundedContext.FirstRequest]]
     private var _issued = Map.empty[String, ReviewEvidenceSelection.Prepared]
     private def _request_c: Consequence[Either[String, GoalPhaseBoundedContext.FirstRequest]] =
@@ -800,7 +804,7 @@ private[smworkflow] object GoalPhaseApiReview {
         val budget = if (limit <= localReviewPreparationTarget) GoalPhaseBoundedContext.Budget.local.copy(inputBytes = limit)
           else GoalPhaseBoundedContext.Budget.free(limit)
         for {
-          base <- _selected_packet(work, context, workResource, reviewIssueScope)
+          base <- _selected_packet(work, context, workResource, reviewIssueScope).map(_with_review_material(_, material))
           (instructions, _) <- nativeReviewPrompt(base.noSpaces, limit, ceiling = packageCeiling).toOption
           prepared <- ReviewEvidenceSelection.prepare(request, instructions, budget).toOption
           if (if (complete) GoalPhaseBoundedContext.decidable(prepared.first)
@@ -818,7 +822,9 @@ private[smworkflow] object GoalPhaseApiReview {
     def prepared(packet: String): Option[ReviewEvidenceSelection.Prepared] = _issued.get(packet)
 
     /** Divides the review for a route that its one package does not fit. Nothing is sent here. */
-    def splitC(limit: Int, tokens: Long): Consequence[Either[String, SplitReview]] = _request_c.flatMap {
+    def splitC(limit: Int, tokens: Long): Consequence[Either[String, SplitReview]] =
+      if (requireSinglePackage) Consequence.success(Left("selected-review-material-requires-one-package"))
+      else _request_c.flatMap {
       case Left(reason) => Consequence.success(Left(reason))
       case Right(request) => _issued_review_c(actual).map { (work, context) =>
         val budget = if (limit <= localReviewPreparationTarget) GoalPhaseBoundedContext.Budget.local.copy(inputBytes = limit)
@@ -829,7 +835,7 @@ private[smworkflow] object GoalPhaseApiReview {
           instructions <- nativeReviewPrompt(_split_packet(base, "group", 99, 99).noSpaces, limit, ceiling = packageCeiling)
             .map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
           split <- WorkflowEvidenceSplit.split(request, instructions, budget, tokens).left.map(_.reason)
-        } yield new SplitReview(split, base, request, budget, limit)
+        } yield new SplitReview(split, base, request, budget, limit, material)
       }
     }
 
@@ -865,16 +871,16 @@ private[smworkflow] object GoalPhaseApiReview {
   }
 
   def measuredNativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
-    requiredPaths: Vector[String], reviewIssueScope: Option[Set[String]])(
+    requiredPaths: Vector[String], reviewIssueScope: Option[Set[String]], reviewMaterial: Option[Json] = None)(
     materialC: Int => Consequence[GoalPhaseNativeReviewPackage.MaterialObservation]
   ): Consequence[NativePackagePreparation] = {
     import NativePackagePreparation.*
-    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope).flatMap {
+    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope, reviewMaterial).flatMap {
       case None => Consequence.success(Unavailable)
       case Some(base) if base > limit => Consequence.success(Oversized(base.toLong, limit))
       case Some(base) => materialC(limit - base + 2).flatMap { material =>
         material.files match {
-          case Some(files) => nativePackageC(actual, workResource, files, limit, requiredPaths, reviewIssueScope)
+          case Some(files) => nativePackageC(actual, workResource, files, limit, requiredPaths, reviewIssueScope, reviewMaterial)
             .map(_.fold[NativePackagePreparation](Unavailable)(Ready.apply))
           case None => Consequence.success(material.minimumBytes.map(_ + base - 2).filter(_ > limit)
             .fold[NativePackagePreparation](Unavailable)(Oversized(_, limit)))
@@ -886,7 +892,7 @@ private[smworkflow] object GoalPhaseApiReview {
   /** Assemble the public packet shape from an issued native review and its exact tree material. */
   def nativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String,
     files: Vector[(String, String)], limit: Int, requiredPaths: Vector[String] = Vector.empty,
-    reviewIssueScope: Option[Set[String]] = None): Consequence[Option[String]] =
+    reviewIssueScope: Option[Set[String]] = None, reviewMaterial: Option[Json] = None): Consequence[Option[String]] =
     if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
@@ -904,7 +910,7 @@ private[smworkflow] object GoalPhaseApiReview {
         markers = files.collect { case (name, content) if content == GoalPhaseNativeReviewPackage.addedContent => name }
         if GoalPhaseNativeReviewPackage.addedMarkersMatch(changed, diff, markers)
         if _package_matches(packet, work, context, workResource, reviewIssueScope)
-        encoded = packet.noSpaces
+        encoded = _with_review_material(packet, reviewMaterial).noSpaces
         if encoded.getBytes(UTF_8).length <= limit
       } yield encoded
     }
@@ -1725,7 +1731,16 @@ private[smworkflow] object GoalPhaseApiReview {
         "For insufficient-context use empty conditions and advisories arrays. " +
         "Omit reviewFollowup unless outcome is decision-needed and a follow-up is actually required.\n"
     }
-    val prompt = _corrected_prompt(prefix + base, priorCorrection)
+    val packet = io.circe.parser.parse(packageJson).toOption
+    val evidenceinstructions = packet.filter(value => field(value, "kind").asString.contains("ReviewStep") &&
+      field(value, "group").isNull && field(value, "split").isNull).fold("") { value =>
+      val material = if (field(value, "reviewMaterial").isObject)
+        "reviewMaterial contains candidate-bound contextual excerpts. It does not prove unrelated upstream release qualification. " else ""
+      material + "Use the bounded insufficient-context request when an authorized item or range can finish this review. " +
+        "If only missing evidence requires a complete independent review, return decision-needed with empty findings and reviewFollowup {kind: review-scope}. " +
+        "Report actual source defects through the ordinary repair verdict with all real findings and applicable issue dispositions.\n"
+    }
+    val prompt = _corrected_prompt(prefix + evidenceinstructions + base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
     Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
   }
@@ -1738,7 +1753,8 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** The packages of a divided review: one for each group, and one that joins their results. */
   private[admission] final class SplitReview(val split: WorkflowEvidenceSplit.Split, base: Json,
-    request: GoalPhaseBoundedContext.FirstRequest, budget: GoalPhaseBoundedContext.Budget, limit: Int) {
+    request: GoalPhaseBoundedContext.FirstRequest, budget: GoalPhaseBoundedContext.Budget, limit: Int,
+    material: Option[Json] = None) {
     private def _text(packet: Json, prepared: ReviewEvidenceSelection.Prepared): Option[String] = for {
       evidence <- io.circe.parser.parse(prepared.first.text).toOption
       text = packet.mapObject(_.add("evidence", evidence)).noSpaces
@@ -1750,12 +1766,19 @@ private[smworkflow] object GoalPhaseApiReview {
 
     def joining(results: Vector[WorkflowEvidenceSplit.Result]): Either[String, (String, ReviewEvidenceSelection.Prepared)] = {
       val packet = _split_packet(base, "joining", split.groups.size + 1, split.groups.size)
+      val selected = _joining_c(_with_review_material(packet, material), results)
+      if (material.isEmpty) selected
+      else selected.orElse(_joining_c(packet.mapObject(_.add("completenessSource",
+        Json.fromString("Supplemental review material unavailable within the joining review byte limit."))), results))
+    }
+
+    private def _joining_c(packet: Json, results: Vector[WorkflowEvidenceSplit.Result]):
+      Either[String, (String, ReviewEvidenceSelection.Prepared)] =
       for {
         instructions <- nativeReviewPrompt(packet.noSpaces, limit, ceiling = packageCeiling).map(_._1).left.map(_ => "the-shared-part-leaves-no-room")
         prepared <- WorkflowEvidenceSplit.joining(request, split, results, instructions, budget).left.map(_.reason)
         text <- _text(packet, prepared).toRight("encoded-limit-exceeded")
       } yield (text, prepared)
-    }
   }
 
   private val _group_instructions = "This review is one of several that together cover the change. evidence shows the part of the change that you judge. " +

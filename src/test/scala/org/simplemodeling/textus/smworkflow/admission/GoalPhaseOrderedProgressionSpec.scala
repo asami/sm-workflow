@@ -45,6 +45,44 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
       Commit(id, pending.candidate.get.head, tree))))
   }
 
+  "Evidence resubmission for a checked Step" should {
+    "return an ordinary review-origin repair to independent review with the same validation and consumed repair count" in {
+      Given("an accepted first Step and a checked second Step whose independent review reserved one ordinary repair")
+      val accepted = close(initial, oid('c'), oid('d'))
+      val inspected = take(accepted.acceptC(SemanticCompleted(work(accepted), "Second Step implementation returned")))
+      val candidate = Snapshot(accepted.tipSnapshot.head, oid('e'))
+      val validating = take(inspected.acceptC(CandidateObserved(candidate)))
+      val review = take(validating.acceptC(ChecksObserved(candidate, Vector("focused-2"), "retained-checks", true)))
+      val repair = take(review.acceptC(ReviewAdmitted(work(review), candidate, "retained-checks",
+        "independent-review", ReviewOutcome.Repair, Some(directive))))
+
+      When("the native owner admits evidence-only resubmission for the exact prior review")
+      val resumed = take(repair.reviewEvidenceResubmissionC(candidate, "retained-checks", review.generation))
+
+      Then("the checked candidate requires a distinct independent review while the prior Step and repair history are retained")
+      resumed.stage shouldBe Stage.Review
+      resumed.candidate shouldBe Some(candidate)
+      resumed.checksReceipt shouldBe Some("retained-checks")
+      resumed.reviewEvidence shouldBe None
+      resumed.repairDirective shouldBe None
+      resumed.generation shouldBe repair.generation + 1L
+      resumed.completed shouldBe accepted.completed
+      resumed.repairs shouldBe repair.repairs
+      resumed.ordinaryRepairs shouldBe repair.ordinaryRepairs
+      resumed.repairObservations shouldBe repair.repairObservations
+      work(resumed).kind shouldBe WorkKind.ReviewStep
+
+      When("resubmission is attempted again or with a crossed base or predecessor generation")
+      val refused = Vector(
+        resumed.reviewEvidenceResubmissionC(candidate, "retained-checks", review.generation),
+        repair.reviewEvidenceResubmissionC(candidate.copy(head = base.head), "retained-checks", review.generation),
+        repair.reviewEvidenceResubmissionC(candidate, "retained-checks", repair.generation))
+
+      Then("each request is refused at that boundary")
+      refused.foreach(_.isSuccess shouldBe false)
+    }
+  }
+
   "A structural replan after accepted Steps" should {
     "reuse the applicable prefix and close new work from the actual historical Git tip" in {
       Given("two accepted Steps followed by an open Implementation and two insertions in the revised order")

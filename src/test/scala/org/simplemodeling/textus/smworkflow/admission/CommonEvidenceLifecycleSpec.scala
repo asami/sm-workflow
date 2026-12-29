@@ -20,7 +20,8 @@ import CommonEvidenceLifecycle as L
 /** Explicit specification-owned File and indexed-store seams. These observations
   * specify business projection semantics, never physical gzip or live Phase closure.
   * @since   Oct. 21, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object CommonEvidenceLifecycleFixture {
@@ -49,6 +50,7 @@ private[admission] object CommonEvidenceLifecycleFixture {
     var representationCreates = 0
     var directories = Vector.empty[String]
     var queries = Vector.empty[QueryDirective]
+    var sourceAdmission: E.Source => Consequence[Unit] = _ => Consequence.unit
     var beforeWrite = () => ()
     var conflictDirectory = false
     var failWrite = false
@@ -63,6 +65,7 @@ private[admission] object CommonEvidenceLifecycleFixture {
     private var _names = 0
     private var _saved = false
     def names: Int = _names
+    override def admitSourceC(source: E.Source): Consequence[Unit] = sourceAdmission(source)
     def allocateNameC(): Consequence[String] = { _names += 1; Consequence.success("opaque-" + _names) }
     def loadC(key: String): Consequence[Option[String]] =
       if (_saved && failLifecycleReadAfterSave && key.endsWith(":lifecycle")) Consequence.stateConflict("SPECIFICATION-OWNED lost subsequent read")
@@ -143,6 +146,81 @@ final class CommonEvidenceLifecycleSpec extends AnyWordSpec with Matchers with G
     take(L.manageC(store, policy, V.EvidenceRetentionInput(id, Some("1"), action, reason, review), at))
   private def _due(kind: String, limit: Int = 20, after: Option[String] = None): V.EvidenceDueInput =
     V.EvidenceDueInput("repository", Some("6.4"), Some("selected-goal"), kind, Some(limit), after)
+
+  "Participant-scoped provider evidence" should {
+    "admit the source before describing or managing a protected archive and keep it out of the general Journal" in {
+      Given("a retained provider archive and a participant who cannot admit its source")
+      val store = new Memory
+      val archived = archive(store, GoalPhaseProviderMaterials.sourcePrefix + "owner")._1
+      val savedrows = store.rows
+      val savedindex = store.indexed
+      var journalwrites = 0
+      val record = (_: E.Allocation, _: E.Observation) => {
+        journalwrites += 1
+        Consequence.stateConflict[V.JournalRecordingState]("Unexpected Journal projection")
+      }
+      store.sourceAdmission = _ => Consequence.securityPermissionDenied("Different participant")
+      val review = now.plusSeconds(1)
+      When("the participant requests detail, retention changes, and Journal recording")
+      val detail = _describe(store, archived.identity)
+      val hold = _retention(store, archived.identity, "hold", Some("Reason"), Some(review.toString))
+      val tracked = _retention(store, archived.identity, "track")
+      val journal = take(E.recordWithStorageC(store, policy, archived.identity, record))
+      Then("the denial exposes no metadata and leaves payload and lifecycle storage untouched")
+      Vector(detail, hold, tracked).foreach { result =>
+        result.status shouldBe "unavailable"
+        result.read shouldBe None
+        result.lifecycle shouldBe None
+      }
+      journal.status shouldBe "unavailable"
+      journal.evidence shouldBe None
+      store.reads shouldBe 0
+      store.rows shouldBe savedrows
+      store.indexed shouldBe savedindex
+      journalwrites shouldBe 0
+      When("the owning participant can admit the source")
+      store.sourceAdmission = _ => Consequence.unit
+      val held = _retention(store, archived.identity, "hold", Some("Reason"), Some(review.toString))
+      val ownerjournal = take(E.recordWithStorageC(store, policy, archived.identity, record))
+      Then("retention and underlying payload access work while the provider archive stays out of the Journal")
+      held.status shouldBe "held"
+      held.read.get.text shouldBe Some("実際の出力\n")
+      ownerjournal.status shouldBe "unsupported"
+      ownerjournal.evidence shouldBe None
+      journalwrites shouldBe 0
+    }
+
+    "withhold rows and continuation when a due query encounters a foreign provider archive" in {
+      Given("two held archives with the foreign provider archive ordered as the lookahead row")
+      val store = new Memory
+      val archives = Vector("first", "second").map { name =>
+        archive(store, GoalPhaseProviderMaterials.sourcePrefix + name)._1
+      }.sortBy(_.identity)
+      val foreign = archives.last
+      val dueat = now.plusSeconds(1)
+      archives.foreach(a => _retention(store, a.identity, "hold", Some("Review"), Some(dueat.toString)))
+      store.sourceAdmission = source =>
+        if (source == foreign.source) Consequence.securityPermissionDenied("Different participant") else Consequence.unit
+      When("the caller requests one row and then a page that includes the foreign archive")
+      val lookahead = take(L.dueC(store, policy, _due("holdReview", 1), dueat))
+      val selected = take(L.dueC(store, policy, _due("holdReview", 1, Some(archives.head.identity)), dueat))
+      Then("neither page exposes a result, count signal, or continuation from the denied archive")
+      Vector(lookahead, selected).foreach { result =>
+        result.status shouldBe "unavailable"
+        result.items shouldBe empty
+        result.hasMore shouldBe false
+        result.nextIdentity shouldBe None
+      }
+      When("both provider sources can be admitted")
+      store.sourceAdmission = _ => Consequence.unit
+      val allowed = take(L.dueC(store, policy, _due("holdReview", 1), dueat))
+      Then("normal bounded paging returns the authorized due detail and continuation")
+      allowed.status shouldBe "found"
+      allowed.items.map(_.read.get.metadata.get.evidence.identity) shouldBe Vector(archives.head.identity)
+      allowed.hasMore shouldBe true
+      allowed.nextIdentity shouldBe Some(archives.head.identity)
+    }
+  }
 
   "Managed Evidence lifetime" should {
     "keep active Evidence without expiry and refuse completion from an active native instance" in {

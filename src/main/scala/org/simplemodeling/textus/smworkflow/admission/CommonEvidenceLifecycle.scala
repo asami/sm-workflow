@@ -22,7 +22,7 @@ import CommonEvidence as E
 /** Mutable operational projections, separate from immutable Evidence and Journal.
   * All rows share the configured common Evidence collection and current UoW.
   * @since   Oct. 21, 2026
-  * @version Oct. 21, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object CommonEvidenceLifecycle {
@@ -233,25 +233,25 @@ private[smworkflow] object CommonEvidenceLifecycle {
   }
   def describeC(store: E.Storage, policy: E.Policy, input: V.EvidenceReadInput, now: Instant): Consequence[V.EvidenceDetailResult] = {
     if (!_valid_read(input)) Consequence.success(_result("invalid", "Evidence identity or revision is invalid"))
-    else {
-      val result = E.loadedC(store, input.identity).flatMap {
-        case None => Consequence.success(_result("absent", "Evidence association is absent"))
-        case Some((a, _)) if a.host != policy.hostIdentity => Consequence.success(_result("unavailable", "Evidence belongs to another host"))
-        case Some((a, observation)) =>
-          val lifecycle = loadC(store, a.identity).flatMap {
-            case Some(p) if p.repository == a.source.repository && p.phase == a.source.phase && p.session == a.source.session =>
-              _completion_c(store, a).flatMap { marker =>
-                if (p.completion == marker) Consequence.success(Some(p))
-                else Consequence.stateConflict("Evidence completion projection is incomplete or conflicting")
-              }
-            case None => Consequence.success(None)
-            case _ => Consequence.stateConflict("Evidence lifecycle association differs")
-          }
-          _detail_c(store, a, observation, now, lifecycle)
-      }
-      Consequence.success(result.fold(_ => _result("unavailable", "Evidence metadata unavailable"), v => v))
-    }
+    else Consequence.success(_describe_c(store, policy, input.identity, now).fold(
+      _ => _result("unavailable", "Evidence metadata unavailable"), v => v))
   }
+  private def _describe_c(store: E.Storage, policy: E.Policy, id: String, now: Instant): Consequence[V.EvidenceDetailResult] =
+    E.loadedForProviderAccessC(store, id, policy.hostIdentity).flatMap {
+      case None => Consequence.success(_result("absent", "Evidence association is absent"))
+      case Some((a, _)) if a.host != policy.hostIdentity => Consequence.success(_result("unavailable", "Evidence belongs to another host"))
+      case Some((a, observation)) =>
+        val lifecycle = loadC(store, a.identity).flatMap {
+          case Some(p) if p.repository == a.source.repository && p.phase == a.source.phase && p.session == a.source.session =>
+            _completion_c(store, a).flatMap { marker =>
+              if (p.completion == marker) Consequence.success(Some(p))
+              else Consequence.stateConflict("Evidence completion projection is incomplete or conflicting")
+            }
+          case None => Consequence.success(None)
+          case _ => Consequence.stateConflict("Evidence lifecycle association differs")
+        }
+        _detail_c(store, a, observation, now, lifecycle)
+    }
   def validateRetention(input: V.EvidenceRetentionInput, now: Instant): Boolean = try {
     input != null && _valid_read(V.EvidenceReadInput(input.identity, input.revision)) &&
       input.reason != null && input.reviewAt != null && (input.action match {
@@ -265,7 +265,7 @@ private[smworkflow] object CommonEvidenceLifecycle {
     if (!validateRetention(input, now)) Consequence.success(_result("invalid", "Evidence retention input is invalid"))
     else {
       val result = for {
-        loaded <- E.loadedC(store, input.identity)
+        loaded <- E.loadedForProviderAccessC(store, input.identity, policy.hostIdentity)
         detail <- loaded match {
           case None => Consequence.success(_result("absent", "Evidence association is absent"))
           case Some((a, _)) if a.host != policy.hostIdentity => Consequence.success(_result("unavailable", "Evidence belongs to another host"))
@@ -315,8 +315,16 @@ private[smworkflow] object CommonEvidenceLifecycle {
               p.completion.exists(c => !now.isBefore(expiresAt(c))) else p.holdReason.nonEmpty &&
               p.holdReviewAt.exists(s => !now.isBefore(Instant.parse(s)))))) Consequence.unit
           else Consequence.stateConflict("Evidence due query predicate was not honored")
+        _ <- values.lift(limit).filter(p => E.isProviderMaterialIdentity(p.evidenceIdentity)) match {
+          case Some(p) => E.loadedForProviderAccessC(store, p.evidenceIdentity, policy.hostIdentity).map(_ => ())
+          case None => Consequence.unit
+        }
         items <- values.take(limit).foldLeft(Consequence.success(Vector.empty[V.EvidenceDetailResult])) { (acc, p) =>
-          acc.flatMap(items => describeC(store, policy, V.EvidenceReadInput(p.evidenceIdentity, Some("1")), now).map(items :+ _))
+          acc.flatMap { items =>
+            val detail = if (E.isProviderMaterialIdentity(p.evidenceIdentity)) _describe_c(store, policy, p.evidenceIdentity, now)
+              else describeC(store, policy, V.EvidenceReadInput(p.evidenceIdentity, Some("1")), now)
+            detail.map(items :+ _)
+          }
         }
       } yield V.EvidenceDueResult("found", "Due operational Evidence; no deletion or acceptance decision", items,
         values.size > limit, if (values.size > limit) values.take(limit).lastOption.map(_.evidenceIdentity) else None)

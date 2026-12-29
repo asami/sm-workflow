@@ -114,6 +114,7 @@ org.simplemodeling.textus.smworkflow
 |------+------|--------------|
 | sessionId | string | 1 |
 | sourceHistoryObservationResource | string | ? |
+| reviewEvidenceRecovery | string | ? |
 
 ## GoalPhaseDiagnosticSelection
 
@@ -8678,6 +8679,8 @@ Optional reviewTestReselection is an authenticated participant direction to omit
 
 Optional resumeDeferredPlanning is the exact native revision of an accepted Defer on the current ordinary Plan-revision decision. The authenticated participant may explicitly reopen the saved proposal as a fresh Human question in the same Session. The original answer and adopted Plan remain in history. Reopening issues no semantic work or checks and adopts no proposal. Repeat of the exact request displays the newly issued unanswered question. Without this option, Defer stays quiet. This option is exclusive with the other continuation options.
 
+Optional reviewEvidenceRecovery is a closed JSON object with workResource, candidate (head and tree), checksReceipt, issueIdentities, and material (checks, definitions, and sourceRanges containing path, firstLine, and lastLine). The authenticated Phase participant selects all recurring findings of the actual prior independent Step review on the exact checked candidate. The reviewer must have explicitly identified each finding as evidence-only. The exact ordinary caller RepairStep must be available and unclaimed with prior provider effects accounted for. The runtime verifies the selection's authority and at least one available item before retaining the transition. The old review and its issues, successful checks, and repair counts remain in history. A separate ordinary Advance resumes independent review. This continuation is exclusive with the other continuation options.
+
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
 ##### TYPE
@@ -8703,6 +8706,7 @@ GoalPhaseAdvanceInput
 | reviewFollowupFailureResource | string | ? |
 | reviewTestReselection | string | ? |
 | resumeDeferredPlanning | string | ? |
+| reviewEvidenceRecovery | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |
@@ -13172,6 +13176,8 @@ Read exact native issued work through its existing owner in the executing authen
 Explicitly retrieve only the selected retained issued work as its original full public business response. This is the compatibility/detail operation for compact control responses. Requires the original participant and exact Component/Workflow/Session/continuation/revision and owning input codec. It grants no completion authority and does not require the historical continuation to remain current.
 
 The optional `native-review-outcome` view selects the retained native provider outcome for an exact GoalPhase ReviewStep or ReviewPhase. It returns the observed status and reason, any sanitized provider receipt, and the typed result JSON and sidecar reference when available. A completed suspended review also reports eligibility for existing deterministic issue-scope correction. The observed provider outcome is independent of native result admission.
+
+For the native provider materials view, append the exact provider attempt identity to `native-provider-materials:` and supply the original GoalPhase work resource. It returns retained initial or follow-up material from the typed AI runner when authorized and available, with omissions and the observed boundary for preparation, runner input access, or attributable runner reply. Claude Code process calls and external Codex work have separate execution boundaries and are outside this view. Historical prompts require an actual retained observation.
 
 Ordinary GoalPhase and RepositorySync review responses include compact check evidence. The view `review-check-excerpt` requires `range` as JSON with the exact check, stream, firstLine and lastLine from the issued review or the failed Compile of an issued GoalPhase Step RepairStep. It reads at most 128 requested lines from that retained check, with no validation or replay. The view `legacy-review-body` explicitly retrieves the legacy full check fields for those original review clients.
 

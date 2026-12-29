@@ -690,6 +690,8 @@ private[admission] object GoalPhaseBoundedContext {
   private val _resolved_lines = 400
   private val _definition_body = "definition-body"
 
+  def resolvedLineLimit: Int = _resolved_lines
+
   private def _definition_source(index: Index, definition: WorkflowEvidenceSelection.Definition):
     Either[String, (WorkflowEvidenceSelection.Source, Fact.Excerpt)] = {
     val declaration = definition.declaration
@@ -753,6 +755,10 @@ private[admission] object GoalPhaseBoundedContext {
   private[admission] def reviewFindingDefinitions(findings: Vector[String], sources: Either[String, Index],
     maximumBytes: Int): Vector[Json] = {
     val names = findings.flatMap(finding => _qualified_finding_reference.findAllIn(finding).toVector).distinct
+    reviewNamedDefinitions(names, sources, maximumBytes)
+  }
+
+  def reviewNamedDefinitions(names: Vector[String], sources: Either[String, Index], maximumBytes: Int): Vector[Json] = {
     val (rows, _) = names.take(10).foldLeft((Vector.empty[Json], maximumBytes)) { case ((kept, room), name) =>
       val material = for {
         index <- sources
@@ -760,21 +766,34 @@ private[admission] object GoalPhaseBoundedContext {
         source <- index.source(definition.path).toRight("source-unavailable")
         declaration = definition.declaration
         _ <- Either.cond(declaration.lastLine - declaration.firstLine < _resolved_lines, (), "declaration-line-limit")
-        _ <- Either.cond(source.lines.slice(declaration.firstLine - 1, declaration.lastLine)
-          .foldLeft(0L)((size, line) => size + line.length + 1) <= room.toLong + 1, (), "diagnostic-limit-exceeded")
-        full <- _definition_source(index, definition)
-        bytes = full._2.content.text.getBytes(UTF_8).length
+        body <- reviewSourceRange(source, declaration.firstLine, declaration.lastLine, room)
+        row = Json.obj("name" -> _text(name), "path" -> _text(definition.path), "blob" -> _text(source.file.blob),
+          "firstLine" -> Json.fromInt(declaration.firstLine), "lastLine" -> Json.fromInt(declaration.lastLine), "text" -> _text(body))
+        bytes = row.noSpaces.getBytes(UTF_8).length
         _ <- Either.cond(bytes <= room, (), "diagnostic-limit-exceeded")
-      } yield (Json.obj("name" -> _text(name), "path" -> _text(definition.path), "blob" -> _text(source.file.blob),
-        "firstLine" -> Json.fromInt(declaration.firstLine), "lastLine" -> Json.fromInt(declaration.lastLine),
-        "text" -> _text(full._2.content.text)), bytes)
+      } yield row -> bytes
       material match {
         case Right((row, bytes)) => (kept :+ row, room - bytes)
-        case Left(reason) => (kept :+ Json.obj("name" -> _text(name), "unavailable" -> _text(reason)), room)
+        case Left(reason) =>
+          val unavailable = Json.obj("name" -> _text(name), "unavailable" -> _text(reason))
+          (kept :+ unavailable, (room - unavailable.noSpaces.getBytes(UTF_8).length).max(0))
       }
     }
     rows ++ Option.when(names.size > 10)(Json.obj("unavailable" -> _text("declaration-count-limit"))).toVector
   }
+
+  def reviewSourceRange(source: WorkflowEvidenceSelection.Source, firstLine: Int, lastLine: Int,
+    maximumBytes: Int): Either[String, String] = for {
+    _ <- Either.cond(firstLine >= 1 && lastLine >= firstLine && lastLine - firstLine < _resolved_lines,
+      (), "invalid-source-range")
+    _ <- Either.cond(lastLine <= source.lines.size, (), "source-range-unavailable")
+    lines = source.lines.slice(firstLine - 1, lastLine)
+    _ <- Either.cond(lines.foldLeft(0L)((size, line) => size + line.length + 1) <= maximumBytes.toLong + 1,
+      (), "diagnostic-limit-exceeded")
+    text = source.excerpt(firstLine, lastLine).content.text
+    _ <- Either.cond(text.getBytes(UTF_8).length <= maximumBytes, (), "diagnostic-limit-exceeded")
+    _ <- Either.cond(GoalPhaseReviewMaterial.maySupply(text), (), "sensitive-content-omitted")
+  } yield text
 
   /** A name that the manifest does not list, but that means one place in the files that this work may read. */
   def resolvable(request: FirstRequest, id: String): Boolean = id match {

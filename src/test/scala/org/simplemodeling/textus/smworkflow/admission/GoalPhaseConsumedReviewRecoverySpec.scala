@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 import org.goldenport.Consequence
 import org.goldenport.cncf.component.{Component, ComponentCreate, ComponentId, ComponentInstanceId, ComponentOrigin}
 import org.goldenport.cncf.context.ExecutionContext
@@ -12,13 +12,14 @@ import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.record.Record
-import org.goldenport.protocol.Property
+import org.goldenport.protocol.{Property, Request as ProtocolRequest}
 import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseNativeReviewAttempt as A
 import GoalPhaseNativeWork as W
+import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification of independent review replacement after provider completion.
   * @since   Dec. 29, 2026
@@ -31,6 +32,33 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
   override protected def recoveryStrategyFixture: Boolean = true
 
   private val _parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision)
+  private val _evidence_fixture = "retained-review-evidence"
+  private val _evidence_parameters = {
+    val collection = ThreeWorkflowNormalHostFixture.collection("common_evidence")
+    val grant = Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
+      "storeName" -> "workflow".asJson, "collection" -> collection.asJson)
+    val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields =>
+      fields.add("records", Json.fromValues(fields("records").flatMap(_.asArray).get :+ grant)))
+    val evidence = Json.obj("schemaVersion" -> CommonEvidence.schemaVersion.asJson, "storeName" -> "workflow".asJson,
+      "collection" -> collection.asJson, "hostIdentity" -> "consumed-review-fixture".asJson,
+      "workspaceIdentity" -> TypedGitHostPlanFixture.workspace.asJson,
+      "directory" -> "target/consumed-review-evidence".asJson)
+    _parameters ++ Map("textus.subsystem.storage.plan" -> storage.noSpaces, CommonEvidence.declaration.name -> evidence.noSpaces)
+  }
+
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+    val product = root.resolve("repository/src/test/scala/ProductCheck.scala")
+    val fresh = !Files.exists(product)
+    super._prepare_sbt_build_(root, scenario)
+    if (fresh && root.getFileName.toString.startsWith(_evidence_fixture + "-")) {
+      val text = Files.readString(product)
+      val target = "java.nio.file.Files.readString(root.resolve(\"value.txt\"))"
+      val initial = target + " == \"selected semantic change\\n\""
+      val expected = "Set(\"selected semantic change\\n\", \"corrected semantic change\\n\").contains(" + target + ")"
+      require(text.contains(initial), "The retained review fixture must start with the selected full Test product assertion")
+      Files.writeString(product, text.replace(initial, expected))
+    }
+  }
 
   private def _submit_edit(episode: RecoveryEpisode, id: String, repair: Boolean = false): Option[String] = {
     var properties = List.empty[Property]
@@ -59,7 +87,7 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
     knownissue
   }
 
-  private def _install_reviewer(episode: RecoveryEpisode)(respond: String => Record): Unit = {
+  private def _install_reviewer(episode: RecoveryEpisode, capture: Option[AiRecordRequest => Unit] = None)(respond: String => Record): Unit = {
     val socket = new WorkflowAiDispatch.ProviderRoutingSocket
     val provider = ComponentId("org.example.ConsumedReviewFixture")
     val runner = new AiRunner {
@@ -77,6 +105,7 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
         } yield (id, work, model, wire.get[String]("routingPolicy").toOption)
         selected.fold(Consequence.operationInvalid[AiRecordResponse]("Fixture handles native review only")) {
           (attempt, work, thinking, routing) =>
+            capture.foreach(_(request))
             val execution = Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "gpt-oss:20b")
             val route = attempt + ":ollama"
             val receipt = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson,
@@ -107,6 +136,30 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
       saved <- reader.loadRetainedC(WorkflowMechanicalTransition.Reference(attempt + ":result", "1"))(using call.executionContext)
     } yield { retained = saved.map(_.receipt.payload.value); () })
     retained.getOrElse(fail("The provider result is missing from its original receipt"))
+  }
+
+  private def _provider_prompt(request: AiRecordRequest): String = {
+    val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder")
+      .getOrElse(fail("The typed provider content supplier is absent")).value
+      .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+    take(supplier.get())
+  }
+
+  private def _provider_materials(episode: RecoveryEpisode,
+    reference: V.WorkflowRetainedWorkReference, attempt: String): Record =
+    read_control_value[V.WorkflowRetainedWorkReadResult](take(episode.owner.executeOperationResponseInContext(
+      ProtocolRequest.of(component = episode.component.name, service = WorkflowRetainedWork.serviceName,
+        operation = WorkflowRetainedWork.readOperation, properties = List(
+          Property("input", reference.toRecord(), None),
+          Property("view", GoalPhaseProviderMaterials.viewPrefix + attempt, None))), episode.actor))).response
+
+  private def _provider_body(episode: RecoveryEpisode, materials: Record): V.EvidenceReadResult = {
+    val reference = materials.getAny("bodyEvidence").collect { case value: Record => value }
+      .getOrElse(fail("Provider materials have no public body Evidence reference"))
+    val input = V.EvidenceReadInput(reference.getString("identity").get, reference.getString("revision"))
+    read_control_value[V.EvidenceReadResult](take(episode.owner.executeOperationResponseInContext(
+      ProtocolRequest.of(component = episode.component.name, service = "EvidenceService", operation = "readEvidence",
+        properties = List(Property("input", input.toRecord(), None))), episode.actor)))
   }
 
   "Ordinary GoalPhase Advance" should {
@@ -223,6 +276,174 @@ final class GoalPhaseConsumedReviewRecoverySpec extends AnyWordSpec with GoalPha
         Some(_provider_attempt(episode, sends.last)) shouldBe completed
         compileExecutions(root).size shouldBe 2
         sends.size shouldBe 2
+      }
+    }
+
+    "supply an exact retained Test capture and source range to one independent review after recurring evidence repair" in {
+      import GoalPhaseReviewEvidenceRecovery.Request
+      import GoalPhaseReviewMaterial.{Selection, SourceRange}
+
+      Given("an independent ReviewStep returning a real issue and a caller repair that changes its actual candidate")
+      val root = freshRecoveryRoot(_evidence_fixture)
+      val product = root.resolve("repository/value.txt")
+      val executions = root.resolve("sbt-executions.txt")
+      val finding = "The selected wording and its producer check need complete evidence. This is an evidence-only finding."
+      var session = ""
+      var issue = ""
+      var sends = Vector.empty[String]
+      var prompts = Vector.empty[String]
+      var recovery = Option.empty[Request]
+      var nextrevision = 0L
+      var lastreview = Option.empty[A.Attempt]
+      var checkexecutions = Vector.empty[String]
+      var successor = Option.empty[V.WorkflowRetainedWorkReference]
+      var initialmaterials = Option.empty[Record]
+      withRecoveryEpisode(root, initialize = true, additionalParameters = _evidence_parameters, fullTest = true) { episode =>
+        _install_reviewer(episode, Some(request => if (sends.size == 2) prompts :+= _provider_prompt(request))) { attempt =>
+          sends :+= attempt
+          sends.size match {
+            case 1 => Record.dataAuto("outcome" -> "repair", "summary" -> "Repair the wording",
+              "findings" -> Vector(finding))
+            case 2 => Record.dataAuto("outcome" -> "repair", "summary" -> "The same evidence remains incomplete",
+              "findings" -> Vector(finding), "issueReport" -> V.GoalPhaseIssueReport(Vector(
+                V.GoalPhaseIssueDisposition(issue, "RECURRING", "The original evidence gap recurs.", Some(1))), Vector.empty).toRecord())
+            case 3 => Record.dataAuto("outcome" -> "decision-needed", "summary" -> "Review material received",
+              "findings" -> Vector.empty[String], "issueReport" -> V.GoalPhaseIssueReport(Vector(
+                V.GoalPhaseIssueDisposition(issue, "NOT_REVIEWED", "No verdict given; preserve the existing issue.", None)), Vector.empty).toRecord(),
+              "reviewFollowup" -> Record.dataAuto("kind" -> "human-decision", "question" -> "How should this remaining issue be resolved?"))
+            case _ => fail("Review evidence resubmission must issue only one successor")
+          }
+        }
+        session = episode.start().sessionId
+        episode.advance(session).work.map(_.kind) shouldBe Some("ImplementStep")
+        Files.writeString(product, "selected semantic change\n")
+        _submit_edit(episode, session)
+        val first = episode.advance(session)
+        withClue(first.message) { first.work.map(_.kind) shouldBe Some("RepairStep") }
+        Files.writeString(product, "corrected semantic change\n")
+        issue = _submit_edit(episode, session, repair = true).getOrElse(fail("The caller repair did not receive its original issue"))
+
+        And("the re-review retains that issue as recurring and issues a second, unclaimed caller repair")
+        val pending = episode.advance(session)
+        withClue(pending.message) { pending.work.map(_.kind) shouldBe Some("RepairStep") }
+        sends.size shouldBe 2
+        val returned = _provider_attempt(episode, sends.last)
+        lastreview = Some(returned)
+        returned.outcome.flatMap(_.result).flatMap(_.issueReport).toVector.flatMap(_.dispositions).map(entry =>
+          entry.issueIdentity -> entry.disposition) shouldBe Vector(issue -> "RECURRING")
+        val frontier = episode.current(session)
+        val ordinal = pending.repairProgress.get.ordinaryCount
+        val receipt = returned.binding.checksReceipt
+        val source = receipt.stripPrefix(session + ":ordered-validation:").stripSuffix(":validation")
+        val checked = episode.retained(session, source, "validation").getOrElse(fail("The original passed Test is not retained"))
+        val check = checked.payload.receipts.find(_.identity == "test").getOrElse(fail("The retained Test receipt is absent"))
+        val stdout = episode.managedOutput(check)._1
+        stdout should include ("PRODUCT_CHECK_PASSED")
+        checkexecutions = Files.readString(executions).linesIterator.toVector
+        checkexecutions.size shouldBe 2
+        episode.prepare { call => WorkflowRetainedWork.referenceC(pending.issuedWorkContext.get, call.core).map { reference =>
+          recovery = Some(Request(WorkflowRetainedWork.resource(reference), returned.binding.candidate, receipt, Vector(issue),
+            Selection(Vector("test"), Vector.empty, Vector(SourceRange("value.txt", 1, 1)))))
+        } }
+        val requested = recovery.get
+        def _arguments_(request: Request): List[Property] = NativeWorkflowOperationInputFixture.advance(session) :+
+          Property("reviewEvidenceRecovery", request.asJson.noSpaces, None)
+
+        When("the participant submits changed bindings and an unavailable check before making the exact evidence selection")
+        val altered = Vector(requested.copy(candidate = requested.candidate.copy(tree = "f" * 40)),
+          requested.copy(checksReceipt = receipt + "-crossed"))
+        altered.foreach(value => episode.call("advanceGoalPhase", _arguments_(value)).isSuccess shouldBe false)
+        val unavailable = requested.copy(material = Selection(Vector.empty, Vector.empty, Vector(SourceRange("value.txt", 999, 999))))
+        episode.call("advanceGoalPhase", _arguments_(unavailable)) match {
+          case Consequence.Failure(conclusion) =>
+            conclusion.show should include ("Review evidence resubmission has no available selected material")
+          case _ => fail("Unavailable evidence must not supersede the issued repair")
+        }
+        val refused = episode.current(session)
+        refused.revision shouldBe frontier.revision
+        refused.history shouldBe frontier.history
+        refused.suspension shouldBe frontier.suspension
+        val retained = episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", _arguments_(requested))
+        val selected = episode.current(session)
+        val repeated = episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", _arguments_(requested))
+
+        Then("a single selection is retained before any review or check executes")
+        retained.kind shouldBe "Wait"
+        repeated.kind shouldBe "Wait"
+        selected.history.dropRight(1) shouldBe frontier.history
+        val replayed = episode.current(session)
+        replayed.revision shouldBe selected.revision
+        replayed.history shouldBe selected.history
+        replayed.suspension shouldBe selected.suspension
+        sends.size shouldBe 2
+        Files.readString(executions).linesIterator.toVector shouldBe checkexecutions
+
+        When("ordinary Advance sends the selected materials to the next independent provider")
+        val review = episode.advance(session)
+
+        Then("the provider's actual encoded prompt contains the exact passed output and candidate-linked source text")
+        review.repairProgress.get.ordinaryCount shouldBe ordinal
+        sends.distinct.size shouldBe 3
+        prompts.size shouldBe 1
+        val packet = io.circe.parser.parse(prompts.head.linesIterator.toVector.last).fold(error => fail(error.message), identity)
+        val material = packet.hcursor.downField("reviewMaterial")
+        material.get[String]("validationReceipt").toOption shouldBe Some(receipt)
+        material.downField("candidate").get[String]("head").toOption shouldBe Some(requested.candidate.head)
+        material.downField("candidate").get[String]("tree").toOption shouldBe Some(requested.candidate.tree)
+        val output = material.downField("checks").downArray
+        output.get[String]("executionId").toOption shouldBe Some(check.managedSbt.get.intent.executionId.value)
+        output.get[String]("stdout").toOption shouldBe Some(stdout)
+        val range = material.downField("sourceRanges").downArray
+        range.get[String]("path").toOption shouldBe Some("value.txt")
+        range.get[Int]("firstLine").toOption shouldBe Some(1)
+        range.get[Int]("lastLine").toOption shouldBe Some(1)
+        range.get[String]("text").toOption shouldBe Some("corrected semantic change")
+
+        When("the participant reads the exact successor WorkOrder and its body through the public Evidence service")
+        val resource = packet.hcursor.get[String]("workResource").toOption
+          .getOrElse(fail("The selected prompt has no exact successor WorkOrder resource"))
+        val reference = WorkflowRetainedWork.publicReference(take(WorkflowRetainedWork.decodeResourceC(resource)))
+        successor = Some(reference)
+        val materials = _provider_materials(episode, reference, sends.last)
+        initialmaterials = Some(materials)
+        val body = _provider_body(episode, materials)
+        val crossed = _provider_materials(episode, reference, sends(1))
+
+        Then("the body matches the actual runner supplier and the earlier attempt cannot supply material for this work")
+        materials.getString("dispatchBoundary") shouldBe Some("runner-reply-bound")
+        materials.getString("transportDelivery") shouldBe Some("unobserved")
+        materials.getString("checksReceipt") shouldBe Some(receipt)
+        materials.getString("bodyStatus") shouldBe Some("archived")
+        body.status shouldBe "found"
+        body.text shouldBe Some(prompts.head)
+        _provider_materials(episode, reference, sends.last) shouldBe materials
+        crossed.getString("status") shouldBe Some("unavailable")
+        crossed.getAny("bodyEvidence") shouldBe empty
+
+        episode.call("advanceGoalPhase", _arguments_(requested)).isSuccess shouldBe false
+        val current = episode.current(session)
+        current.history.count(_.causation.value.startsWith(GoalPhaseReviewEvidenceRecovery.cause)) shouldBe 1
+        _provider_attempt(episode, sends(1)) shouldBe returned
+        Files.readString(executions).linesIterator.toVector shouldBe checkexecutions
+        nextrevision = current.revision.value
+      }
+      withRecoveryEpisode(root, additionalParameters = _evidence_parameters, fullTest = true) { episode =>
+        _install_reviewer(episode)(_ => fail("Reopening the successor must not invoke another reviewer"))
+        When("ordinary Advance collects the successor and the participant reads its material after runtime restart")
+        val first = episode.advance(session)
+        val second = episode.advance(session)
+        val materials = _provider_materials(episode, successor.get, sends.last)
+        val body = _provider_body(episode, materials)
+
+        Then("both Advances and the repeated read retain the original frontier and material without further effects")
+        second.issuedWorkContext shouldBe first.issuedWorkContext
+        second.condition shouldBe first.condition
+        Some(materials) shouldBe initialmaterials
+        body.text shouldBe Some(prompts.head)
+        episode.current(session).revision.value shouldBe nextrevision
+        Some(_provider_attempt(episode, sends(1))) shouldBe lastreview
+        Files.readString(executions).linesIterator.toVector shouldBe checkexecutions
+        sends.size shouldBe 3
       }
     }
   }

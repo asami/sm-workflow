@@ -310,6 +310,20 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
+    /** The native owner proves the issued repair and its independent review predecessor. */
+    private[admission] def reviewEvidenceResubmissionC(snapshot: Snapshot, receipt: String,
+      previousReviewGeneration: Long): Consequence[State] =
+      if (stage == Stage.Repair && !phaseWide && !policyRepairPending && pendingRepair.isEmpty &&
+          !documentDecision && decision.isEmpty && decisionSource.isEmpty && releaseCommit.isEmpty &&
+          closureIntent.isEmpty && repositoryReceipt.isEmpty && heldPhaseRepair.isEmpty &&
+          reviewEvidence.isEmpty && stepAdmission.isEmpty && repairDirective.exists(_valid_directive) &&
+          validSnapshot(snapshot) && snapshot.head == candidateBase.head && candidate.forall(_ == snapshot) &&
+          text(receipt) && checksReceipt.forall(_ == receipt) &&
+          previousReviewGeneration > 0L && previousReviewGeneration == generation - 1L && generation < Long.MaxValue)
+        success(Stage.Review, newCandidate = Some(snapshot), newChecks = Some(receipt), newDirective = None,
+          newGeneration = generation + 1L, newstepreviewrequired = true)
+      else invalid("evidence re-review requires the original checked Step and its ordinary review-origin repair")
+
     /** Returns the original successful checks to independent review without the unresolved supplemental tests. */
     private[admission] def deferReviewTestsC(snapshot: Snapshot, original: String): Consequence[State] =
       if (stage == Stage.Validation && !phaseWide && stepReviewRequired && candidate.contains(snapshot) && text(original) &&

@@ -111,13 +111,14 @@ private[smworkflow] object GoalPhaseNativeServiceAssembly {
           reviewFailure <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, GoalPhaseReviewFollowupFailure.parameter)
           reviewReselection <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, GoalPhaseReviewTestReselection.parameter)
           deferredPlanning <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "resumeDeferredPlanning")
+          evidenceRecovery <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "reviewEvidenceRecovery")
           _ <- if (Vector(observation, releasedReview, reissuedReview, legacySuite, reviewFailure, reviewReselection,
-              deferredPlanning).count(_.nonEmpty) <= 1)
+              deferredPlanning, evidenceRecovery).count(_.nonEmpty) <= 1)
             Consequence.unit else F.invalid("Select only one explicit GoalPhase continuation")
           current = d.copy(sourceHistoryInvocation = Some(invocation), sourceHistoryObservation = observation)
           currentport <- GoalPhaseNativeWorkContinuation.bindC(current, definition, acknowledgement)
           result <- currentport.advanceC(identity.get, core, releasedReview, reissuedReview, legacySuite,
-            reviewFailure, reviewReselection, deferredPlanning)
+            reviewFailure, reviewReselection, deferredPlanning, evidenceRecovery)
         } yield NativeWorkflowOperationOutput.response(result)
       }
     }
