@@ -24,6 +24,15 @@ final class WorkflowSbtCompletionSpec extends AnyWordSpec with Matchers {
   private val previous = Json.obj("executionId" -> id.asJson, "ownerContext" -> caller, "target" -> target)
 
   "The durable SBT workflow boundary" should {
+    "keep the exact suite selection in the managed target across a reload" in {
+      val original = previous.as[Intent].fold(error => fail(error.toString), identity)
+      val suites = WorkflowSbtValidation.TestOnlySuites(Vector("org.example.FirstSpec", "org.example.SecondSpec"))
+      val typed = original.copy(operation = SbtOperation.TestOnly, target = original.target.copy(testOnlySuites = Some(suites)))
+      typed.asJson.as[Intent] shouldBe Right(typed)
+      typed.target.sbt.suiteClasses shouldBe Some(suites.classes)
+      typed.target.identity.suiteClasses shouldBe Some(suites.classes)
+      typed.copy(operation = SbtOperation.Test).asJson.as[Intent].isLeft shouldBe true
+    }
     "read the stored UUID intent and prior caller record into the same typed identities" in {
       val intent = previous.as[Intent].fold(error => fail(error.toString), identity)
       intent.executionId shouldBe take(StoredProcessExecutionId.parseC(id))

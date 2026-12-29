@@ -90,7 +90,9 @@ private[smworkflow] object GoalPhaseNativeRun {
     phaseFixCheckAll: Boolean = true,
     stepFixCheck: Boolean = true,
     optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None,
-    private[admission] val managedValidationWorkspace: Option[String] = None)
+    private[admission] val managedValidationWorkspace: Option[String] = None,
+    private[admission] val selectedSuiteChecks: Option[(Vector[String], Vector[GoalPhaseNativeValidation.Check]) =>
+      Consequence[Vector[GoalPhaseNativeValidation.Check]]] = None)
   final case class SelectedPlan(selectionIdentity: String, participantIdentity: String,
     plan: O.Plan, documents: Option[GoalPhaseDocumentSource.Bound] = None)
   trait PlanPort {

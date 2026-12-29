@@ -291,7 +291,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
               }.getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
             original = choice._1
             _ <- if (original.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.sbtKind == check.sbtKind &&
-              actual.effectiveTestScope == check.effectiveTestScope && ((check.native, actual.native) match {
+              actual.effectiveTestScope == check.effectiveTestScope && actual.testOnlySuites == check.testOnlySuites &&
+              ((check.native, actual.native) match {
                 case (None, None) => true
                 case (Some(from), Some(to)) => from.copy(workspace = to.workspace, fixedBinding = to.fixedBinding) == to &&
                   from.fixedBinding.exists(source => to.fixedBinding.exists(destination =>
@@ -402,7 +403,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     registeredOnly: Boolean = false): Consequence[(RepositorySyncProgramImpact.Selection, Option[P.BatchAdmission])] =
     batch match {
       case None => Consequence.success(selection -> None)
-      case Some(_) if selection.checks.exists(_.native.nonEmpty) || !selection.checks.exists(check =>
+      case Some(_) if selection.checks.exists(c => c.native.nonEmpty || c.testOnlySuites.nonEmpty) || !selection.checks.exists(check =>
           check.setupRequired.isEmpty && check.sbtKind.nonEmpty) => Consequence.success(selection -> batch)
       case Some(value) if registeredOnly && !_all_checks_fit_batch(selection.checks, available, value) =>
         Consequence.success(selection -> batch)
@@ -605,7 +606,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           case None => E.repositoryValidationAttemptC(scoped, check.ordinal, check.kind,
             Some(slot.checkWorkspaces.getOrElse(check.identity, slot.workspace)),
             lintBase = progress.candidate.map(_.parent), lintCandidateWorkspace = Some(slot.workspace),
-            testScope = check.effectiveTestScope).flatMap {
+            testScope = check.effectiveTestScope, testOnlySuites = check.testOnlySuites).flatMap {
             case SbtExecutionAttempt.Observed(value) => C.sbtReceiptC(check.identity, check.kind, value)
             case _ => N.uncertain("purpose check admission/execution is unavailable or unknown; no PASS, review acceptance or replay")
           }
@@ -697,13 +698,15 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         GoalPhaseOrderedProgression.Snapshot(candidate.commit, candidate.tree), check.identity, progress.attempt)
       result <- progress.sbtIntent match {
         case Some(intent) if intent.ownerContext == context && intent.target.workspace.value == workspace &&
-            intent.operation == E.validationOperation(check.kind) && intent.target.testScope == check.effectiveTestScope =>
+            intent.operation == E.validationOperation(check.kind) && intent.target.testScope == check.effectiveTestScope &&
+            intent.target.testOnlySuites == check.testOnlySuites =>
           E.readSbtCompletionC(scoped, intent).flatMap(collectC(scoped, source, intent, _))
         case Some(_) => N.invalid("Managed Purpose intent crosses its candidate or check")
         case None => for {
           _ <- RepositorySyncPurposeTestOnlyContinuation.authenticateC(store, source)
           _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
-          target <- E.managedValidationTargetC(scoped, check.ordinal, check.kind, Some(workspace), testScope = check.effectiveTestScope)
+          target <- E.managedValidationTargetC(scoped, check.ordinal, check.kind, Some(workspace),
+            testScope = check.effectiveTestScope, testOnlySuites = check.testOnlySuites)
           intent <- WorkflowSbtCompletion.Intent.freshC(scoped, context, target, E.validationOperation(check.kind))
           suffix = if (source.record.causation.value.contains(prefix + "-preparation-rejected-"))
             "-intent-retry-" + source.record.revision.value else "-intent"

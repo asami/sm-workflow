@@ -63,7 +63,8 @@ private[smworkflow] object WorkflowRepairAssessment {
     val complete = selected != null && receipts != null && selected.nonEmpty && selected.forall(_ != null) && receipts.forall(_ != null) &&
       selected.map(_.identity).distinct == selected.map(_.identity) &&
       receipts.map(_.identity) == selected.map(_.identity) &&
-      selected.zip(receipts).forall((check, receipt) => check.sbtKind.exists(V.productSuccessful(receipt, _)))
+      selected.zip(receipts).forall((check, receipt) => check.sbtKind.exists(V.productSuccessful(receipt, _)) &&
+        check.testOnlySuites.forall(suites => receipt.sbt.exists(suites.matches)))
     val behavior = kind != "code" || (complete &&
       selected.exists(_.sbtKind.contains(T.Kind.Compile)) && (!requiretest || selected.zip(receipts).exists((check, receipt) =>
         (check.sbtKind.contains(T.Kind.TestOnly) && receipt.sbt.flatMap(_.selection).exists(s =>

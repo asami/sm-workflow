@@ -862,7 +862,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         omitted = input.checks.filter(id => id == "fix-check" || lint.exists(_.identity == id))
         suppression = Option.when(!enabled && (omitted.nonEmpty || input.scalaLint == "required"))(omitted)
         effective = S.effectiveValidationInput(input, suppression)
-        available = if (enabled) h.checks else h.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+        configured = if (enabled) h.checks else h.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+        available <- StandardWorkflowRuntime.extendSuitePlanC(core, h.root, effective.checks, configured)
         selected <- if (delegation) DelegateTask.selectChecksC(effective, available)
           else Consequence.success(effective.checks.flatMap(id => available.find(_.identity == id)))
         _ <- if (task || input.commitSelection.nonEmpty) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
@@ -1271,6 +1272,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       intent <- payload.validationSbtIntent.map(Consequence.success).getOrElse(invalid("Managed check intent is absent"))
       _ <- if (state.stage == stage && state.pendingCheck.contains(check.identity) &&
           intent.ownerContext == context && intent.target.workspace.value == check.workspaceIdentity &&
+          intent.target.testOnlySuites == (if (preparation) None else check.testOnlySuites) &&
           intent.operation == E.validationOperation(kind) && intent.target.testScope ==
             (if (!preparation && check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full))
         Consequence.unit else invalid("Managed check intent differs from the selected validation")
@@ -1284,7 +1286,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         lintBase = Some(payload.baseHead), testScope = if (!preparation && check.managedWorkspace.nonEmpty)
           check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full,
         compilerEvidenceRequested = !preparation && check.managedWorkspace.nonEmpty &&
-          Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(kind))
+          Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(kind),
+        testOnlySuites = if (preparation) None else check.testOnlySuites)
       target = base.copy(validationEstimate = estimate)
       intent <- WorkflowSbtCompletion.Intent.freshC(core, context, target, E.validationOperation(kind))
       next <- S.intentC(state)
@@ -1325,7 +1328,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.NotExecuted, None, None).asJson)
       else for {
         selected <- _selected_program_c(target.policy, check)
-        classes <- selected.hcursor.get[Vector[String]]("testClasses").fold(e => invalid(e.message), Consequence.success)
+        classes <- check.testOnlySuites.fold(selected.hcursor.get[Vector[String]]("testClasses")
+          .fold(e => invalid(e.message), Consequence.success))(s => Consequence.success(s.classes))
         _ <- if (classes.nonEmpty) Consequence.unit else invalid("TestOnly capacity requires declared selected classes")
       } yield {
         import io.circe.generic.auto.*
@@ -1390,15 +1394,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   private def _focused_test_program_c(core: ActionCall.Core, root: String,
     check: GoalPhaseNativeValidation.Check): Consequence[Unit] =
-    DelegateTask.focusedTestSuite(check.identity).fold(Consequence.unit) { _ =>
-      val key = org.goldenport.cncf.config.CncfConfigurationParameterCatalog.SUBSYSTEM_PROCESS_EXECUTION_PLAN_KEY
-      core.executionContext.resolvedParameters.get(key).map(_.value) match {
-        case Some(org.goldenport.configuration.ConfigurationValue.StringValue(value)) =>
-          io.circe.parser.parse(value).fold(error => invalid(error.message),
-            plan => DelegateTask.focusedTestProgramC(plan, root, check))
-        case _ => invalid("Approved focused test requires the destination execution plan")
-      }
-    }
+    if (check.testOnlySuites.isEmpty && DelegateTask.focusedTestSuite(check.identity).isEmpty) Consequence.unit
+    else RepositorySyncPurposeMaterializationContinuation.hostPlanC(core).flatMap(plan =>
+      DelegateTask.focusedTestProgramC(plan, root, check))
 
   /** A declared upper bound only. CNCF admission can narrow it further. Missing
     * fixed bounds retain the selected ceiling; malformed bounds cannot undercount.
@@ -1461,7 +1459,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           c.sourceTree == original.state.candidate.get.tree).map(Consequence.success)
           .getOrElse(invalid("Recovery requires the already retained successful TestCompile; preparation must not replay"))
         prepared <- EstimatedValidationExecution.estimateC(core, check.ordinal, original.state.candidate.get.tree,
-          "Adopted change-specific check: " + check.identity, compilation, check.managedWorkspace)
+          "Adopted change-specific check: " + check.identity, compilation, check.managedWorkspace, check.testOnlySuites)
       } yield Some(prepared.estimate) else Consequence.success(None)
   } yield result
 
@@ -1721,7 +1719,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         savedIntent <- saveC(h, store, record, executing, core)
         actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, check.managedWorkspace,
           estimate = estimate, lintBase = Some(payload.baseHead), expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)),
-          testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full)
+          testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full,
+          testOnlySuites = check.testOnlySuites)
         response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
       } yield response
       case "Inspect" if s.input.commitSelection.nonEmpty => _prepare_commit_c(h, definition, store, record, payload, core, depth)
@@ -1850,7 +1849,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           managedValidationC(h, definition, store, record, payload, check, core, depth, launch = true, preparation = true)
         else for {
           estimate <- if (estimated) EstimatedValidationExecution.estimateC(core, check.ordinal, s.candidate.get.tree,
-            "Adopted change-specific check: " + check.identity, compilation.get, check.managedWorkspace).map(value => Some(value.estimate))
+            "Adopted change-specific check: " + check.identity, compilation.get, check.managedWorkspace,
+            check.testOnlySuites).map(value => Some(value.estimate))
             else Consequence.success(None)
           result <- managedValidationC(h, definition, store, record, payload, check, core, depth, launch = true, estimate = estimate)
         } yield result

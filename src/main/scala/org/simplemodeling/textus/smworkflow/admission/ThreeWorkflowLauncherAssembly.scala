@@ -236,8 +236,12 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         " does not match the configured repository " + goal.input.repositoryIdentity)
     else {
       val missing = input.ownedPaths.toVector.filterNot(goal.candidatePaths.contains)
-      if (missing.isEmpty) DelegateTask.preparePublicationC(input, goal.localPublication, goal.target.root.toString)(
-        RepositorySyncPurposeMaterializationContinuation.hostPlanC(core))
+      if (missing.isEmpty) for {
+        _ <- DelegateTask.preparePublicationC(input, goal.localPublication, goal.target.root.toString)(
+          RepositorySyncPurposeMaterializationContinuation.hostPlanC(core))
+        _ <- StandardWorkflowRuntime.extendSuitePlanC(core, goal.target.root.toString, input.checks.toVector,
+          goal.validationPolicy.toVector.flatMap(_.checks))
+      } yield ()
       else Consequence.configurationInvalid("DelegateTask destination setup is missing explicit candidate paths: " + missing.mkString(", "))
     }
 }

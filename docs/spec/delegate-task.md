@@ -105,9 +105,10 @@ The same requester checkpoint and ordinary Advance return the clarified
 destination input. Register that complete input through normal destination Start
 admission using the original authorization for the same request. The host binds
 the corrected input to the existing authority and records its normal selection.
-Before selected validation the destination requires its
-admitted fixed TestOnly program to select exactly that suite in the target
-checkout. Compile, FULL, lint and review remain selected as before. Repeated
+Before validation, the destination matches the selected suite to an allowed
+TestOnly program in the target checkout. The program can admit the suite
+through its fixed list or package grant. Already issued fixed bindings retain
+their original scope. Compile, FULL, lint and review remain selected as before. Repeated
 submission recollects the saved correction and the destination keeps its usual
 native Start identity.
 

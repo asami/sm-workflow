@@ -110,11 +110,30 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
   } yield ()
 
-  /** Check the existing fixed SBT declarations before preparation returns an importer. */
+  /** Check the selected SBT declaration before preparation returns an importer. */
   def preflightBoundedSbtC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check): Consequence[Unit] =
     check.sbtKind.fold(Consequence.unit) { kind =>
-      preflightFixedSbtC(plan, root, check.workspaceIdentity, kind, s"DelegateTask destination check '${check.identity}'")
+      _preflight_sbt_program_c(plan, root, check.workspaceIdentity, kind.wire, kind == WorkflowSbtValidation.Kind.TestOnly,
+        s"Workflow check '${check.identity}'", check.testOnlySuites)
     }
+
+  /** Select a registration by its operation and actual repository workspace.
+    * Multiple applicable grants need the caller's existing explicit workspace. */
+  private[admission] def planWorkspaceC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check,
+    workspace: Option[String]): Consequence[String] = {
+    val alias = workspace.orElse(check.managedWorkspace)
+    val candidates = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).flatMap { program =>
+      program.hcursor.get[String]("target").toOption.filter(id => alias.forall(_ == id) &&
+        program.hcursor.get[String]("operation").contains(check.kind.wire))
+    }.distinct
+    candidates.filter { id =>
+      preflightBoundedSbtC(plan, root, check.copy(managedWorkspace = Some(id))).isSuccess
+    } match {
+      case Vector(selected) => Consequence.success(selected)
+      case _ => Consequence.configurationInvalid(
+        s"Check '${check.identity}' needs one granted ${check.kind.wire} workspace and an applicable program at the selected repository root")
+    }
+  }
 
   private[admission] def preflightFixedSbtC(plan: Json, root: String, workspace: String,
     kind: WorkflowSbtValidation.Kind, subject: String): Consequence[Unit] =
@@ -125,7 +144,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _preflight_sbt_program_c(plan, root, workspace, "publish-local", testonly = false, subject)
 
   private def _preflight_sbt_program_c(plan: Json, root: String, workspace: String, operation: String,
-    testonly: Boolean, subject: String): Consequence[Unit] = {
+    testonly: Boolean, subject: String, suites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[Unit] = {
     val diagnostic = s"$subject ($operation, $workspace)"
     val owner = SmWorkflowComponent.componentId.name
     val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
@@ -138,10 +157,8 @@ private[smworkflow] object WorkflowManagedProcessExecution {
         else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
       program <- if (programs.size == 1) Consequence.success(programs.head)
         else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
-      _ <- if (!testonly ||
-          (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
-            !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
-        else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")
+      _ <- if (!testonly || testOnlyProgramAccepts(program, suites)) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " needs an allowed literal TestOnly suite selection")
       capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)
         .getOrElse(Consequence.configurationInvalid(diagnostic + " needs a declared process capability"))
       granted = plan.hcursor.get[Vector[Json]]("grants").getOrElse(Vector.empty).exists { row =>
@@ -155,6 +172,22 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       _ <- if (granted) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component capability " + capability)
       _ <- if (managed) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component workspace manage access")
     } yield ()
+  }
+
+  /** This is a host declaration check only. CNCF still admits the typed target
+    * and determines the actual executable, arguments, limits and result. */
+  private[admission] def testOnlyProgramAccepts(program: Json,
+    suites: Option[WorkflowSbtValidation.TestOnlySuites]): Boolean = {
+    val cursor = program.hcursor
+    val classes = cursor.get[Vector[String]]("testClasses").getOrElse(Vector.empty)
+    val discovered = cursor.get[Boolean]("discoveredTests").contains(true)
+    suites match {
+      case None => !discovered && classes.nonEmpty && classes.forall(_.nonEmpty)
+      case Some(selected) => selected.valid && (cursor.get[String]("suitePackage").toOption match {
+        case Some(prefix) => classes.isEmpty && prefix.nonEmpty && selected.classes.forall(_.startsWith(prefix + "."))
+        case None => !discovered && selected.classes.forall(classes.contains)
+      })
+    }
   }
 
   private def _goal_stage_c(core: ActionCall.Core, ordinal: Int, path: String): Consequence[(GitTarget, GitOperation[Unit])] = for {
@@ -186,12 +219,14 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     */
   def repositoryValidationC(core: ActionCall.Core, ordinal: Int,
     kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,
-    lintBase: Option[String] = None): Consequence[SbtExecutionResult] = for {
+    lintBase: Option[String] = None, workspaceIdentity: Option[String] = None,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[SbtExecutionResult] = for {
     _ <- if (core != null && core.executionContext != null && kind != null && ordinal > 0) Consequence.unit
       else Consequence.stateConflict("Workflow repository validation selection is incomplete")
-    workspace <- WorkspaceId.parseC("sm-workflow-repository-validation-" + ordinal)
+    workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
     lint <- _fix_check_lint_c(core, kind, workspace, lintBase, None)
-    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace).copy(lintInput = lint))
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, lintInput = lint,
+      suiteClasses = testOnlySuites.map(_.classes)))
     operation = kind match {
       case WorkflowSbtValidation.Kind.Compile => SbtOperation.Compile
       case WorkflowSbtValidation.Kind.TestCompile => SbtOperation.TestCompile
@@ -258,9 +293,11 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     lintBase: Option[String] = None,
     lintCandidateWorkspace: Option[String] = None,
     expectedWorkspaceRoot: Option[Path] = None,
-    testScope: SbtTestScope = SbtTestScope.Full, compilerEvidenceRequested: Boolean = false): Consequence[SbtExecutionAttempt] =
+    testScope: SbtTestScope = SbtTestScope.Full, compilerEvidenceRequested: Boolean = false,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[SbtExecutionAttempt] =
     repositoryValidationTargetedAttemptC(core, ordinal, kind, workspaceIdentity, estimate, lintBase,
-      lintCandidateWorkspace, expectedWorkspaceRoot, testScope, compilerEvidenceRequested = compilerEvidenceRequested)
+      lintCandidateWorkspace, expectedWorkspaceRoot, testScope, compilerEvidenceRequested = compilerEvidenceRequested,
+      testOnlySuites = testOnlySuites)
       .map(_._2)
 
   private[admission] def repositoryValidationTargetedAttemptC(core: ActionCall.Core, ordinal: Int,
@@ -269,14 +306,15 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     lintCandidateWorkspace: Option[String] = None,
     expectedWorkspaceRoot: Option[Path] = None,
     testScope: SbtTestScope = SbtTestScope.Full, lintPaths: Option[Vector[String]] = None,
-    compilerEvidenceRequested: Boolean = false): Consequence[(SbtTarget, SbtExecutionAttempt)] = for {
+    compilerEvidenceRequested: Boolean = false,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[(SbtTarget, SbtExecutionAttempt)] = for {
     _ <- if (core != null && core.executionContext != null && kind != null && ordinal > 0) Consequence.unit
       else Consequence.stateConflict("Workflow repository validation selection is incomplete")
     _ <- if (testScope != null && (testScope == SbtTestScope.Full || kind == WorkflowSbtValidation.Kind.Test)) Consequence.unit
       else Consequence.stateConflict("Admission scope requires the typed Test operation")
     workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
     basetarget <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationEstimate = estimate, testScope = testScope,
-      compilerEvidenceRequested = compilerEvidenceRequested))
+      compilerEvidenceRequested = compilerEvidenceRequested, suiteClasses = testOnlySuites.map(_.classes)))
     lint = _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace, lintPaths)
     operation = validationOperation(kind)
     result <- lint match {
@@ -308,11 +346,12 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     kind: WorkflowSbtValidation.Kind, workspaceIdentity: Option[String],
     lintBase: Option[String] = None, testScope: SbtTestScope = SbtTestScope.Full,
     lintPaths: Option[Vector[String]] = None, compilerEvidenceRequested: Boolean = false,
-    lintCandidateWorkspace: Option[String] = None): Consequence[SbtTarget] = for {
+    lintCandidateWorkspace: Option[String] = None,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[SbtTarget] = for {
     workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
     lint <- _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace, lintPaths)
     target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, lintInput = lint, testScope = testScope,
-      compilerEvidenceRequested = compilerEvidenceRequested))
+      compilerEvidenceRequested = compilerEvidenceRequested, suiteClasses = testOnlySuites.map(_.classes)))
   } yield target
 
   private[admission] def launchSbtCompletionC(core: ActionCall.Core, intent: WorkflowSbtCompletion.Intent,

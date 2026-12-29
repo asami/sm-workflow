@@ -40,11 +40,14 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     workspace: Option[String] = None, setupRequired: Option[String] = None,
     metadata: Option[GoalPhaseNativeMetadata.Profile] = None, invocation: Option[Invocation] = None, ordinaryDiscovery: Boolean = false,
     testScope: Option[String] = None, lintPaths: Option[Vector[String]] = None,
-    native: Option[WorkflowValidation.Request] = None) {
+    native: Option[WorkflowValidation.Request] = None,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None) {
     def sbtKind: Option[WorkflowSbtValidation.Kind] = if (native == null || native.nonEmpty) None else Option(kind)
     def effectiveTestScope: SbtTestScope = if (testScope.contains("admission")) SbtTestScope.Admission else SbtTestScope.Full
     def scopeValid: Boolean = native != null && kind != null && (if (native.nonEmpty) kind == WorkflowSbtValidation.Kind.Test && native.exists(r => r != null && r.check == identity && r.workspace == workspaceIdentity && r.binding != null && r.binding.nonEmpty) && metadata.isEmpty && invocation.isEmpty && !ordinaryDiscovery && testScope.isEmpty && lintPaths.isEmpty else true) && metadata != null && invocation != null && lintPaths != null && lintPaths.forall(paths => kind == WorkflowSbtValidation.Kind.FixCheck && paths.nonEmpty && paths.distinct == paths && paths.forall(org.simplemodeling.scalalint.ScalaLintDelta.pathValid)) && testScope != null && testScope.forall(scope => kind == WorkflowSbtValidation.Kind.Test &&
-      scope == "admission" && !ordinaryDiscovery && metadata.isEmpty && invocation.isEmpty)
+      scope == "admission" && !ordinaryDiscovery && metadata.isEmpty && invocation.isEmpty) &&
+      testOnlySuites != null && testOnlySuites.forall(suites => suites.valid && kind == WorkflowSbtValidation.Kind.TestOnly &&
+        native.isEmpty && metadata.isEmpty && invocation.isEmpty && !ordinaryDiscovery)
     def workspaceIdentity: String = workspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
   }
   object Check {
@@ -58,7 +61,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       val ordinary = if (value.ordinaryDiscovery) invocation.mapObject(_.add("ordinaryDiscovery", Json.True)) else invocation
       val scoped = value.testScope.fold(ordinary)(scope => ordinary.mapObject(_.add("testScope", scope.asJson)))
       val lint = value.lintPaths.fold(scoped)(paths => scoped.mapObject(_.add("lintPaths", paths.asJson)))
-      value.native.fold(lint)(request => lint.mapObject(_.add("native", request.asJson)))
+      val native = value.native.fold(lint)(request => lint.mapObject(_.add("native", request.asJson)))
+      value.testOnlySuites.fold(native)(s => native.mapObject(_.add("testClasses", s.asJson)))
     })
     given Decoder[Check] = Decoder.instance(cursor => for {
       identity <- cursor.get[String]("identity")
@@ -73,7 +77,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       ordinary <- GoalPhaseNativeMetadata.optional[Boolean](cursor, "ordinaryDiscovery")
       scope <- GoalPhaseNativeMetadata.optional[String](cursor, "testScope")
       lint <- GoalPhaseNativeMetadata.optional[Vector[String]](cursor, "lintPaths")
-      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope, lint, native)
+      suites <- GoalPhaseNativeMetadata.optional[WorkflowSbtValidation.TestOnlySuites](cursor, "testClasses")
+      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope, lint, native, suites)
       _ <- Either.cond(check.scopeValid, (), DecodingFailure("Invalid repository Test scope", cursor.history))
       _ <- Either.cond(workspace.forall(value => org.goldenport.cncf.workspace.WorkspaceId.parseC(value).isSuccess), (),
         DecodingFailure("Invalid validation workspace", cursor.history))
@@ -1115,11 +1120,13 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                     case None if merge || RepositorySyncConsumedInputs.related(store.core) =>
                       E.repositoryValidationTargetedAttemptC(store.core, check.ordinal, check.kind, check.workspace,
                         lintBase = Some(pending.payload.before.head), testScope = check.effectiveTestScope, lintPaths = check.lintPaths,
-                        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind)).flatMap { (target, attempt) =>
+                        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind),
+                        testOnlySuites = check.testOnlySuites).flatMap { (target, attempt) =>
                         _product_attempt_payload_c(prepared.payload, check, attempt, target, allowPreparedLint = true)
                       }
                     case None => E.repositoryValidationC(store.core, check.ordinal, check.kind,
-                      lintBase = Some(pending.payload.before.head))
+                      lintBase = Some(pending.payload.before.head), workspaceIdentity = check.workspace,
+                      testOnlySuites = check.testOnlySuites)
                       .flatMap(sbtReceiptC(check.identity, check.kind, _))
                       .map(receipt => prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ receipt))))
                   }
@@ -1178,7 +1185,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     target <- if (check.invocation.nonEmpty)
       RepositorySyncProgramImpact.operationC(check).flatMap(E.managedValidationOperationTargetC(store.core, _))
     else E.managedValidationTargetC(store.core, check.ordinal, check.kind, check.workspace,
-      testScope = check.effectiveTestScope)
+      testScope = check.effectiveTestScope, testOnlySuites = check.testOnlySuites)
     intent <- WorkflowSbtCompletion.Intent.freshC(store.core, owner, target, E.validationOperation(check.kind))
   } yield intent
 
@@ -1208,7 +1215,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       _ <- if (state.sourceRevision == pending.record.revision.value.toString && state.receipts.size == index &&
           state.selected.lift(index - structural).contains(check) && context == intent.ownerContext &&
           intent.operation == E.validationOperation(check.kind) && intent.target.workspace.value == check.workspaceIdentity &&
-          intent.target.testScope == check.effectiveTestScope)
+          intent.target.testScope == check.effectiveTestScope && intent.target.testOnlySuites == check.testOnlySuites)
         Consequence.unit else N.invalid("Managed check intent crosses its candidate or selected validation")
       recorded <- if (!launch) E.readSbtCompletionC(store.core, intent).flatMap(resultC(state, intent, _))
         else for {
@@ -1348,7 +1355,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     else if (check.invocation.nonEmpty) RepositorySyncProgramImpact.operationC(check).map(_.intent.target)
     else org.goldenport.cncf.workspace.WorkspaceId.parseC(check.workspaceIdentity)
       .flatMap(workspace => if (check.scopeValid) Consequence.success(SbtTarget(workspace, testScope = check.effectiveTestScope,
-        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind)))
+        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind),
+        suiteClasses = check.testOnlySuites.map(_.classes)))
         else N.invalid("Selected repository Test scope is invalid"))
 
   private[admission] def productAttemptPayloadC(prepared: N.Payload, check: Check,
@@ -1553,6 +1561,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     receipt != null && check != null && check.scopeValid && (if (check.native.nonEmpty)
       receipt.native.exists(_.request == check.native.get) && receipt.native.exists(n => nativeReceipt(receipt.identity, n) == receipt)
     else receipt.native.isEmpty && _receipt_kind(receipt, check.kind) &&
+      check.testOnlySuites.forall(suites => receipt.sbt.exists(suites.matches)) &&
       productScopeMatches(receipt, check.effectiveTestScope))
 
   private[admission] def productSuccessful(receipt: Receipt, check: Check): Boolean =
@@ -1589,7 +1598,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
             (facts.outcome != WorkflowSbtValidation.Outcome.Succeeded ||
               (ref.exitCode.contains(0) && ref.stdoutComplete && ref.stderrComplete))) &&
         receipt.termination == ref.termination && receipt.exitCode == ref.exitCode &&
-        receipt.executionWorkspace.contains(ref.intent.target.workspace.value) && receipt.stdout.isEmpty &&
+        receipt.executionWorkspace.contains(ref.intent.target.workspace.value) &&
+        ref.intent.target.testOnlySuites.forall(suites => receipt.sbt.exists(suites.matches)) && receipt.stdout.isEmpty &&
         receipt.stderr.isEmpty && receipt.processObservation.isEmpty && receipt.externalCapture.isEmpty &&
         receipt.native.isEmpty && receipt.carLint.isEmpty && receipt.group.isEmpty)
       else if (receipt.carLint.nonEmpty) receipt.carLint.exists(observation =>

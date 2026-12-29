@@ -25,6 +25,9 @@ private[smworkflow] object WorkflowSbtCompletion {
       WorkflowSbtValidation.Kind.values.exists(k => WorkflowManagedProcessExecution.validationOperation(k) == operation) &&
       (target.testScope == SbtTestScope.Full || operation == SbtOperation.Test) &&
       (target.scenario.isEmpty || operation == SbtOperation.TestOnly) &&
+      target.testOnlySuites.forall(suites => suites.valid && operation == SbtOperation.TestOnly &&
+        target.scenario.isEmpty && target.batch.isEmpty && !target.discovery &&
+        target.validationMode.isEmpty && target.validationProvider.isEmpty) &&
       (target.lintInput.isEmpty || operation == SbtOperation.FixCheck) &&
       (!target.compilerEvidenceRequested || Set(SbtOperation.Compile, SbtOperation.TestCompile)(operation))
 
@@ -80,11 +83,12 @@ private[smworkflow] object WorkflowSbtCompletion {
     lintInput: Option[SbtLintInput] = None, compilerEvidenceRequested: Boolean = false,
     discovery: Boolean = false, estimate: Option[SbtValidationEstimate] = None,
     validationMode: Option[String] = None, validationProvider: Option[String] = None,
-    batch: Vector[SbtValidationMode.Case] = Vector.empty) {
+    batch: Vector[SbtValidationMode.Case] = Vector.empty,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None) {
     def sbt: SbtTarget = SbtTarget(workspace, scenario = scenario, scopedInput = scopedInput,
       lintInput = lintInput, testScope = testScope, compilerEvidenceRequested = compilerEvidenceRequested,
       validationDiscovery = discovery, validationEstimate = estimate, validationMode = validationMode,
-      validationProvider = validationProvider, validationBatch = batch)
+      validationProvider = validationProvider, validationBatch = batch, suiteClasses = testOnlySuites.map(_.classes))
     def identity: SbtCompletionTargetIdentity = SbtCompletionTargetIdentity.from(sbt)
   }
 
@@ -100,7 +104,8 @@ private[smworkflow] object WorkflowSbtCompletion {
     def fromC(target: SbtTarget): Consequence[Target] = {
       val selected = Target(target.workspaceId, target.scopedInput, target.testScope, target.scenario,
         target.lintInput, target.compilerEvidenceRequested, target.validationDiscovery, target.validationEstimate,
-        target.validationMode, target.validationProvider, target.validationBatch)
+        target.validationMode, target.validationProvider, target.validationBatch,
+        target.suiteClasses.map(WorkflowSbtValidation.TestOnlySuites.apply))
       if (target.scopedInput.forall(i => i.buildWorkspace == target.workspaceId && i.publication.isEmpty) &&
           selected.identity == SbtCompletionTargetIdentity.from(target)) Consequence.success(selected)
       else _invalid_c("logical SBT target")
@@ -118,7 +123,8 @@ private[smworkflow] object WorkflowSbtCompletion {
       val estimated = t.estimate.fold(discovery)(e => discovery.add("estimate", e.asJson))
       val mode = t.validationMode.fold(estimated)(m => estimated.add("validationMode", m.asJson))
       val provider = t.validationProvider.fold(mode)(p => mode.add("validationProvider", p.asJson))
-      Json.fromJsonObject(if (t.batch.isEmpty) provider else provider.add("validationBatch", t.batch.asJson))
+      val batch = if (t.batch.isEmpty) provider else provider.add("validationBatch", t.batch.asJson)
+      Json.fromJsonObject(t.testOnlySuites.fold(batch)(s => batch.add("testClasses", s.asJson)))
     }
     given Decoder[Target] = Decoder.instance(cursor => _decode(cursor, legacy = false))
 
@@ -157,14 +163,15 @@ private[smworkflow] object WorkflowSbtCompletion {
       mode <- cursor.get[Option[String]]("validationMode")
       provider <- cursor.get[Option[String]]("validationProvider")
       batch <- cursor.get[Option[Vector[SbtValidationMode.Case]]]("validationBatch")
+      suites <- GoalPhaseNativeMetadata.optional[WorkflowSbtValidation.TestOnlySuites](cursor, "testClasses")
     } yield Target(workspace, selected, scope, scenario, lint, compiler.contains(true), discovery.contains(true),
-      estimate, mode, provider, batch.getOrElse(Vector.empty))
+      estimate, mode, provider, batch.getOrElse(Vector.empty), suites)
 
     private def _legacy_full(cursor: HCursor): Boolean =
       cursor.get[String]("testScope").contains("Full") && cursor.get[Boolean]("validationDiscovery").contains(false) &&
         cursor.get[Boolean]("compilerEvidenceRequested").contains(false) &&
         cursor.get[Vector[Json]]("validationBatch").contains(Vector.empty) &&
-        Vector("scenario", "validationEstimate", "validationMode", "validationProvider", "lintInput").forall(k =>
+        Vector("scenario", "validationEstimate", "validationMode", "validationProvider", "lintInput", "testClasses").forall(k =>
           cursor.get[Option[Json]](k).contains(None))
   }
 
@@ -318,7 +325,8 @@ private[smworkflow] object WorkflowSbtCompletion {
       case None => WorkflowSbtValidation.Mode(requested, None, None, Some("child observation unavailable"))
     } }
     val retained = facts.copy(lintInput = target.lintInput, batch = evidence.batch, estimate = target.estimate, mode = mode)
-    retained.validateC.map(_ => retained)
+    if (target.testOnlySuites.forall(_.matches(retained))) retained.validateC.map(_ => retained)
+    else _invalid_c("actual TestOnly completion differs from its original literal suites")
   }
 
   /** Facts and any reassessed legacy cases for one managed ADMISSION result.

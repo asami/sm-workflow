@@ -78,7 +78,8 @@ private[smworkflow] object GoalTaskValidationContinuation {
       s.selected.map(_.identity).distinct == s.selected.map(_.identity) &&
       s.selected.zipWithIndex.forall((c, i) => c.ordinal == i + 1 && c.dependency.isEmpty) &&
       s.selected.zip(s.receipts).forall((c, r) => c.identity == r.identity &&
-        RepositorySyncNativeMergeValidation.productSuccessful(r, c.kind)) &&
+        RepositorySyncNativeMergeValidation.productSuccessful(r, c.kind) &&
+        c.testOnlySuites.forall(suites => r.sbt.exists(suites.matches))) &&
       missing(payload).nonEmpty &&
       (s.selected ++ missing(payload)).map(_.identity).distinct.size == (s.selected ++ missing(payload)).size
   }

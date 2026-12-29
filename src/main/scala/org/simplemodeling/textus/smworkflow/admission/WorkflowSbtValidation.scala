@@ -70,12 +70,38 @@ private[smworkflow] object WorkflowSbtValidation {
     given Decoder[Outcome] = Decoder.decodeString.emap(value =>
       Outcome.values.find(_.wire == value).toRight("Unknown SBT validation outcome"))
   }
-  final case class Selection(testClasses: Vector[String], completedSuites: Int, testsRun: Long) {
-    def valid: Boolean = testClasses != null && testClasses.nonEmpty && testClasses.size <= 16 &&
+  /** Literal suites selected by the workflow plan before CNCF admits an execution. */
+  final case class TestOnlySuites(classes: Vector[String]) {
+    def valid: Boolean = TestOnlySuites.validClasses(classes)
+    def verifies(selection: Selection): Boolean =
+      selection.valid && selection.testClasses == classes
+    def matches(facts: Facts): Boolean = facts.kind == Kind.TestOnly &&
+      facts.selection.forall(verifies) &&
+      (facts.outcome != Outcome.Succeeded || facts.selection.nonEmpty)
+  }
+  object TestOnlySuites {
+    val checkPrefix = "test-only."
+
+    def fromCheckIdentity(identity: String): Option[TestOnlySuites] =
+      Option(identity).filter(_.startsWith(checkPrefix)).map(id => TestOnlySuites(Vector(id.stripPrefix(checkPrefix))))
+        .filter(_.valid)
+
+    private[admission] def validClasses(testClasses: Vector[String]): Boolean =
+      testClasses != null && testClasses.nonEmpty && testClasses.size <= 16 &&
       testClasses.forall(x => x != null && x.length <= 256 &&
         x.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) &&
       testClasses.distinct.size == testClasses.size &&
-      testClasses.map(_.split('.').last).distinct.size == testClasses.size &&
+      testClasses.map(_.split('.').last).distinct.size == testClasses.size
+
+    given Encoder[TestOnlySuites] = Encoder.encodeVector[String].contramap(_.classes)
+    given Decoder[TestOnlySuites] = Decoder.decodeVector[String].emap { classes =>
+      val suites = TestOnlySuites(classes)
+      Either.cond(suites.valid, suites, "TestOnly requires distinct fully qualified suite names")
+    }
+  }
+
+  final case class Selection(testClasses: Vector[String], completedSuites: Int, testsRun: Long) {
+    def valid: Boolean = TestOnlySuites.validClasses(testClasses) &&
       completedSuites == testClasses.size && testsRun > 0
   }
   object Selection {

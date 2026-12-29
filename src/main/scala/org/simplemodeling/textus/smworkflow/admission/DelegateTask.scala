@@ -158,10 +158,12 @@ private[smworkflow] object DelegateTask {
     } else None
   }
 
-  /** Require the declared selection at the ordinal and root the runner will
-    * consume. The CNCF program still owns admission and test execution. */
+  /** Preserve an issued fixed selection or preflight the selected suite plan.
+    * The CNCF program still owns admission and test execution. */
   def focusedTestProgramC(plan: Json, root: String,
-    check: GoalPhaseNativeValidation.Check): Consequence[Unit] = focusedTestSuite(check.identity) match {
+    check: GoalPhaseNativeValidation.Check): Consequence[Unit] = if (check.testOnlySuites.nonEmpty)
+    WorkflowManagedProcessExecution.preflightBoundedSbtC(plan, root, check)
+  else focusedTestSuite(check.identity) match {
     case None => Consequence.unit
     case Some(suite) =>
       val workspace = check.workspaceIdentity

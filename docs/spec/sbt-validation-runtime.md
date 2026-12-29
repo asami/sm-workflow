@@ -108,11 +108,19 @@ connection and remaining Step/Phase/installed acceptance obligations.
 
 The trusted validation Check kind is exactly `test` or `test-only`, defaulting
 explicitly to Test only when the current saved Check omits `kind`. Present null,
-Boolean, numeric or unknown kind fails. The thin adapter accepts only this
-kind and the existing ordinal: no application class list, task expression,
-configuration, executable, argv or generic process fallback is added. CNCF
-owns any fixed host TestOnly classes and renders its normal `testOnly` command
-under the same current owning UoW and managed lifecycle.
+Boolean, numeric or unknown kind fails. A fixed TestOnly check retains its
+original binding. A normal plan can name a suite as `test-only.<fully qualified
+suite name>` in its ordered check list. An explicit validation Check can also
+carry `testClasses` as a bounded typed suite list. The workflow binds the
+selected operation to an authorized workspace at the repository root and
+retains that binding with the attempt. The check's position controls order.
+
+The host declares the allowed fixed suites or one literal `suitePackage` for
+TestOnly. The same registration can serve different in-package suites across
+plans. CNCF checks the workspace and capability, admits the selected suite
+list, and builds the actual command under the owning UoW. A saved result must
+match the exact requested list and confirm positive test execution. Configured
+workspaces and old in-flight fixed attempts keep their original bindings.
 
 The CNCF fixed host environment must explicitly include ordinary build
 dependencies such as Cozy, even when `sbtExecutable` is absolute. The child's
@@ -147,8 +155,10 @@ raw capture remains uncertain and cannot fabricate a receipt.
 A complete raw-zero TestOnly result without verified selection is durably
 negative. Product gates require raw zero plus succeeded typed facts of the
 exact selected kind; absent facts are compatible only with historical Test.
-Goal/Repository selected identity, order and current identity/ordinal/kind
-resolution remain required. A changed kind cannot reuse a saved Test result.
+Goal/Repository still require the selected identity, operation and actual
+workspace. Reconstruction can carry applicable successes into the leading
+check sequence when the executions match, even if their positions changed.
+A changed suite list, workspace or operation cannot reuse a saved result.
 A retained unknown intent is not run again.
 
 The canonical Check and Receipt companion codecs apply across current Goal

@@ -43,6 +43,71 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       Vector.empty, 7L, "selected-sbt"), selection)
 
   "The common SBT projection" should {
+    "round trip literal selected suites without changing fixed check records" in {
+      import GoalPhaseNativeValidation.Check
+      val fixed = Check("focused-tests", 2, Kind.TestOnly)
+      val selected = fixed.copy(testOnlySuites = Some(TestOnlySuites(_classes)))
+      fixed.asJson.hcursor.downField("testClasses").succeeded shouldBe false
+      fixed.asJson.as[Check] shouldBe Right(fixed)
+      selected.asJson.as[Check] shouldBe Right(selected)
+      selected.repositoryCheck.asJson.as[V.Check] shouldBe Right(selected.repositoryCheck)
+      selected.copy(kind = Kind.Test).asJson.as[Check].isLeft shouldBe true
+      selected.repositoryCheck.copy(ordinaryDiscovery = true).asJson.as[V.Check].isLeft shouldBe true
+      Vector(Vector.empty, Vector("example.*"), Vector("example.FirstSpec", "other.FirstSpec")).foreach { names =>
+        Json.fromValues(names.map(Json.fromString)).as[TestOnlySuites].isLeft shouldBe true
+      }
+    }
+    "require successful typed results to report the exact requested suites and positive test count" in {
+      val requested = TestOnlySuites(_classes)
+      val result = Facts(Kind.TestOnly, Outcome.Succeeded, Some(Selection(_classes, 2, 3)), None)
+      requested.matches(result) shouldBe true
+      requested.matches(result.copy(selection = Some(Selection(_classes.reverse, 2, 3)))) shouldBe false
+      requested.matches(result.copy(selection = Some(Selection(_classes, 2, 0)))) shouldBe false
+      requested.matches(result.copy(selection = None)) shouldBe false
+      requested.matches(Facts(Kind.TestOnly, Outcome.Unverified, None, Some("ZeroTests"))) shouldBe true
+    }
+    "separate a bound execution from its position without equating different workspaces or suites" in {
+      import GoalPhaseNativeValidation.Check
+      val fixed = Check("focused-tests", 2, Kind.TestOnly)
+      fixed.sameExecutionAs(fixed.copy(ordinal = 3)) shouldBe false
+      val bound = fixed.copy(managedWorkspace = Some("test-workspace"), testOnlySuites = Some(TestOnlySuites(_classes)))
+      bound.sameExecutionAs(bound.copy(ordinal = 3)) shouldBe true
+      bound.sameExecutionAs(bound.copy(managedWorkspace = Some("other-workspace"))) shouldBe false
+      bound.sameExecutionAs(bound.copy(testOnlySuites = Some(TestOnlySuites(Vector("example.OtherSpec"))))) shouldBe false
+    }
+    "bind Compile and two requested suites by operation under the same host declaration" in {
+      val root = "/specification/project"
+      val target = "project-build"
+      val owner = org.simplemodeling.textus.smworkflow.SmWorkflowComponent.componentId.name
+      val compile = Json.obj("target" -> target.asJson, "operation" -> "compile".asJson, "capability" -> "compile".asJson)
+      val test = Json.obj("target" -> target.asJson, "operation" -> "test-only".asJson, "capability" -> "focused".asJson,
+        "suitePackage" -> "example".asJson, "testClasses" -> Vector.empty[String].asJson)
+      val plan = Json.obj(
+        "workspaces" -> Vector(Json.obj("identity" -> target.asJson, "root" -> root.asJson)).asJson,
+        "workspaceGrants" -> Vector(Json.obj("componentId" -> owner.asJson, "workspaceId" -> target.asJson, "access" -> "manage".asJson)).asJson,
+        "grants" -> Vector(Json.obj("componentId" -> owner.asJson, "capabilities" -> Vector("compile", "focused").asJson)).asJson,
+        "sbtPrograms" -> Vector(compile, test).asJson)
+      def bind(names: String*) = StandardWorkflowRuntime.standardChecksC(names.toVector)
+        .flatMap(StandardWorkflowRuntime.bindSuitePlanC(plan, root, _, None))
+      val first = take(bind("compile", "test-only.example.FirstSpec"))
+      val next = take(bind("test-only.example.SecondSpec", "compile"))
+      first.map(_.workspaceIdentity) shouldBe Vector(target, target)
+      next.map(_.workspaceIdentity) shouldBe Vector(target, target)
+      first.head.sameExecutionAs(next.last) shouldBe true
+      first.last.testOnlySuites shouldBe Some(TestOnlySuites(Vector("example.FirstSpec")))
+      next.head.testOnlySuites shouldBe Some(TestOnlySuites(Vector("example.SecondSpec")))
+      bind("compile", "test-only.examples.OutsideSpec").isSuccess shouldBe false
+      WorkflowManagedProcessExecution.preflightBoundedSbtC(plan, root + "-elsewhere", first.last).isSuccess shouldBe false
+      WorkflowManagedProcessExecution.preflightBoundedSbtC(plan.mapObject(_.remove("workspaceGrants")), root, first.last)
+        .isSuccess shouldBe false
+      WorkflowManagedProcessExecution.testOnlyProgramAccepts(test, None) shouldBe false
+      WorkflowManagedProcessExecution.testOnlyProgramAccepts(
+        test.mapObject(_.add("discoveredTests", Json.True)), first.last.testOnlySuites) shouldBe true
+      val fixed = test.mapObject(_.remove("suitePackage").add("testClasses", Vector("example.FirstSpec").asJson))
+      WorkflowManagedProcessExecution.testOnlyProgramAccepts(fixed, None) shouldBe true
+      WorkflowManagedProcessExecution.testOnlyProgramAccepts(fixed, first.last.testOnlySuites) shouldBe true
+      WorkflowManagedProcessExecution.testOnlyProgramAccepts(fixed, next.head.testOnlySuites) shouldBe false
+    }
     "retain an actual scoped input reference without inventing selected test cases" in {
       import WorkflowValidation as W
       import org.goldenport.cncf.workspace.WorkspaceRelativePath

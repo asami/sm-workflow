@@ -106,7 +106,14 @@ private[smworkflow] object StandardWorkflowRuntime {
     }
     selected <- if (!fixed) Consequence.success(Option.empty[Vector[spec.ServiceDefinition]])
       else for {
-        host <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
+        validation <- if (!request.service.contains("RepositorySyncService"))
+          Consequence.success(settings.repository.validation)
+          else bindRepositorySuitesC(settings.repository.validation, settings.target.root, core)
+        decoded <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext,
+          settings.copy(repository = settings.repository.copy(validation = validation)))
+        host = if (!request.service.contains("GoalPhaseService")) decoded
+          else decoded.copy(goal = decoded.goal.copy(selectedSuiteChecks = Some((ids, checks) =>
+            extendSuitePlanC(core, decoded.goal.target.root.toString, ids, checks))))
         services <- ThreeWorkflowLauncherAssembly.bindC(creation, host, compactResponse = false)(using core.executionContext)
       } yield Option.when(services.exists(s => request.service.contains(s.name) &&
         s.operations.operations.exists(_.name == request.operation)))(services)
@@ -219,7 +226,7 @@ private[smworkflow] object StandardWorkflowRuntime {
     managed = selection.map(_.member)
     target <- managed.map(m => Consequence.success(RepositoryGitRuntimePrograms.Target(Paths.get(m.root), m.localBranch,
       m.remote, m.remoteBranch, m.endpoint))).getOrElse(targetC(creation))
-    settings <- _goal_settings_c(loaded._1, target, creation, core)
+    settings <- _goal_settings_c(loaded._1, target, creation, core, managed.map(_.workspace))
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
     _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
@@ -241,7 +248,7 @@ private[smworkflow] object StandardWorkflowRuntime {
       } yield selected
     }
     current <- if (binding._1 == loaded._1) Consequence.success(settings)
-      else _goal_settings_c(binding._1, target, creation, core)
+      else _goal_settings_c(binding._1, target, creation, core, managed.map(_.workspace))
     composition <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext,
       current.copy(goal = current.goal.copy(candidatePaths = binding._2)))
     plans = new GoalPhaseNativeRun.PlanPort {
@@ -451,7 +458,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     boundValidation <- if (!passive && selectedInput._2 && explicit.nonEmpty)
       WorkflowValidationInitialization.bindFixedRepositoryC(configuredValidation, target.root, call)
       else Consequence.success(configuredValidation)
-    validation = boundValidation.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(call))
+    suiteValidation <- bindRepositorySuitesC(boundValidation, target.root.toString, call)
+    validation = suiteValidation.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(call))
     programEvidence <- if (passive) Consequence.success(Option.empty[RepositorySyncProgramImpact.EvidencePort]) else for {
       goal <- GoalPhaseRuntimeCatalog.loadC()
       storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, p.configuration,
@@ -790,26 +798,35 @@ private[smworkflow] object StandardWorkflowRuntime {
     suppressed = retained.fold(!enabled)(_.state.fixCheckSuppressedChecks.nonEmpty)
     lintRequired = destination && retained.map(_.state.input.scalaLint == "required")
       .getOrElse(input.hcursor.get[String]("scalaLint").contains("required"))
-    discovered <- if (delegation && !destination) Consequence.success(Option.empty[WorkflowProjectDeclaration.Project])
+    captured = retained.map(_.state.selected).filter { selected =>
+      selected.nonEmpty && checkIds.filterNot(id => suppressed && id == "fix-check")
+        .forall(id => selected.count(_.identity == id) == 1)
+    }
+    // The admitted suite plan is the selected boundary on re-entry. Project
+    // discovery here would calculate unrelated requirements before exposing it.
+    capturedSuites = captured.exists(_.exists(_.testOnlySuites.nonEmpty))
+    discovered <- if (capturedSuites || (delegation && !destination))
+      Consequence.success(Option.empty[WorkflowProjectDeclaration.Project])
       else WorkflowProjectDeclaration.readC(target.root, core).flatMap {
         case Right(project) => Consequence.success(project)
         case Left(failure) => invalid(failure.diagnostic)
       }
-    initialized <- WorkflowValidationInitialization.assembleC(target.root, plan, discovered, None, None, enabled)
-    declared = initialized.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty)
-    checks <- if (delegation && !destination) standardChecksC(checkIds, scopedTestOnly = true)
+    declared <- if (capturedSuites) Consequence.success(Vector.empty[RepositorySyncNativeMergeValidation.Check])
+      else WorkflowValidationInitialization.assembleC(target.root, plan, discovered, None, None, enabled)
+        .map(_.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty))
+    checks <- if (captured.nonEmpty) Consequence.success(captured.get)
+      else if (delegation && !destination) standardChecksC(checkIds, scopedTestOnly = true)
       else if (suppressed) boundedChecksC(checkIds, false, plan, target.root.toString, scopedTestOnly = destination,
         managedWorkspace = managed.map(_.workspace), nativeChecks = declared)
         .map(_.filterNot(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)))
       else boundedChecksC(checkIds, lintRequired, plan, target.root.toString, scopedTestOnly = destination,
         managedWorkspace = managed.map(_.workspace), nativeChecks = declared)
-    boundChecks = checks.map(check => if (check.native.nonEmpty) check else check.copy(managedWorkspace = managed.map(_.workspace)))
-    _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(plan, m, boundChecks))
+    _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(plan, m, checks))
     _ <- if (retained.forall(p => p.root == target.root.toString && p.branch == target.localBranch)) Consequence.unit
       else invalid("Bounded host differs from the original native Session source")
     p = shared.persistence
     host = BoundedWorkRuntime.Host(p.configuration, p.instances, p.continuations, repository, target.root.toString,
-      target.localBranch, hostPaths, boundChecks, shared.profiles, shared.origin, Some(shared.ports.goalReview), shared.evidence, shared.journal,
+      target.localBranch, hostPaths, checks, shared.profiles, shared.origin, Some(shared.ports.goalReview), shared.evidence, shared.journal,
       shared.publication, shared.hygienemode, shared.completionrecords, Some(shared.operatingcontext),
       development.filter(p => p.dependencyWorkEdge.exists(id => p.definition.edges.exists(e => e.identity == id && e.provider.repository == repository)))
         .map(p => if (retained.nonEmpty) p.copy(delivery = retained.get.dependencyDelivery.map(Vector(_))) else p), syncRoute)
@@ -858,7 +875,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     checks <- DelegateTask.selectChecksC(effective, host.checks)
     _ <- DelegateTask.checksC(effective, checks)
     _ <- checks.foldLeft(Consequence.unit)((prior, check) => prior.flatMap { _ =>
-      DelegateTask.focusedTestProgramC(plan, host.root, check).flatMap(_ =>
+      if (check.testOnlySuites.nonEmpty) DelegateTask.focusedTestProgramC(plan, host.root, check)
+      else DelegateTask.focusedTestProgramC(plan, host.root, check).flatMap(_ =>
         WorkflowManagedProcessExecution.preflightBoundedSbtC(plan, host.root, check))
     })
   } yield ()
@@ -992,7 +1010,54 @@ private[smworkflow] object StandardWorkflowRuntime {
     } yield if (explicit.exists(check => java.util.Objects.equals(check.kind, WorkflowSbtValidation.Kind.FixCheck)))
       explicit.map(check => if (java.util.Objects.equals(check.kind, WorkflowSbtValidation.Kind.FixCheck)) lint else check)
       else explicit :+ lint
-  } yield checks.map(check => check.copy(managedWorkspace = managedWorkspace))
+    legacyFocused = checks.filter(check => DelegateTask.focusedTestSuite(check.identity).nonEmpty)
+    bound <- if (scopedTestOnly && legacyFocused.nonEmpty && legacyFocused.forall(check =>
+        DelegateTask.focusedTestProgramC(plan, root, check.copy(managedWorkspace = managedWorkspace)).isSuccess))
+      Consequence.success(checks.map(check => if (check.native.nonEmpty) check
+        else check.copy(managedWorkspace = managedWorkspace.orElse(check.managedWorkspace))))
+      else bindSuitePlanC(plan, root, checks, managedWorkspace)
+  } yield bound
+
+  private[admission] def bindSuitePlanC(plan: Json, root: String, checks: Vector[GoalPhaseNativeValidation.Check],
+    managedWorkspace: Option[String]): Consequence[Vector[GoalPhaseNativeValidation.Check]] = {
+    val logical = checks.map { check =>
+      if (check.native.nonEmpty || check.carLint || check.metadata.nonEmpty || check.dependency.nonEmpty) check
+      else check.copy(managedWorkspace = managedWorkspace.orElse(check.managedWorkspace),
+        testOnlySuites = check.testOnlySuites.orElse(
+          Option.when(check.kind == WorkflowSbtValidation.Kind.TestOnly)(
+            WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(check.identity)).flatten))
+    }
+    if (!logical.exists(_.testOnlySuites.nonEmpty)) Consequence.success(logical)
+    else logical.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) { (prior, check) => for {
+      found <- prior
+      resolved <- if (check.native.nonEmpty || check.carLint || check.metadata.nonEmpty || check.dependency.nonEmpty)
+        Consequence.success(check)
+      else WorkflowManagedProcessExecution.planWorkspaceC(plan, root, check, managedWorkspace).map(alias =>
+        check.copy(managedWorkspace = Some(alias)))
+    } yield found :+ resolved }
+  }
+
+  /** An explicit host keeps its existing check bindings. Suite-shaped requests
+    * may add a selection only where the same repository has an admitted operation. */
+  private[admission] def extendSuitePlanC(core: ActionCall.Core, root: String, ids: Vector[String],
+    available: Vector[GoalPhaseNativeValidation.Check]): Consequence[Vector[GoalPhaseNativeValidation.Check]] = {
+    val missing = ids.filterNot(id => available.exists(_.identity == id))
+    val newSuites = missing.filter(WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(_).nonEmpty)
+    val other = missing.filterNot(id => id == "compile" || newSuites.contains(id))
+    if (newSuites.isEmpty) Consequence.success(available)
+    else if (other.nonEmpty) invalid("Selected checks require their explicit workflow bindings: " + other.mkString(", "))
+    else for {
+      host <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+      requested <- standardChecksC(missing)
+      lastOrdinal = available.map(_.ordinal).maxOption.getOrElse(0)
+      additions <- requested.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) { (prior, check) => for {
+        selected <- prior
+        suites = WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(check.identity)
+        logical = check.copy(testOnlySuites = suites, ordinal = lastOrdinal + selected.size + 1)
+        workspace <- WorkflowManagedProcessExecution.planWorkspaceC(host, root, logical, None)
+      } yield selected :+ logical.copy(managedWorkspace = Some(workspace)) }
+    } yield available ++ additions
+  }
 
   private def _resolve_checks_c(ids: Vector[String], scopedtestonly: Boolean,
     managedworkspace: Option[String], nativechecks: Vector[RepositorySyncNativeMergeValidation.Check]
@@ -1026,15 +1091,20 @@ private[smworkflow] object StandardWorkflowRuntime {
     id match {
       case "test" | "test-admission" => Some(WorkflowSbtValidation.Kind.Test)
       case "test-only" => Some(WorkflowSbtValidation.Kind.TestOnly)
-      case value if scopedtestonly && DelegateTask.focusedTestSuite(value).nonEmpty => Some(WorkflowSbtValidation.Kind.TestOnly)
+      case value if WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(value).exists(_ => value.length <= 128) ||
+          (scopedtestonly && DelegateTask.focusedTestSuite(value).nonEmpty) => Some(WorkflowSbtValidation.Kind.TestOnly)
       case "compile" => Some(WorkflowSbtValidation.Kind.Compile)
       case "fix-check" => Some(WorkflowSbtValidation.Kind.FixCheck)
       case _ => None
     }
 
   private def _goal_settings_c(plan: GoalPhaseOrderedProgression.Plan, target: RepositoryGitRuntimePrograms.Target,
-    creation: ComponentCreate, core: ActionCall.Core): Consequence[ThreeWorkflowRuntimeParameters.Definition] = {
-    val required = (plan.steps.flatMap(_.checks) ++ plan.phaseChecks).filter(_standard_check_kind(_).isEmpty).toSet
+    creation: ComponentCreate, core: ActionCall.Core,
+    workspace: Option[String]): Consequence[ThreeWorkflowRuntimeParameters.Definition] = {
+    val names = (plan.steps.flatMap(_.checks) ++ plan.phaseChecks).distinct
+    // A project-native registration retains precedence over a suite-shaped name.
+    val required = names.filter(id => _standard_check_kind(id).isEmpty ||
+      WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(id).nonEmpty).toSet
     if (required.isEmpty) goalSettingsC(plan, target)
     else for {
       execution <- _execution_plan_c(creation)
@@ -1043,19 +1113,24 @@ private[smworkflow] object StandardWorkflowRuntime {
       selected = project.map(p => p.copy(checks = p.checks.filter(c => required(c.check)), pythonProject = false))
       validation <- WorkflowValidationInitialization.assembleC(target.root, execution, selected, None, None)
       native = validation.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty)
-      settings <- goalSettingsC(plan, target, native)
+      settings <- goalSettingsC(plan, target, native, Some(execution), workspace)
     } yield settings
   }
 
   private[admission] def goalSettingsC(plan: GoalPhaseOrderedProgression.Plan,
     target: RepositoryGitRuntimePrograms.Target,
-    nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
+    nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty,
+    executionPlan: Option[Json] = None,
+    workspace: Option[String] = None): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
     _ <- GoalPhaseOrderedProgression.validatePlanC(plan)
     _ <- if (!plan.phaseChecks.contains("test-admission")) Consequence.unit
       else invalid("Phase closure requires Full rather than Admission")
-    custom = nativeChecks.filter(c => _standard_check_kind(c.identity).isEmpty)
-    steps <- _resolve_checks_c(plan.steps.flatMap(_.checks), false, None, custom)
-    phase <- _resolve_checks_c(plan.phaseChecks, false, None, custom)
+    custom = nativeChecks.filter(c => _standard_check_kind(c.identity).isEmpty ||
+      WorkflowSbtValidation.TestOnlySuites.fromCheckIdentity(c.identity).nonEmpty)
+    logicalSteps <- _resolve_checks_c(plan.steps.flatMap(_.checks), false, None, custom)
+    logicalPhase <- _resolve_checks_c(plan.phaseChecks, false, None, custom)
+    steps <- executionPlan.fold(Consequence.success(logicalSteps))(bindSuitePlanC(_, target.root.toString, logicalSteps, workspace))
+    phase <- executionPlan.fold(Consequence.success(logicalPhase))(bindSuitePlanC(_, target.root.toString, logicalPhase, workspace))
   } yield {
     val input = GoalPhaseStartInput(plan.phase, plan.repository)
     val goal = ThreeWorkflowRuntimeParameters.Goal(input, plan.phaseOwnedPaths,
@@ -1097,6 +1172,28 @@ private[smworkflow] object StandardWorkflowRuntime {
     if (projectProvidesFixCheck) validation.copy(assessment = validation.assessment.map(_.copy(
       scalaLint = RepositorySyncMergeAssessment.projectScalaLint,
       lintReason = "The project's project.yaml declares validation.fixCheck for Scala changes"))) else validation
+  }
+
+  private def bindRepositorySuitesC(policy: RepositorySyncNativeMergeValidation.Policy, root: String,
+    core: ActionCall.Core): Consequence[RepositorySyncNativeMergeValidation.Policy] = {
+    val checks = (policy.checks ++ policy.impact.toVector.flatMap(_.checks)).distinct
+    if (!checks.exists(_.testOnlySuites.nonEmpty)) Consequence.success(policy)
+    else RepositorySyncPurposeMaterializationContinuation.hostPlanC(core).map { plan =>
+      val resolved = checks.map { check =>
+        val effective = if (check.testOnlySuites.isEmpty || check.setupRequired.nonEmpty) check
+        else {
+          val logical = GoalPhaseNativeValidation.Check(check.identity, check.ordinal, check.kind,
+            managedWorkspace = check.workspace, testScope = check.testScope, testOnlySuites = check.testOnlySuites)
+          WorkflowManagedProcessExecution.planWorkspaceC(plan, root, logical, check.workspace) match {
+            case Consequence.Success(workspace) => check.copy(workspace = Some(workspace))
+            case Consequence.Failure(cause) => check.copy(setupRequired = Some("ValidationSetupRequired: " + cause.show))
+          }
+        }
+        check -> effective
+      }.toMap
+      policy.copy(checks = policy.checks.map(resolved), impact = policy.impact.map(p => p.copy(
+        coverage = p.coverage.map(row => row.copy(check = resolved(row.check))), fullChecks = p.fullChecks.map(resolved))))
+    }
   }
 
   private def documentValidation = RepositorySyncNativeMergeValidation.Policy("document-repository-sync", 1,
