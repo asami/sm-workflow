@@ -254,7 +254,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
         }
         accepted <- examined match {
           case some @ Some(_) => Consequence.success(some)
-          case None => review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core))
+          case None => review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core, validationPolicy))
         }
         output <- (accepted, convergence) match {
           case (Some(value), Some(authority)) => for {

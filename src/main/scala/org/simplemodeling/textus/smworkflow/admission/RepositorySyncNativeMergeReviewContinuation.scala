@@ -467,7 +467,8 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
             .map(path => s"Submodule reference changed at $path. Review its commit and configuration changes."))
     }
 
-    def acceptedC(identity: String, core: ActionCall.Core): Consequence[Option[N.Stage]] =
+    def acceptedC(identity: String, core: ActionCall.Core,
+      validation: Option[RepositorySyncNativeMergeValidation.Policy] = None): Consequence[Option[N.Stage]] =
       savedReviewC(identity, core).flatMap {
         case Some(value) if value.input.judgmentMode == "detailed-review" && value.result.result.value.decision == "accept" =>
           Consequence.success(Some(N.Stage(value.next, value.validated.payload.copy(stage = "ReviewAccepted"))))
@@ -479,6 +480,37 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
           admitted <- RepositorySyncMergeAssessment.admitTriagedC(store, value.validated, value.next, policy,
             candidate.namespace, value.result.resultReference)
         } yield Some(admitted)
+        case Some(value) if value.validated.payload.purposes.isEmpty &&
+          value.validated.payload.reviewInputs.isEmpty && independentlyIssued(value.work) &&
+          I.fullyExamined(value.input, value.result.result.value) =>
+          validation.filter(policy => value.validated.payload.validation.exists(
+            RepositorySyncMergeAssessment.examinedUnregisteredApplicable(_, policy))) match {
+            case Some(policy) if CompletionRecords.selected(declaration.completionRecords, "repository-sync",
+              declaration.input.repositoryIdentity).isEmpty => for {
+              session <- F.sessionC(identity, declaration, definition, core)
+              store <- N.bindC(session, declaration, core, acknowledgement)
+              candidate <- store.currentMergeCandidateC(value.current)
+              _ <- RepositorySyncNativeMergeValidation.completedC(value.validated, candidate.pending, policy, merge = true)
+              retained <- store.loadC(N.candidateKey(candidate.namespace, "merge-admitted"))
+              admitted <- retained match {
+                case Some(saved) => for {
+                  prefix <- RepositorySyncPurposeContentContinuation.prefixC(value.current, saved.record.revision.value.toString)
+                  _ <- if (prefix == saved.record && saved.record.revision == value.next.revision.next &&
+                      saved.record.history.dropRight(1) == value.next.history &&
+                      saved.payload == value.validated.payload.copy(stage = "MergeAdmitted", assessment = saved.payload.assessment) &&
+                      saved.payload.assessment.exists(assessment => assessment.branch == "admit" &&
+                        assessment.sourceRevision == value.validated.record.revision.value.toString &&
+                        assessment.triageReference.contains(value.result.resultReference))) Consequence.unit
+                    else invalid("retained examined admission crosses its candidate or independent review")
+                } yield Some(saved)
+                case None if value.next == value.current =>
+                  RepositorySyncMergeAssessment.admitExaminedUnregisteredC(store, value.validated, value.next,
+                    policy, candidate.namespace, value.result.resultReference).map(Some(_))
+                case None => Consequence.success(None)
+              }
+            } yield admitted
+            case _ => Consequence.success(None)
+          }
         case _ => Consequence.success(None)
       }
 

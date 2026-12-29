@@ -7858,6 +7858,11 @@ on = native-merge-check-continuation-admitted
 
 ##### TRANSITION
 
+to = MergeAdmitted
+on = native-merge-admitted
+
+##### TRANSITION
+
 to = Converged
 on = external-reconciliation-observed
 

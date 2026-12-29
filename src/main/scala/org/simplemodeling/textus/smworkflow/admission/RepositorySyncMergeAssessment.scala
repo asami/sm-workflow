@@ -172,6 +172,30 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     }
   } yield admitted
 
+  private[admission] def examinedUnregisteredApplicable(state: V.State, policy: V.Policy): Boolean =
+    policy.dependencyInputs.isEmpty && state.selected.isEmpty && V.applies(state, policy) &&
+      state.impact.exists(retained =>
+      retained.skippedAll && state.inputs.exists(inputs =>
+        inputs.binaryPaths.isEmpty && !inputs.submoduleChanges &&
+          inputs.unknownPaths.forall(path => inputs.ordinaryUnknownPaths.exists(_.contains(path)) &&
+            retained.skippedInputs.exists(_.contains(path))) &&
+          V.setupReason(policy, inputs).isEmpty && V.ordinarySelection(policy, inputs).exists(current =>
+            current.skippedAll && current.skippedInputs == retained.skippedInputs)))
+
+  private[admission] def admitExaminedUnregisteredC(store: N.Store, source: N.Stage,
+    from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord,
+    validation: V.Policy, namespace: String, reference: ContextReference): Consequence[N.Stage] = for {
+    _ <- if (store.declaration.runtimeCleanSync) Consequence.unit
+      else N.invalid("examined unregistered inputs require the native clean synchronization policy")
+    policy <- validation.assessment.map(Consequence.success)
+      .getOrElse(N.invalid("examined merge admission requires its selected assessment policy"))
+    assessment <- captureC(store, source, policy)
+    payload = source.payload.copy(stage = "MergeAdmitted", assessment = Some(assessment.copy(branch = "admit",
+      reason = "Retained independent review examined every changed path and both parent diffs. No registered product check was applicable; skipped inputs remain recorded.",
+      triageReference = Some(reference))))
+    saved <- store.saveC(N.candidateKey(namespace, "merge-admitted"), "native-merge-admitted", from, payload)
+  } yield saved
+
   def admitTriagedC(store: N.Store, source: N.Stage, from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord,
     policy: Policy, namespace: String, reference: ContextReference): Consequence[N.Stage] = for {
     assessment <- captureC(store, source, policy)
