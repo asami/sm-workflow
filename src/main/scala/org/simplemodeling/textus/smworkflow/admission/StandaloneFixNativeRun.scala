@@ -138,7 +138,8 @@ private[smworkflow] object BoundedWorkRuntime {
     validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None,
     commitCandidate: Option[RepositorySyncPurpose.Candidate] = None,
     recoveries: Option[Vector[BoundedWorkReconstruction.Recovery]] = None,
-    existingChanges: Option[DelegateTask.ExistingChanges] = None)
+    existingChanges: Option[DelegateTask.ExistingChanges] = None,
+    terminalValidationResume: Option[StandaloneFixTerminalValidationResume.Direction] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -187,7 +188,8 @@ private[smworkflow] object BoundedWorkRuntime {
       "validationSbtIntent" -> payload.validationSbtIntent.asJson,
       "commitCandidate" -> payload.commitCandidate.asJson,
       "recoveries" -> payload.recoveries.asJson,
-      "existingChanges" -> payload.existingChanges.asJson)
+      "existingChanges" -> payload.existingChanges.asJson,
+      "terminalValidationResume" -> payload.terminalValidationResume.asJson)
     Json.fromFields(fields.filterNot { case (key, value) =>
       value.isNull && key != "implementationWorker"
     })
@@ -226,6 +228,7 @@ private[smworkflow] object BoundedWorkRuntime {
       commitCandidate <- cursor.get[Option[RepositorySyncPurpose.Candidate]]("commitCandidate")
       recoveries <- cursor.get[Option[Vector[BoundedWorkReconstruction.Recovery]]]("recoveries")
       existingChanges <- cursor.get[Option[DelegateTask.ExistingChanges]]("existingChanges")
+      terminalvalidationresume <- GoalPhaseNativeMetadata.optional[StandaloneFixTerminalValidationResume.Direction](cursor, "terminalValidationResume")
     } yield Payload(
       state, root, branch,
       baseHead, implementationWorker, unrelated,
@@ -236,7 +239,7 @@ private[smworkflow] object BoundedWorkRuntime {
       validationCaptureReservation, managedDependency, requestReconstruction,
       dependencyDelivery, queueActivated, supplementalOwnedPaths,
       deliveryContinuations, includedAi, phaseWorktreeStart,
-      formatting, validationSbtIntent, commitCandidate, recoveries, existingChanges)
+      formatting, validationSbtIntent, commitCandidate, recoveries, existingChanges, terminalvalidationresume)
   }
 
 
@@ -397,7 +400,7 @@ private[smworkflow] object BoundedWorkReconstruction {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host

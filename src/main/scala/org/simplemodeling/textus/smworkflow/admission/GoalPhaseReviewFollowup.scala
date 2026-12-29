@@ -67,13 +67,27 @@ private[smworkflow] object GoalPhaseReviewFollowup {
 
   def firstRequestC(work: Option[W.Request], result: W.Result, used: Set[String] = Set.empty): Consequence[Unit] =
     if (result.reviewFollowup.forall(request => !request.actionable || work.exists(actual =>
-        actual.review.exists(context => !used(request.kind) &&
-          (request.kind != "test-only" || !context.qualification.exists(q =>
-            applies(q.target) && GoalPhaseReviewTestReselection.captured(q.target).isEmpty)) &&
-          !context.priorReviews.exists(previous => previous.kind == "ReviewStep" && previous.step == actual.stepIdentity &&
-            actual.candidate.contains(previous.candidate) && previous.result.reviewFollowup.exists(_.kind == request.kind))))))
+        actual.review.exists(context => !_consumed(actual, context, request.kind, used)))))
       Consequence.unit
     else F.invalid("This Step candidate already used the requested independent review follow-up action")
+
+  /** A complete, typed review can repeat an already used action without
+    * supplying an admissible verdict. Use the same scope as normal admission. */
+  def consumedAction(work: W.Request, result: W.Result, used: Set[String]): Option[String] =
+    if (work.kind != "ReviewStep" || work.stepIdentity.isEmpty || work.candidate.isEmpty ||
+        work.checksReceipt.isEmpty || !resultValid(result)) None
+    else for {
+      request <- result.reviewFollowup.filter(_.actionable)
+      context <- work.review
+      if _consumed(work, context, request.kind, used)
+    } yield request.kind
+
+  private def _consumed(work: W.Request, context: GoalPhaseNativeReview.Context, kind: String, used: Set[String]): Boolean =
+    used(kind) ||
+      (kind == "test-only" && context.qualification.exists(q =>
+        applies(q.target) && GoalPhaseReviewTestReselection.captured(q.target).isEmpty)) ||
+      context.priorReviews.exists(previous => previous.kind == "ReviewStep" && previous.step == work.stepIdentity &&
+        work.candidate.contains(previous.candidate) && previous.result.reviewFollowup.exists(_.kind == kind))
 
   /** An issued legacy report after scope correction can request evidence
     * without supplying a business question. The owner selects the suite

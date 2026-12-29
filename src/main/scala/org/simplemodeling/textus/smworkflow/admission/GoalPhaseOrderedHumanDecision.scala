@@ -140,7 +140,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     managementPaths: Vector[String] = Vector.empty,
     stepValidation: Option[GoalPhaseNativeValidation.Saved] = None,
     documentPolicy: Option[GoalPhaseDocumentProgress.Policy] = None,
-    dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None) {
+    dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None,
+    reopenedPlanning: Option[Input] = None) {
     def deferralPredecessorsC: Consequence[Option[GoalPhaseNativeCandidate.DeferralPredecessors]] =
       GoalPhaseNativeCandidate.deferralPredecessorsC(controller, input, candidate.map(_.payload),
         completedCandidates, managementPaths)
@@ -590,6 +591,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       _ <- if (source.documents != null) Consequence.unit else F.invalid("ordered Human document Option is null")
       input <- selected match {
         case Some(question) => NativeWorkflowOperationOutput.decisionInputC(question)
+        case None if source.reopenedPlanning.nonEmpty => Consequence.success(source.reopenedPlanning.get.copy(
+          developmentOccurredAt = d.developmentObservation.map(_ => core.executionContext.clock.instant().toString)))
         case None => for {
           captured <- source.result.result.value.planRevision match {
             case None => Consequence.success(Option.empty[R.Captured])
@@ -621,6 +624,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       }
       _ <- if (input != null && input.result != null) Consequence.unit
         else F.invalid("saved Human question has no actual business input")
+      _ <- if (source.reopenedPlanning.forall(prior => input == prior.copy(developmentOccurredAt = input.developmentOccurredAt)))
+        Consequence.unit else F.invalid("Reopened planning question differs from the accepted deferred question")
       _ <- if (input.sourceHistoryRecovery != null && input.sourceHistoryRecovery == source.sourceHistoryRecovery &&
           (input.sourceHistoryRecovery.isEmpty || (input.work == source.input && input.requestingResult == source.result.resultReference &&
             input.result == source.result.result.value && input.reason == GoalPhaseSourceHistoryRecovery.message &&

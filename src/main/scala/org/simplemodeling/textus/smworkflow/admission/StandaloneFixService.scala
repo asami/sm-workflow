@@ -19,7 +19,7 @@ import GoalTaskRepairContinuation.given
 
 /** Ordinary public operations around the canonical CNCF continuation engine.
   * @since   Oct. 26, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 29, 2026
   */
 private[smworkflow] object StandaloneFixService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
@@ -161,7 +161,12 @@ private[smworkflow] object StandaloneFixService {
             key <- NativeWorkflowOperationInput.textC(incoming, "idempotencyKey")
             adopted <- S.standaloneFixInputC(input)
             result <- N.startC(adopted, participant, key, selection, selections, h, definition, selected)
-          } yield result else N.advanceC(session, h, definition, selected)
+          } yield result else for {
+            resume <- NativeWorkflowOperationInput.optionalTextC(incoming, StandaloneFixTerminalValidationResume.parameter)
+            result <- resume.fold(N.advanceC(session, h, definition, selected))(raw =>
+              StandaloneFixTerminalValidationResume.readC(raw).flatMap(
+                StandaloneFixTerminalValidationResume.resumeC(session, h, definition, selected, _)))
+          } yield result
         } yield NativeWorkflowOperationOutput.response(result)
       }
     })

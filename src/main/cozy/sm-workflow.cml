@@ -8666,6 +8666,8 @@ A daily AI review stopped by a daily-policy preparation error or a retained outc
 
 Ordinary Advance also recovers a conclusively returned verified daily review rejected at public decoding, typed conversion or canonical validation. It records at most one automatic retry for the same candidate and retained checks under independently bound verified-free routing. If the second response conclusively returns unusable, the retained independent Codex assignment may follow when authorized.
 
+When a conclusively returned native Step review requests a consumed follow-up again, ordinary Advance leaves that result and the used action in history. It can retire the available, unclaimed provider WorkOrder and issue the already authorized independent caller review of the same checked candidate. It does not accept the discarded verdict, run its requested action again or repeat successful checks. Claimed, unresolved or changed work remains at its existing admission boundary.
+
 Optional reissueUnknownReview is the full native review attempt identity. The authenticated Phase participant authorizes one fresh independent review of the same checked candidate after an eligible returned UNKNOWN. A public-result, typed-conversion or canonical-result rejection is eligible when the retained receipt proves a completed provider response for the exact review and the same independent authority. An old receipt may prove completion without the original Record. New rejections attach a managed Evidence reference when available and the retry uses the recorded diagnosis. The original attempt remains UNKNOWN, and the accepted checks and repair counters remain in place. An intent without a retained return, an issued reviewer, a changed candidate, or a reissue already consumed at this frontier is ineligible. Ordinary Advance uses the recorded reissue once. If both provider reviews return unusable results, ordinary Advance can issue the retained independent Codex assignment when the same assignment is authorized and both attempts have conclusive provider receipts. This option is exclusive with releaseUnstartedReview and sourceHistoryObservationResource.
 
 Optional reviewFollowupSuite selects one exact registered fully qualified TestOnly suite. After a Step review-scope correction, an evidence-only review stop can select the suite directly, including from its already pending unanswered legacy question. A real business question and an answered Decision retain their original routes. This option also supports the existing eligible Step Review frontier after ResumeAssignedWork. Use ordinary Advance afterward to retain the successful checks, run the missing check, and issue an independent review.
@@ -8673,6 +8675,8 @@ Optional reviewFollowupSuite selects one exact registered fully qualified TestOn
 Optional reviewFollowupFailureResource is an absolute local file URI for the authenticated Phase participant's exact caller observation after a fixed Step review TestOnly exited nonzero but failed to save its result. Supply target from describeGoalPhaseValidationRecovery, invocation from the original Advance log, and terminalLog and junitReport references as {uri, sha256}. Use only the original caller's digest-bound records from that invocation and candidate. The runtime checks the current intent and candidate, fixed program, workspace, matching CNCF terminal event and complete failed suite before retaining a separate observation. The old native result remains absent. Ordinary Advance uses this failure for the existing repair path. This option is exclusive with other continuation options.
 
 Optional reviewTestReselection is an authenticated participant direction to omit one named optional case from a conclusively ended supplemental Step TestOnly. The JSON fields are sourceRevision, completedRevision, head, tree, suite, excludedCase, and reason. It requires one complete report showing exactly that cancellation and no failed tests. The decision retains the failed check, authenticates the required successful prefix, and selects only the exact replacement using registered TestOnly programs and the existing literal case selector. Ordinary Advance runs the replacement and may issue the independent Step review. This option is exclusive with the other continuation options.
+
+Optional resumeDeferredPlanning is the exact native revision of an accepted Defer on the current ordinary Plan-revision decision. The authenticated participant may explicitly reopen the saved proposal as a fresh Human question in the same Session. The original answer and adopted Plan remain in history. Reopening issues no semantic work or checks and adopts no proposal. Repeat of the exact request displays the newly issued unanswered question. Without this option, Defer stays quiet. This option is exclusive with the other continuation options.
 
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
@@ -8698,6 +8702,7 @@ GoalPhaseAdvanceInput
 | reviewFollowupSuite | string | ? |
 | reviewFollowupFailureResource | string | ? |
 | reviewTestReselection | string | ? |
+| resumeDeferredPlanning | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |
@@ -15532,6 +15537,8 @@ StandaloneFixView
 
 Advance the retained standalone repair through native WorkOrder, managed checks, diagnosis and independent review. Redisplay an existing pending request rather than issue duplicate work; acceptance leaves changes uncommitted.
 
+Optional resumeFailedValidation is a closed JSON string with sourceRevision, check, head, tree and rationale. An authenticated participant can select continuation from the exact retained Human checkpoint of a validation-only request after a conclusive nonzero SBT exit. The selection preserves the failed receipt in history, the qualifying prefix, the candidate, and the original remaining checks. It starts no check. Ordinary Advance afterward uses the selected registered program and runs the failed check and any outstanding original checks. Repeating the same selected direction does not start another check. Pending, uncertain, changed or crossed attempts are refused.
+
 ##### TYPE
 
 COMMAND
@@ -15547,6 +15554,7 @@ StandaloneFixAdvanceInput
 | name | type | multiplicity |
 |------+------|--------------|
 | sessionId | string | 1 |
+| resumeFailedValidation | string | ? |
 
 ##### OUTPUT
 

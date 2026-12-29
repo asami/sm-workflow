@@ -133,7 +133,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     def managesProviderOrder: Boolean = verifiedFree || usesPrepaidRouting
 
     def matches(input: S.Request): Boolean =
-      input.instanceIdentity == session && input.sourceRevision == (revision - 1).toString &&
+      input.sourceRevision == (revision - 1).toString && matchesSubject(input)
+
+    def matchesSubject(input: S.Request): Boolean =
+      input.instanceIdentity == session &&
         input.kind == kind && input.stepIdentity == step && input.generation == generation &&
         input.selectedPlan.identity == plan.identity && input.selectedPlan.revision == plan.revision &&
         input.selectedPlan.phase == phase && input.selectedPlan.repository == repository &&
@@ -363,6 +366,15 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
 
   def admittedResultBinding(value: Retained): Binding = _effective_result_attempt(value).binding
+
+  def conclusiveCompletedResult(value: Retained): Option[S.Result] = {
+    val attempt = _effective_result_attempt(value)
+    for {
+      outcome <- attempt.outcome.filter(outcome => value.grouped.isEmpty && outcome.status == "completed")
+      receipt <- outcome.receipt if _conclusive_receipt(answering(attempt.binding, outcome), receipt)
+      result <- outcome.result
+    } yield result
+  }
 
   private def _conclusive_receipt(binding: Binding, receipt: Receipt): Boolean = {
     val facts = receipt.facts.hcursor

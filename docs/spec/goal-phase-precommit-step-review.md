@@ -129,9 +129,16 @@ for missing execution, `{"kind":"review-scope"}` for independent review of the
 remaining issued scope, or `{"kind":"human-decision","question":"..."}` for
 an actual question. Existing typed Plan and dependency decisions keep their
 own routes. The first two variants cannot report acceptance or authorize a
-repair, invent a program or change the Plan. Only one bounded follow-up is
-allowed for the same reviewed candidate. The next review receives the complete
-issued diff and outstanding issue context, even if only a test was missing.
+repair, invent a program or change the Plan. Each action has a bounded use on
+the same reviewed candidate. The next review receives the complete issued diff
+and outstanding issue context, even if only a test was missing.
+
+If a conclusively completed included-provider review asks for an action already
+consumed on that candidate, ordinary Advance can issue one replacement review
+using its retained independent caller assignment. The provider reply and
+consumed action remain in history. The replacement uses the same check receipts
+and requires a real independent result. A claimed WorkOrder or unresolved
+provider effect cannot be superseded through this continuation.
 
 TestOnly selection uses the host's CNCF grants, managed workspace at the exact
 repository root, the `sm-workflow-repository-validation-N` workspace convention,

@@ -79,6 +79,15 @@ issues, history and all repair counts/policy/observations. New work still needs 
 own checks, independent review and real scoped commit. Rejection, Defer, Cancel
 and the separate remaining-Plan Operations retain their owning transitions.
 
+After an accepted `Defer` of a saved Plan decision, ordinary Advance remains
+paused. The participant can call `advanceGoalPhase` with the same `sessionId`
+and `resumeDeferredPlanning` set to the native revision that recorded the
+accepted Defer. This opens one new Human question for the retained proposal on
+the unchanged subject. Repeating the same call while that question is pending
+returns the question. The Defer and its evidence remain in history. Adoption
+still requires an independent answer to the new question. This input cannot
+reopen a cancelled Session or a question for a different subject.
+
 E4 (`CBD12-PLAN-HUMAN-409`) covers an accepted first Step, a second-Step accepted
 decision-needed proposal changing second/third purposes, and a runtime closed
 before Human issuance. The ordinary source/live route reopens and issues the

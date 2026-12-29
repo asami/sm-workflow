@@ -1022,6 +1022,33 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       R.selectC(Vector("testOnly *"), selected, Vector(exact)).isSuccess shouldBe false
     }
 
+    "identify only an already used typed follow-up on the same checked Step candidate" in {
+      Given("a Step review with a returned scope request already used for its exact candidate")
+      val step = _recovery_plan.steps.head.identity
+      val base = O.Snapshot("1" * 40, "2" * 40)
+      val candidate = base.copy(tree = "3" * 40)
+      val scope = W.Result("decision-needed", "Review the issued scope", Vector.empty,
+        reviewFollowup = Some(R.Request("review-scope")))
+      val prior = GoalPhaseNativeReview.Prior("ReviewStep", Some(step), 1L, candidate, "checks:1", "result:1", "1", scope)
+      val review = GoalPhaseNativeReview.Context(Vector.empty, "", Vector.empty, priorReviews = Vector(prior))
+      val work = W.Request("fixture-phase", "10", "ReviewStep", Some(step), 2L, "Review the Step",
+        _recovery_plan, base, Vector.empty, Some(candidate), Some("checks:1"), None, review = Some(review))
+      When("the saved result requests the same action and the runtime compares the actual review history")
+      R.consumedAction(work, scope, Set.empty) shouldBe Some("review-scope")
+      R.firstRequestC(Some(work), scope).isSuccess shouldBe false
+      val test = scope.copy(reviewFollowup = Some(R.Request("test-only", suites = Some(Vector(_suite)))))
+      Then("a fresh action may proceed, but a used action cannot run a second time")
+      R.consumedAction(work, test, Set.empty) shouldBe None
+      R.firstRequestC(Some(work), test).isSuccess shouldBe true
+      R.consumedAction(work, test, Set("test-only")) shouldBe Some("test-only")
+      And("a different candidate, malformed request or genuine Human question is not that repeat")
+      R.consumedAction(work.copy(candidate = Some(base)), scope, Set.empty) shouldBe None
+      R.consumedAction(work.copy(kind = "ReviewPhase"), scope, Set("review-scope")) shouldBe None
+      R.consumedAction(work, test.copy(reviewFollowup = Some(R.Request("test-only"))), Set("test-only")) shouldBe None
+      val question = scope.copy(reviewFollowup = Some(R.Request("human-decision", question = Some("Choose the outcome"))))
+      R.consumedAction(work, question, Set("human-decision")) shouldBe None
+    }
+
     "keep concrete Human questions separate from incomplete review work and keep old reports readable" in {
       Given("the wire shapes for a scoped retry and a genuine question")
       val scope = R.Request("review-scope")
