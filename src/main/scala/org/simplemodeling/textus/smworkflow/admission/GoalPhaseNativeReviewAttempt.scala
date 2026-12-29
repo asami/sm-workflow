@@ -1228,8 +1228,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   /** Selected evidence supports a verdict only on the conditions that it decides. A finding needs no complete
     * evidence, so a repair verdict may leave a condition open. */
   private def _decided(packet: String, retained: Option[String], result: S.Result): Boolean =
-    GoalPhaseNativeReviewPackage.undecidedConditions(packet, retained).exists(open => open.isEmpty || (result.outcome != "accept" &&
-      !result.acceptance.exists(_.conditions.exists(c => c.status == "satisfied" && open.contains(c.identity)))))
+    (result.outcome != "accept" || GoalPhaseNativeReviewPackage.groupResultsSupplied(packet, retained)) &&
+      GoalPhaseNativeReviewPackage.undecidedConditions(packet, retained).exists(open => open.isEmpty || (result.outcome != "accept" &&
+        !result.acceptance.exists(_.conditions.exists(c => c.status == "satisfied" && open.contains(c.identity)))))
 
   private def _public_rejection(value: V.GoalPhaseApiReviewResult): Option[String] =
     value.metadata.flatMap(_.getString(GoalPhaseApiReview.publicRejectionReason))
@@ -1393,6 +1394,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if original.hcursor.downField("evidence").focus.exists(value => io.circe.parser.parse(material.first.text).toOption.contains(value)) &&
       material.first.candidate.revision == binding.candidate.tree
   } yield (request, material)).toRight("source-evidence-unavailable-or-crossed").flatMap { (request, material) =>
+    measuredItemsFollowup(outcome, request, material, originalPrompt, limit, retainedByProvider)
+  }
+
+  private[admission] def measuredItemsFollowup(outcome: Outcome, request: EvidenceItemsRequest,
+    material: ReviewEvidenceSelection.Prepared, originalPrompt: String, limit: Int,
+    retainedByProvider: Boolean): Either[String, FollowupSend] =
     GoalPhaseBoundedContext.fitReviewFollowup(material.first, material.request, request.evidence, request.criterion) { (followup, omitted) =>
       val encoded = io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable").map { evidence =>
         val supplied = if (omitted.isEmpty) evidence else evidence.mapObject(_.add("notSuppliedBecauseTooLarge", omitted.asJson))
@@ -1401,7 +1408,6 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       }
       measuredFollowup(outcome, encoded, originalPrompt, limit, retainedByProvider)
     }
-  }
 
   /** Resolve source only from the immutable tree named by this issued review. */
   private[admission] def prepareSourceFollowupC(core: ActionCall.Core, binding: Binding, input: S.Request,

@@ -346,8 +346,74 @@ private[smworkflow] object WorkflowEvidenceSplit {
 
   // The joining review
 
-  private val _clip = 1500
-  private def _short(text: String): String = if (text.length <= _clip) text else text.take(_clip) + " [shortened, " + (text.length - _clip) + " more characters]"
+  private[admission] final val groupDetailRelation = "group-detail"
+
+  private def _detail_identity(candidate: Candidate, position: Json, text: String): String =
+    groupDetailRelation + ":" + GoalPhaseApiReview.diffDigest(Json.arr(
+      candidate.workspace.asJson, candidate.revision.asJson, position, text.asJson).noSpaces)
+
+  private def _detail(item: Item): Option[(Json, String)] = for {
+    extension <- item.extension.filter(_.owner == "sm-workflow.selection")
+    position <- extension.value.hcursor.downField("groupResult").focus
+    text <- extension.value.hcursor.get[String]("text").toOption
+  } yield position -> text
+
+  private[admission] def validGroupDetail(item: Item): Boolean =
+    _detail(item).exists((position, text) => item.identity == _detail_identity(item.candidate, position, text))
+
+  private[admission] def groupDetailReference(item: Item): Option[Json] = _detail(item).map { (position, text) =>
+    val points = text.codePoints().limit(120).toArray
+    val preview = new String(points, 0, points.length)
+    position.mapObject(_.add("preview", (if (preview.length < text.length) preview + "…" else preview).asJson))
+  }
+
+  private[admission] def groupDetailPriority(position: Json): Int =
+    position.hcursor.get[String]("field").toOption match {
+      case Some("finding") => 0
+      case Some("condition") if !position.hcursor.get[String]("status").contains("satisfied") => 1
+      case Some("condition") => 2
+      case _ => 3
+    }
+
+  private def _group_result(group: Group, result: Result, candidate: Candidate, conditions: Vector[String]): (Item, Vector[Item]) = {
+    val check = Fact.Check("review-group-" + group.ordinal, if (result.accepts) Verdict.Passed else Verdict.Failed)
+    def detail(field: String, ordinal: Int, text: String, condition: Option[(String, String)] = None): Item = {
+      val position = Json.obj((Vector("group" -> group.ordinal.asJson, "field" -> field.asJson, "ordinal" -> ordinal.asJson) ++
+        condition.toVector.flatMap((id, status) => Vector("condition" -> id.asJson, "status" -> status.asJson)))*)
+      val serves = condition.fold(conditions)((id, _) => conditions.filter(_ == id))
+      Item(_detail_identity(candidate, position, text), serves, Origin.ToolFact, candidate, check,
+        Some(Extension("sm-workflow.selection", Json.obj("relation" -> groupDetailRelation.asJson,
+          "groupResult" -> position, "text" -> text.asJson))))
+    }
+
+    val summary = detail("summary", 1, result.summary)
+    val findings = result.findings.zipWithIndex.map((text, n) => detail("finding", n + 1, text))
+    val details = result.conditions.zipWithIndex.map { case ((id, status, text), n) =>
+      detail("condition", n + 1, text, Some(id -> status))
+    }
+    val verdict = Item("group:" + group.ordinal, conditions, Origin.ToolFact, candidate, check,
+      Some(Extension("sm-workflow.selection", Json.obj("relation" -> "group".asJson, "outcome" -> result.outcome.asJson,
+        "summaryRef" -> summary.identity.asJson, "findings" -> findings.map(_.identity).asJson,
+        "conditions" -> result.conditions.zip(details).map { case ((id, status, _), item) =>
+          Json.obj("id" -> id.asJson, "status" -> status.asJson, "detailRef" -> item.identity.asJson)
+        }.asJson, "paths" -> group.paths.asJson))))
+    verdict -> (findings ++ details :+ summary)
+  }
+
+  private def _fit_joining(request: FirstRequest, budget: Budget, offered: Vector[Item], details: Vector[Item]):
+    Either[GoalPhaseBoundedContext.Unfit, FirstInput] = {
+    def prepare(items: Vector[Item]) = GoalPhaseBoundedContext.prepareFirst(request, budget, items)
+    prepare(offered ++ details) match {
+      case Left(_: GoalPhaseBoundedContext.Unfit.InputBytes) | Left(_: GoalPhaseBoundedContext.Unfit.InputTokens) =>
+        prepare(offered).map { first =>
+          val order = details.sortBy(item => _detail(item).fold(3)((position, _) => groupDetailPriority(position)))
+          order.foldLeft((offered, first)) { case ((items, current), item) =>
+            prepare(items :+ item).fold(_ => (items, current), next => (items :+ item, next))
+          }._2
+        }
+      case answer => answer
+    }
+  }
 
   /** The results that keep the joining review from accepting. An empty list allows any verdict. */
   def blocking(split: Split, results: Vector[Result]): Vector[String] = split.groups.flatMap { group =>
@@ -373,16 +439,10 @@ private[smworkflow] object WorkflowEvidenceSplit {
       val collection = request.collection
       val conditions = collection.request.requirements.map(_.identity)
       val candidate = collection.request.candidate
-      val verdicts = split.groups.map { group =>
-        val result = results.find(_.ordinal == group.ordinal).get
-        Item("group:" + group.ordinal, conditions, Origin.ToolFact, candidate,
-          Fact.Check("review-group-" + group.ordinal, if (result.accepts) Verdict.Passed else Verdict.Failed),
-          Some(Extension("sm-workflow.selection", Json.obj("relation" -> Json.fromString("group"), "outcome" -> Json.fromString(result.outcome),
-            "summary" -> Json.fromString(_short(result.summary)), "findings" -> Json.fromValues(result.findings.map(f => Json.fromString(_short(f)))),
-            "conditions" -> Json.fromValues(result.conditions.map((id, status, detail) => Json.obj("id" -> Json.fromString(id),
-              "status" -> Json.fromString(status), "detail" -> Json.fromString(_short(detail))))),
-            "paths" -> Json.fromValues(group.paths.map(Json.fromString))))))
-      }
+      val (verdicts, groupDetails) = split.groups.map { group =>
+        _group_result(group, results.find(_.ordinal == group.ordinal).get, candidate, conditions)
+      }.unzip
+      val details = groupDetails.flatten
       val linked = split.links.distinct.flatMap { link =>
         request.index.source(link.use.path).filter(s => link.use.line >= 1 && link.use.line <= s.lines.size).map(source =>
           Item(link.identity, conditions, Origin.Inference, candidate, source.excerpt(link.use.line, link.use.line),
@@ -396,17 +456,22 @@ private[smworkflow] object WorkflowEvidenceSplit {
       // A group had these facts. The joining review can request them, but does not pay for them again.
       val seen = split.groups.flatMap(_.prepared.first.supplied).toSet
       val used = shared.filter(i => seen(i.identity) && !GoalPhaseBoundedContext.decisive(TaskKind.Review, i))
-      val items = (shared ++ declarations.filterNot(d => shared.exists(_.identity == d.identity)) ++ parts ++ verdicts ++ linked).sortBy(_.identity)
+      val items = (shared ++ declarations.filterNot(d => shared.exists(_.identity == d.identity)) ++ parts ++ verdicts ++ details ++ linked).sortBy(_.identity)
       val requirements = collection.request.requirements.map(_.copy(files = Vector.empty))
       val gaps = collection.gaps.map(g => if (g.files.isEmpty) g else g.copy(detail = g.detail + " (a group judged the complete file)", effect = Effect.Note, files = Vector.empty))
       val joined = request.copy(collection = collection.copy(request = collection.request.copy(requirements = requirements), items = items, gaps = gaps),
         instructions = instructions, judged = (parts ++ used).map(_.identity).toSet)
-      val offered = GoalPhaseBoundedContext.offered(joined.collection).filterNot(i => joined.judged(i.identity)) ++ linked ++ declarations
-      GoalPhaseBoundedContext.prepareFirst(joined, budget, offered.distinctBy(_.identity)).left.map {
+      val detailIds = details.map(_.identity).toSet
+      val offered = GoalPhaseBoundedContext.offered(joined.collection).filterNot(i => detailIds(i.identity) || joined.judged(i.identity)) ++
+        linked ++ declarations
+      _fit_joining(joined, budget, offered.distinctBy(_.identity), details).left.map {
         case GoalPhaseBoundedContext.Unfit.InputBytes(measured, room) => Refusal.NoRoom(measured, room)
         case other => Refusal.Unfit(other.reason)
-      }.flatMap(first => if (GoalPhaseBoundedContext.closable(first, joined, instructions)) Right(Prepared(first, joined))
-        else Left(Refusal.Undecidable(0, first.manifest.conditions.filterNot(_._2 == Sufficiency.Sufficient).map(_._1))))
+      }.flatMap { first =>
+        val deferred = first.manifest.available.exists(_.groupResult.nonEmpty)
+        if (deferred || GoalPhaseBoundedContext.closable(first, joined, instructions)) Right(Prepared(first, joined))
+        else Left(Refusal.Undecidable(0, first.manifest.conditions.filterNot(_._2 == Sufficiency.Sufficient).map(_._1)))
+      }
     }
 
   /** What is kept about a split. It holds no source text. */

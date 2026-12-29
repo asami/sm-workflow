@@ -1739,6 +1739,7 @@ private[smworkflow] object GoalPhaseApiReview {
   private val _joining_instructions = "The change was too large for one review. evidence items whose id starts with group: are the results of the reviews " +
     "of its parts. Items whose id starts with link: show where one part uses a declaration that another part changes. Decide the complete change. " +
     "Check each link and each assumption that a group names: signatures, order of calls, states, stored forms and error handling on both sides. " +
-    "The changed text of the groups is listed in evidence.manifest.available, and you can request it once. Do not accept when a group reports a " +
-    "finding or when two groups contradict each other; report the finding.\n"
+    "The group result references identify group-detail evidence. If a group-detail is only in evidence.manifest.available, " +
+    "its preview is incomplete; request the full text by its id before accepting. The changed text of the groups is also requestable there. " +
+    "There is one evidence request. Do not accept when a group reports a finding or when two groups contradict each other; report the finding.\n"
 }

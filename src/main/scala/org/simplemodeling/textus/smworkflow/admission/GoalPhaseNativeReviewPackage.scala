@@ -89,6 +89,17 @@ private[admission] object GoalPhaseNativeReviewPackage {
     rest <- followup.filterNot(_check_answer).fold(Some(first))(_undecided_after(json, _))
   } yield rest
 
+  /** The deciding review cannot accept while any referenced group result is only a preview. */
+  private[admission] def groupResultsSupplied(packet: String, followup: Option[String]): Boolean = {
+    val missing = io.circe.parser.parse(packet).toOption.toVector.flatMap(_.hcursor.downField("evidence").downField("manifest")
+      .get[Vector[Json]]("available").getOrElse(Vector.empty))
+      .filter(_.hcursor.get[String]("kind").contains(WorkflowEvidenceSplit.groupDetailRelation))
+      .flatMap(_.hcursor.get[String]("id").toOption)
+    val supplied = followup.flatMap(io.circe.parser.parse(_).toOption).toVector.flatMap(_.hcursor.downField("evidence")
+      .get[Vector[Json]]("evidence").getOrElse(Vector.empty)).flatMap(_.hcursor.get[String]("evidence").toOption).toSet
+    missing.forall(supplied)
+  }
+
   /** Lines of a check output leave the conditions as they were. */
   private def _check_answer(followup: String): Boolean = io.circe.parser.parse(followup).toOption
     .exists(_.hcursor.get[String]("schema").toOption.contains("sm-workflow.review-check-followup.v1"))

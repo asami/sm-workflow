@@ -310,7 +310,7 @@ private[admission] object GoalPhaseBoundedContext {
   /** Evidence that is not sent, as one line. `items` are the identities that a request for `id` supplies. */
   final case class Available(id: String, relation: String, source: Option[String], lines: Vector[(Int, Int)],
     description: String, bytes: Int, serves: Vector[String], items: Vector[String],
-    links: Vector[io.circe.Json] = Vector.empty)
+    links: Vector[io.circe.Json] = Vector.empty, groupResult: Option[io.circe.Json] = None)
   /** `state` tells how the file changed. `hidden` counts the added and removed lines that no supplied text shows. */
   final case class ChangedSource(path: String, state: String, hidden: Int = 0)
   /** `changed` names the evidence that shows each changed file. A file without any is also a gap. `withheld` tells
@@ -329,7 +329,7 @@ private[admission] object GoalPhaseBoundedContext {
   private def _changed_source(change: FileChange): ChangedSource = ChangedSource(change.path,
     ((if (change.kind == ChangeKind.Opaque) "binary" else change.kind.toString.toLowerCase(java.util.Locale.ROOT)) +: change.notes).mkString(", "))
 
-  private val _decisive = Set("change", "contract", "check", "file", "failure", "test", "diagnostic", "enclosing", "group")
+  private val _decisive = Set("change", "contract", "check", "file", "failure", "test", "diagnostic", "enclosing", "group", WorkflowEvidenceSplit.groupDetailRelation)
   /** Added facts in the order in which they leave an input that is too large. */
   private val _added = Vector("possible", "signature", "outline", "definition", "link", "use", "imports", "action", "fixture", "subject")
 
@@ -357,7 +357,8 @@ private[admission] object GoalPhaseBoundedContext {
         e.value.hcursor.get[Vector[String]]("of").toOption.toVector.flatten ++ e.value.hcursor.get[String]("declaration").toOption)
       case _ => Vector.empty
     })
-    requirements.exists(r => item.serves.contains(r.identity) && names.exists(mentions(r.description, _)))
+    val groupDetail = _relation(item) == WorkflowEvidenceSplit.groupDetailRelation
+    requirements.exists(r => item.serves.contains(r.identity) && (groupDetail || names.exists(mentions(r.description, _))))
   }
 
   /** `available` is what the input leaves to a request. `repeated` names the item that already holds the same text. */
@@ -464,11 +465,18 @@ private[admission] object GoalPhaseBoundedContext {
     val target = math.max(budget.reserveBytes, budget.inputBytes / 4) / 2
     items.groupBy(_relation).toVector.flatMap { (relation, all) =>
       val sized = all.map(i => i -> _evidence_bytes(i))
-      val limit = math.max(target, sized.map(_._2).sum / _listed_parts)
-      val sources = sized.groupBy((i, _) => _group(i).orElse(_source(i).map(_._1)).getOrElse(i.identity)).toVector.sortBy(_._1)
-        .map((_, same) => same.sortBy((i, _) => (_source(i).fold("")(_._1), _source(i).flatMap(_._2).fold(0)(_._1), i.identity)))
-      val entries = if (brief || sources.size > _listed_sources) _packed(sources.flatten, limit) else sources.flatMap(_packed(_, limit))
-      entries.map(_entry(relation, _, brief))
+      if (relation == WorkflowEvidenceSplit.groupDetailRelation) sized.map { value =>
+        val (item, bytes) = value
+        Available(item.identity, relation, None, Vector.empty, "", bytes, item.serves, Vector(item.identity),
+          groupResult = WorkflowEvidenceSplit.groupDetailReference(item))
+      }
+      else {
+        val limit = math.max(target, sized.map(_._2).sum / _listed_parts)
+        val sources = sized.groupBy((i, _) => _group(i).orElse(_source(i).map(_._1)).getOrElse(i.identity)).toVector.sortBy(_._1)
+          .map((_, same) => same.sortBy((i, _) => (_source(i).fold("")(_._1), _source(i).flatMap(_._2).fold(0)(_._1), i.identity)))
+        val entries = if (brief || sources.size > _listed_sources) _packed(sources.flatten, limit) else sources.flatMap(_packed(_, limit))
+        entries.map(_entry(relation, _, brief))
+      }
     }.sortBy(a => (a.relation, a.source.getOrElse(""), a.id))
   }
 
@@ -580,7 +588,8 @@ private[admission] object GoalPhaseBoundedContext {
             if (x == y) x.toString else x.toString + "-" + y).mkString(",") +
             (if (a.lines.size > _listed_sources) " and " + (a.lines.size - _listed_sources) + " more" else ""))) ++ Option.when(a.description.nonEmpty)("about" -> _text(a.description)) ++
           Vector("bytes" -> Json.fromInt(a.bytes)) ++
-          Option.when(a.links.nonEmpty)("links" -> Json.fromValues(a.links)) ++ _serves_json(a.serves, all))*))),
+          Option.when(a.links.nonEmpty)("links" -> Json.fromValues(a.links)) ++
+          a.groupResult.map("groupResult" -> _) ++ _serves_json(a.serves, all))*))),
         "repeated" -> Json.fromValues(manifest.repeated.map((a, b) => Json.obj("evidence" -> _text(a), "within" -> _text(b)))))).noSpaces
   }
 
@@ -651,7 +660,9 @@ private[admission] object GoalPhaseBoundedContext {
       val wanted = listed.flatMap(id => lines(id).items)
       val known = _known(collection)
       val items = (wanted.flatMap(known.get) ++ named.flatMap(_resolved(request, _))).distinctBy(_.identity)
-      if (wanted.exists(!known.contains(_))) Left("source-unavailable")
+      if (wanted.exists(!known.contains(_)) || items.exists(i =>
+        _relation(i) == WorkflowEvidenceSplit.groupDetailRelation && !WorkflowEvidenceSplit.validGroupDetail(i)))
+        Left("source-unavailable")
       else if (WorkflowEvidenceSelection.unauthorized(items, candidate, request.index, request.changed).nonEmpty) Left("unauthorized-evidence")
       else {
         val answered = earlier.flatMap(_.ids) ++ ids
@@ -692,7 +703,8 @@ private[admission] object GoalPhaseBoundedContext {
     render: (Followup, Vector[String]) => Either[String, A]): Either[String, A] = {
     val listed = first.manifest.available.map(_.id).toSet
     val named = namedEntries(first, request).toSet
-    val priorities = ids.filter(id => named(id) || !listed(id)).toSet
+    val groupDetails = first.manifest.available.flatMap(a => a.groupResult.map(a.id -> _)).toMap
+    val priorities = ids.filter(id => named(id) || !listed(id) || groupDetails.contains(id)).toSet
     def _build_(selected: Vector[String]): Either[String, A] = {
       val omitted = ids.filterNot(selected.contains)
       // The manifest accounts for missing listed evidence. A missing direct source request also leaves its criterion open.
@@ -702,7 +714,8 @@ private[admission] object GoalPhaseBoundedContext {
     }
     _build_(ids) match {
       case Left("followup-input-limit-exceeded") =>
-        val ordered = ids.filter(priorities) ++ ids.filterNot(priorities)
+        val ordered = ids.filter(priorities).sortBy(id => groupDetails.get(id).fold(2)(WorkflowEvidenceSplit.groupDetailPriority)) ++
+          ids.filterNot(priorities)
         val kept = ordered.foldLeft(Vector.empty[String]) { (selected, id) =>
           val next = ids.filter(candidateId => selected.contains(candidateId) || candidateId == id)
           if (_build_(next).isRight) next else selected

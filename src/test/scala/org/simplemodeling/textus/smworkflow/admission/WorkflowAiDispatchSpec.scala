@@ -199,6 +199,120 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
     }
   }
 
+  "Split review result text" should {
+    "send whole group results that fit and retrieve omitted details from the admitted candidate" in {
+      import GoalPhaseBoundedContext.{Budget, FirstRequest}
+      import GoalPhaseNativeReviewAttempt as Review
+      import WorkflowEvidenceForm.*
+      import ReviewEvidenceSelection.Prepared
+      import WorkflowEvidenceSelection.Index
+      import io.circe.Json
+      import io.circe.syntax.*
+      import java.nio.charset.StandardCharsets.UTF_8
+
+      val candidate = Candidate("fixture", "tree-1")
+      val conditions = Vector("AC-01", "AC-02")
+      val collection = Collection(Request(TaskKind.Review, candidate,
+        conditions.map(id => Requirement(id, "Inspect " + id, Vector.empty))), Vector.empty, Vector.empty)
+      val input = FirstRequest(collection, Vector.empty, Index.of(Vector.empty), "Review this candidate.")
+      val groupBudget = Budget(120000, 0, 1000000, 1000)
+      val sample = GoalPhaseBoundedContext.prepareFirst(input, groupBudget).fold(error => fail(error.toString), identity)
+      val groups = Vector(1, 2).map(n => WorkflowEvidenceSplit.Group(n, Vector.empty, Vector(s"part$n.scala"), Prepared(sample, input)))
+      val split = WorkflowEvidenceSplit.Split(groups, Vector.empty, sample.bytes, WorkflowEvidenceSplit.Estimate(3, 0L, 0L, 0L))
+      val findingTail = "再現条件🐈 final line triggers the failure"
+      val conditionTail = "条件の根拠✅ only the other group supplies the check"
+      val longFinding = "a" * 1500 + findingTail + "証" * 5100
+      val longCondition = "b" * 1500 + conditionTail + "拠" * 5100
+      val summary = "c" * 1500 + "要約の末尾🔎"
+      val results = Vector(
+        WorkflowEvidenceSplit.Result(1, true, "repair", summary, Vector("Fix the short finding.", longFinding),
+          Vector(("AC-02", "unsatisfied", longCondition))),
+        WorkflowEvidenceSplit.Result(2, true, "accept", "The second group is complete.", Vector.empty,
+          Vector(("AC-01", "satisfied", "The first condition stays complete."))))
+      val base = Json.obj("schema" -> "sm-workflow.supplied-review.v3".asJson, "kind" -> "ReviewStep".asJson,
+        "candidate" -> Json.obj("tree" -> candidate.revision.asJson), "continuationId" -> "ordered-review:1".asJson,
+        "checksReceipt" -> "checks:1".asJson, "contract" -> Json.obj("stepIdentity" -> "step:1".asJson),
+        "coverage" -> Json.obj("groups" -> Json.arr(Json.obj("criteria" -> conditions.asJson))), "evidence" -> Json.Null)
+      def joined(budget: Budget) = new GoalPhaseApiReview.SplitReview(split, base, input, budget, budget.inputBytes).joining(results)
+        .fold(fail(_), identity)
+      def json(value: String): Json = io.circe.parser.parse(value).fold(error => fail(error.message), identity)
+      def rows(value: Json): Vector[Json] = value.hcursor.downField("evidence").get[Vector[Json]]("evidence").toOption.get
+      def resultText(items: Vector[Json]): Map[String, String] = items.flatMap { item =>
+        val cursor = item.hcursor
+        for {
+          id <- cursor.get[String]("evidence").toOption
+          text <- cursor.downField("about").get[String]("text").toOption
+        } yield id -> text
+      }.toMap
+
+      val (widePacket, _) = joined(groupBudget)
+      val wide = json(widePacket)
+      val firstGroup = rows(wide).find(_.hcursor.get[String]("evidence").contains("group:1")).get.hcursor.downField("about")
+      val finding = firstGroup.get[Vector[String]]("findings").toOption.get(1)
+      val condition = firstGroup.downField("conditions").downArray.get[String]("detailRef").toOption.get
+      val summaryId = firstGroup.get[String]("summaryRef").toOption.get
+      val originals = resultText(rows(wide))
+      originals(finding) shouldBe longFinding
+      originals(condition) shouldBe longCondition
+      originals(summaryId) shouldBe summary
+      GoalPhaseNativeReviewPackage.groupResultsSupplied(widePacket, None) shouldBe true
+
+      val limit = 48000
+      val (packet, prepared) = joined(Budget(limit, 35000, 1000000, 1000))
+      val evidence = json(packet).hcursor.downField("evidence")
+      val available = evidence.downField("manifest").get[Vector[Json]]("available").toOption.get
+      def ref(id: String) = available.find(_.hcursor.get[String]("id").contains(id)).get.hcursor.downField("groupResult")
+      ref(finding).get[Int]("group") shouldBe Right(1)
+      ref(finding).get[Int]("ordinal") shouldBe Right(2)
+      ref(condition).get[String]("condition") shouldBe Right("AC-02")
+      ref(condition).get[String]("status") shouldBe Right("unsatisfied")
+      ref(finding).get[String]("preview").toOption.get should endWith ("…")
+      packet should not include (findingTail)
+      packet should include ("Fix the short finding.")
+      GoalPhaseNativeReviewPackage.groupResultsSupplied(packet, None) shouldBe false
+      GoalPhaseNativeReviewPackage.undecidedConditions(packet) shouldBe Some(conditions)
+
+      val ids = Vector(condition, finding)
+      val asked = Review.EvidenceItemsRequest(candidate.revision, "ordered-review:1", "AC-02", "checks:1", ids)
+      val receipt = Review.Receipt(Some("openai"), Some("astra"), Json.obj(
+        "ai.usage.input_tokens" -> "20".asJson, "ai.usage.output_tokens" -> "4".asJson))
+      val first = Review.Outcome("context-request", "review-evidence-requested", Some(receipt))
+      val original = GoalPhaseApiReview.nativeReviewPrompt(packet, limit).fold(size => fail(size.toString), _._1)
+      def send(maximum: Int, retainsPrevious: Boolean = true, request: Review.EvidenceItemsRequest = asked) =
+        Review.measuredItemsFollowup(first, request, prepared, original, maximum, retainsPrevious)
+
+      val full = send(limit).fold(fail(_), identity)
+      val supplied = resultText(rows(json(full.material)))
+      supplied shouldBe originals.filter((id, _) => ids.contains(id))
+      full.prompt should include (findingTail)
+      full.prompt should include (conditionTail)
+      GoalPhaseNativeReviewPackage.groupResultsSupplied(packet, Some(full.material)) shouldBe true
+      GoalPhaseNativeReviewPackage.undecidedConditions(packet, Some(full.material)) shouldBe Some(Vector.empty)
+      send(full.prompt.getBytes(UTF_8).length) shouldBe Right(full)
+      val replay = send(limit, retainsPrevious = false).fold(fail(_), identity)
+      replay.prompt should startWith (original + "\n")
+      resultText(rows(json(replay.material))) shouldBe supplied
+
+      val one = send(limit, request = asked.copy(evidence = Vector(finding))).fold(fail(_), identity)
+      val partialLimit = one.prompt.getBytes(UTF_8).length + 1024
+      val partial = send(partialLimit).fold(fail(_), identity)
+      resultText(rows(json(partial.material))) shouldBe Map(finding -> longFinding)
+      json(partial.material).hcursor.downField("evidence").get[Vector[String]]("notSuppliedBecauseTooLarge") shouldBe Right(Vector(condition))
+      GoalPhaseNativeReviewPackage.groupResultsSupplied(packet, Some(partial.material)) shouldBe false
+      GoalPhaseNativeReviewPackage.undecidedConditions(packet, Some(partial.material)) shouldBe Some(Vector("AC-02"))
+      send(2048) shouldBe Left("followup-input-limit-exceeded")
+
+      def admitted(request: Review.EvidenceItemsRequest) = GoalPhaseApiReview.reviewMissingItems(packet, Json.obj(
+        "outcome" -> "insufficient-context".asJson, "summary" -> "Read the full results.".asJson,
+        "findings" -> Json.arr(), "missingEvidence" -> request.asJson), asked.continuation, candidate.revision, asked.checksReceipt)
+      admitted(asked) shouldBe Some(asked)
+      admitted(asked.copy(candidate = "other-tree")) shouldBe None
+      admitted(asked.copy(evidence = Vector("file:///etc/passwd"))) shouldBe None
+      GoalPhaseBoundedContext.followupById(prepared.first, prepared.request, candidate.copy(revision = "other-tree"),
+        ids, "", retained = true) shouldBe Left("crossed-context")
+    }
+  }
+
   "The v2 assignment evidence boundary" should {
     "send the exact v2 assignment and reject crossed response evidence" in {
       given ExecutionContext = ExecutionContext.create()
