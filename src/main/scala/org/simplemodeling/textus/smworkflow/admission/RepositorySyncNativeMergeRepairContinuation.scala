@@ -951,7 +951,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       issued: WorkflowManagedIssuedWork[M.Request], reason: Option[String] = None,
       provider: Boolean = false): Consequence[WorkflowInteraction[M.Request, Nothing]] = for {
       _ <- WorkflowDevelopmentController.workEntryC(WorkflowDevelopmentController.WorkEntry(
-        WorkflowDevelopmentController.WorkKind.Repair, source.store.identity, input.review.changedPaths,
+        WorkflowDevelopmentController.WorkKind.Repair, source.store.identity,
+        input.review.changedPaths ++ input.admittedInventory.toVector.flatMap(_.additions.map(_.path)),
         input.files.map(_.path), input.review.checks.map(_.identity),
         Some(WorkflowDevelopmentController.Candidate(input.review.localTip, input.review.indexTree)), reviewRequired = true)).map(_ => ())
       required <- RepositorySyncDefinitionBinding.nativeRepairOperationC
