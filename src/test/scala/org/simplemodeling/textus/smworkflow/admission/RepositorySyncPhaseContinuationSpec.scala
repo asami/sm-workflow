@@ -57,14 +57,19 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
       _with_runtime_(directory, "LocalAhead") { (owner, component, actor, prepare) =>
         prepare(_.setupC(_setup_commands_(directory, "LocalAhead").size))
         val input = ThreeWorkflowNormalHostFixture.definition(directory).repository.input
-        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property],
+          service: String = "RepositorySyncService"): A =
           read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
-            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+            service = service, operation = operation, properties = properties), actor)))
         val session = invoke[V.RepositorySyncStartResult]("startRepositorySync", List(Property("input", Record.data(
           "repositoryIdentity" -> input.repositoryIdentity, "syncMode" -> input.syncMode), None))).sessionId
         val properties = List(Property("sessionId", session, None))
         val completed = invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", properties)
         completed.kind shouldBe "Terminal"
+        val validation = completed.retainedMaterials.find(_.fieldName == "validation").get.reference
+        val retainedInput = List(Property("input", validation, None))
+        val material = invoke[V.WorkflowRetainedSnapshotReadResult]("readWorkflowRetainedSnapshot", retainedInput,
+          "WorkflowRetainedWorkService").material
         // Retain the native instance and its history before making Git inaccessible.
         var before = Option.empty[String]
         prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
@@ -81,6 +86,8 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
           Then("the retained convergence is readable without another Git conflict query or effect")
           first shouldBe completed
           second shouldBe completed
+          invoke[V.WorkflowRetainedSnapshotReadResult]("readWorkflowRetainedSnapshot", retainedInput,
+            "WorkflowRetainedWorkService").material shouldBe material
           prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
             take(WorkflowInstanceRecordJsonV1.encodeC(value)) shouldBe before.get
             ()

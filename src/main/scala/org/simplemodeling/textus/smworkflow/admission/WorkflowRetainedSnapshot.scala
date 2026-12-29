@@ -77,11 +77,41 @@ private[smworkflow] object WorkflowRetainedSnapshot {
   }
 
   private[admission] def withRepositoryValidation(store: N.Store, stage: N.Stage,
-    result: V.RepositorySyncAdvanceResult): V.RepositorySyncAdvanceResult = {
-    val kind = if (stage.payload.validation.exists(s => s.receipts.nonEmpty || s.groups.nonEmpty)) Some("native-payload")
-      else Option.when(stage.payload.purposes.exists(s =>
-        s.receipts.nonEmpty || s.ordinaryGroups.nonEmpty || s.batchAdmission.exists(_.receipt.nonEmpty)))("purpose-progress")
-    kind.fold(result)(k => _with_repository_reference(stage.record, stage.record.history.last, k, store.core, result))
+    result: V.RepositorySyncAdvanceResult): V.RepositorySyncAdvanceResult =
+    _repository_validation_kind(stage.payload)
+      .fold(result)(k => _with_repository_reference(stage.record, stage.record.history.last, k, store.core, result))
+
+  private def _repository_validation_kind(payload: N.Payload): Option[String] =
+    if (payload.validation.exists(s => s.receipts.nonEmpty || s.groups.nonEmpty)) Some("native-payload")
+    else Option.when(payload.purposes.exists(s =>
+      s.receipts.nonEmpty || s.ordinaryGroups.nonEmpty || s.batchAdmission.exists(_.receipt.nonEmpty)))("purpose-progress")
+
+  /** Resolve the admitted validation from the saved convergence's own active hop.
+    * Commit, push and convergence receipts inherit validation without owning it.
+    */
+  private[admission] def withConvergedRepositoryValidationC(store: N.Store, completed: N.Stage,
+    result: V.RepositorySyncAdvanceResult): Consequence[V.RepositorySyncAdvanceResult] = {
+    val stages = _repository_validation_kind(completed.payload) match {
+      case Some("native-payload") => Set("sync.IntegrationValidated", "sync.MergeValidated", "sync.MergeAdmitted")
+      case Some("purpose-progress") => Set("sync.PurposeChecked")
+      case _ => Set.empty[String]
+    }
+    val prefix = "native-repository:" + store.identity + ":"
+    store.phaseHistory(completed.record).reverseIterator.find(_.currentProgression.exists(p => stages(p.value))) match {
+      case None => Consequence.success(result)
+      case Some(entry) => for {
+        source <- store.scoped("").loadC(entry.causation.value.stripPrefix(prefix))
+        expected <- RepositorySyncPurposeContentContinuation.prefixC(completed.record, entry.revision.value.toString)
+        out <- source match {
+          case Some(stage) if stage.record == expected && stage.payload.before == completed.payload.before &&
+              stage.payload.mergeHead == completed.payload.mergeHead &&
+              stage.payload.validation == completed.payload.validation &&
+              stage.payload.purposes == completed.payload.purposes =>
+            Consequence.success(withRepositoryValidation(store, stage, result))
+          case _ => invalid("saved convergence crosses its admitted validation")
+        }
+      } yield out
+    }
   }
 
   private[admission] def withIssuedRepositoryValidation(current: InstanceRecord,

@@ -515,13 +515,19 @@ private[smworkflow] object RepositorySyncNativeConvergence {
         finalstage <- store.saveC("converged", "native-convergence-observed", fetched.record,
           fetched.payload.copy(stage = "Converged", after = Some(actual)))
         _ <- store.acknowledgeC("convergence-observed")
-        completed <- store.closeC(finalstage)
-        _ <- store.acknowledgeC("converged")
         value = Result(store.identity, finalstage.payload.root, store.declaration.target.localBranch,
           store.declaration.target.remote, store.declaration.target.remoteBranch,
           finalstage.payload.finalTip.get, finalstage.payload.indexTree.get)
-      } yield NativeWorkflowOperationOutput.repositoryComplete(completed.identity.value, value, finalstage.payload.mergeCheckContinuation)
+        output <- completedC(store, finalstage, value)
+        _ <- store.closeC(finalstage)
+        _ <- store.acknowledgeC("converged")
+      } yield output
   } yield result
+
+  private[admission] def completedC(store: N.Store, saved: N.Stage, value: Result):
+    Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] =
+    WorkflowRetainedSnapshot.withConvergedRepositoryValidationC(store, saved,
+      NativeWorkflowOperationOutput.repositoryComplete(value.instanceIdentity, value, saved.payload.mergeCheckContinuation))
 
   private def recordsC(store: N.Store, accepted: N.Stage, authority: AuthorityPort): Consequence[N.Stage] = for {
     retained <- store.loadC("completion-records-applied")
