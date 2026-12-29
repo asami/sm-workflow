@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -656,6 +656,21 @@ private[admission] object GoalPhaseBoundedContext {
         val carried = if (retained) Vector.empty else first.text +: earlier.map(_.encoded)
         checkRound(first.budget, instructions +: carried :+ packet).left.map(_.reason).map(Followup(packet, _, ids, candidate, origin))
       }
+    }
+  }
+
+  private val _too_large = Set("input-byte-limit-exceeded", "input-token-limit-exceeded")
+
+  /** Like `followupById`, but a request that is too large as a whole gets the entries that fit, in the requested order.
+    * The second value names the others. Their conditions stay open. */
+  def followupFitting(first: FirstInput, request: FirstRequest, candidate: Candidate, ids: Vector[String],
+    instructions: String): Either[String, (Followup, Vector[String])] = {
+    def _supply_(chosen: Vector[String]) = followupById(first, request, candidate, chosen, instructions)
+    _supply_(ids) match {
+      case Left(reason) if _too_large(reason) =>
+        val chosen = ids.foldLeft(Vector.empty[String])((kept, id) => if (_supply_(kept :+ id).isRight) kept :+ id else kept)
+        if (chosen.isEmpty) Left(reason) else _supply_(chosen).map(_ -> ids.filterNot(chosen.contains))
+      case answer => answer.map(_ -> Vector.empty)
     }
   }
 

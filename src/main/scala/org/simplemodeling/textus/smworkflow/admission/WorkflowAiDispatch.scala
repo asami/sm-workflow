@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -369,6 +369,29 @@ private[smworkflow] object WorkflowAiDispatch {
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
     verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None)
+
+  /** The tokens that the receipt of one send reports. The daily route reports only
+    * the observed total. Parts that disagree with their total are no report. */
+  private[admission] def reportedTokens(facts: Json): Option[Long] = {
+    def count(name: String): Option[Long] =
+      facts.hcursor.get[String]("ai.usage." + name).toOption.flatMap(_.toLongOption).filter(_ >= 0)
+    def stated(name: String): Boolean = facts.hcursor.downField("ai.usage." + name).focus.nonEmpty
+    if (!stated("input_tokens") && !stated("output_tokens"))
+      count("total_tokens").filter(_ => facts.hcursor.get[String]("ai.usage.total_tokens_source").contains("observed"))
+    else for {
+      in <- count("input_tokens")
+      out <- count("output_tokens")
+      total <- scala.util.Try(Math.addExact(in, out)).toOption
+      if !stated("total_tokens") || count("total_tokens").contains(total)
+    } yield total
+  }
+
+  /** The work kind on the wire for a send that must pass the local model. The verified-free policy excludes only the paid
+    * route, and a typed request cannot name a model. The local model is registered for reviews and repairs, so it
+    * declines this kind before it reads the input. The daily route has an output limit for it, but none for
+    * `implementation`. The scope keeps the real kind, which selects the thinking model. */
+  private[admission] val freeWireKind: WorkKind = WorkKind.ScopedAnalysis
+
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
 

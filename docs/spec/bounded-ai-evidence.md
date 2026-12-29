@@ -7,7 +7,7 @@ the shared form (P36-06), the baselines (P36-01), the selection of evidence
 (P36-04), the replay without sending (P36-05), the joined records of
 earlier requests (P36-07), the routes with the reduced contract (P36-08), and
 the splitting of reviews with the evidence requests and results of repairs
-(P36-09). The use in real work follows in later Steps.
+(P36-09), unusable answers (P36-10) and the results of the installed command (P36-11).
 
 ## Shared form
 
@@ -412,7 +412,8 @@ reviewer, the scope and the verdict rules stay the same.
   again. After a reissue, only the groups without a result are sent.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
 - A prepaid route can cost money. It gets no split, no correction and no
-  additional round. When a prepaid route is configured, a review that is too large for one
+  additional round. A send that is bound to the verified free routes only is not such a route
+  and keeps all three. When a prepaid route is configured, a review that is too large for one
   input is therefore bound to the verified free routes only, and its groups are sent there.
   A retry keeps the routes of its first attempt.
 
@@ -427,6 +428,11 @@ An answer can ask for evidence once on each route.
 - A request with an unknown or repeated ID, lines that do not exist, another candidate or
   another form is refused as a whole. The same route then gets one correction. It names
   the valid IDs and contains no evidence, and it does not count as the evidence round.
+- When a prepaid route is configured, only an answer of the verified free allowance gets this
+  correction, and only that allowance may serve it.
+- A request of a review can be too large for the second input. It then gets the entries that fit, in the
+  requested order, and the names of the others. A condition that needs one of the others
+  stays open, so the candidate cannot be accepted on it.
 - If the request of the local model stays unusable, the free route gets the original input. It
   can correct and request on its own.
 - Every send has its own identity, tokens and outcome in the attempt. A resume
@@ -487,8 +493,8 @@ not refuse the request for the next one.
   its size. It runs without tools, as the ordinary route does.
 - It needs its own program in the process plan of the host. Without it, the review goes to the
   caller with the reason `claude-program-not-admitted`. No host has registered
-  it yet, and the bridge script still stops at 524,288 bytes. P36-10 has to
-  change both before an installed command can use it.
+  it yet, and the bridge script still stops at 524,288 bytes. Both have to change
+  before an installed command can use it. This work moved to [Phase 25.6](../phase/phase-25.6.md).
 - Claude records its own reason for each oversized review. The size limit of the free
   route is no longer its reason. The reviewer stays independent, the candidate is
   checked again, and a dependent reviewer is refused.
@@ -558,6 +564,23 @@ An answer passes four points. Only the last one makes it an adopted result.
 - A refused review gets one correction on the free route, with the name of the field and
   its rule. A refused repair proposal gets none. Its reason goes to the next worker. A
   prepaid route gets no correction.
+- An answer of the local model can be unusable: its proposal or verdict is refused, or it
+  asks for evidence that cannot be supplied. The same input then goes once to the verified
+  free allowance, before the work goes to its caller. This send cannot use a paid route, so
+  it also happens when a prepaid route is configured. If the allowance cannot be used, the
+  reason of the local answer is reported with the reason of the allowance. This holds for a review
+  and for a repair, in the message and in the opportunity log. Repairs that are divided keep their own order.
+- The verified-free policy of textus-ai-core 0.2.3 excludes only the prepaid route, and a typed
+  request cannot name a model. A send that must pass the local model therefore states the work
+  kind `scoped-analysis`. The local model is not registered for it and declines. The daily route
+  has an output limit for it, but none for `implementation`, for which it therefore has no
+  candidate. The issued work and its thinking model stay the same. Any model of the verified
+  allowance may answer.
+- An answer of the free allowance can ask for evidence, but the provider does not keep that
+  answer. The second send then has the complete input and the evidence, and again only the
+  verified free allowance may serve it.
+- A second send needs the tokens of the first. The daily route reports only the observed total,
+  and that total is enough. An estimate, or parts that disagree with their total, is not.
 
 **Reasons of a review.** Before P36-10 every failed conversion had the one reason
 `typed-conversion`, and its correction named no field.
@@ -811,8 +834,9 @@ Other repairs were sent with the earlier bounded ranges and are in no cohort abo
 These seconds are the calls of the provider only.
 
 For the frozen cases, escalations, regressions, time and cost for each accepted
-repair are not measured.
-P36-10 and P36-11 measure them with the same cases. Failed acquisition, stale
+repair are not measured. This table is of P36-05. The later steps did not send these cases
+with and without the selection either. The comparison moved to
+[Phase 25.6](../phase/phase-25.6.md). Failed acquisition, stale
 facts and several modules are covered by controlled specifications only:
 `WorkflowEvidenceSelectionSpec`, `FailedTestEvidenceSpec` and
 `ReviewEvidenceSelectionSpec`. A case that a deterministic tool settles is in no cohort.
@@ -992,8 +1016,8 @@ prepaid route. The local deadline was 30 seconds, and the request had 30,872 byt
   The spec still compiles, because the use now names the method. Its suite is
   not part of test-admission, and the review did not report it.
 - The three refused local answers were wrong or contradictory. They were not refused for their form only.
-- The free route is not asked after a refused local proposal. Only a timeout, a failure or
-  a request for evidence leads there. The caller gets the repair instead.
+- In these runs the free route was not asked after a refused local proposal, and the caller
+  got the repair instead. P36-11 changed this. See [Unusable answers](#unusable-answers).
 - The review of run 3 was 1,947,683 bytes as one package and went to the caller. It
   was not divided, because a prepaid route was configured. That is corrected.
 - The review of run 6 was divided into groups of 389,861 and 193,328 bytes and a
@@ -1002,21 +1026,137 @@ prepaid route. The local deadline was 30 seconds, and the request had 30,872 byt
 - Making the whole enclosing test editable was measured with five requests for each form and
   not adopted. The answers took longer and named more wrong lines.
 
+### Ordinary operation on the installed command
+
+These results were obtained for P36-11 on December 28 and 29, 2026. Ordinary work supplied reviews
+for the free route only. The other cells use retained real cases of Phases 17 and 36 in a
+disposable clone, each with a new Session, the installed command and ordinary Advance.
+The payloads were not changed by hand.
+
+**Changed build of the clone.** The `build.sbt` of the clone was changed for the retained cases of
+Phase 36, so their checks were not the ordinary ones:
+
+- In the cases of P36-09 (commit `bff45e4b` of the clone), test-admission runs only
+  `WorkflowEvidenceSplitSpec`. In those of P36-03 (`e5bd4b3b`), it runs only `WorkflowEvidenceSelectionSpec`.
+- Both set the random seed 14 before the suite. A failure that depends on chance then repeats every time.
+- Both change the reporter of the tests, so that it also prints the text of a failure.
+- Both turn SemanticDB off for the tool modules and pin ScalaMeta, so that Metals can open the
+  build. The clone of the compiler errors has only this change.
+
+The sessions of P36-09 repeat one case. The four free failed-test repairs (`812be58c`, `68a22ed8`,
+`8eac4d16` and `eb09e5fc`) all concern the same assertion of `WorkflowEvidenceSplitSpec`. The four local
+verdicts and the free verdict of `68a22ed8` judge its correction in that one file. These are not
+independent results. "The failed suite passed" means this one suite with the fixed seed, and the complete
+test-admission did not run on these candidates.
+
+The installed command was built from the maintained `main` of sm-workflow, which is ahead of
+this Phase's code. Its later corrections come into `development` after this Phase closes. The
+build is named where it matters: `a81576f7` uses textus-ai-core 0.2.3, and
+`4968e264` uses 0.2.4-SNAPSHOT with a local deadline of 90 seconds.
+
+| Cell | Session | Input in bytes | Model | Admission and checks |
+| --- | --- | ---: | --- | --- |
+| Review, local | `1a815372`, `812be58c`, `68a22ed8`, `8eac4d16` | 73,332 to 76,434 | `gpt-oss:20b` | Verdict `accept` was admitted, 16 to 20 seconds |
+| Review, free | `68a22ed8` | 74,293 | `gpt-5.6-terra` | Verdict `accept` was admitted |
+| Review, free, with requested evidence | `47e4bfef` | 361,919, then 512,553 | `gpt-5.6-terra`, then `gpt-6-astra` | Verdict `repair` with three findings was admitted |
+| Compiler error, local | run 6 above | 30,872 | `gpt-oss:20b` | Applied. Compile and test-admission passed |
+| Compiler error, free | run 3 above | 30,872 | `gpt-5.6-terra` | Applied. Compile and test-admission passed |
+| Failed test, free | `812be58c`, `68a22ed8`, `8eac4d16`, `eb09e5fc` | 76,628 to 77,542 | `gpt-5.6-terra` | Applied. The failed suite and compile passed |
+| Failed test, local | None | | `gpt-oss:20b` | No adopted result |
+
+- **Evidence on request.** The review of `47e4bfef` asked for five evidence IDs in its first
+  answer. The second input contained them, and its verdict was admitted. The two rounds took
+  94,114 and 133,156 tokens, on two models of the verified allowance.
+- **Failed test on the local model.** About 19 answers gave no usable repair: about 16 before
+  the longer deadline and three with 90 seconds. The last three came within the deadline, all without
+  naming the lines that they missed. One of them already described the right correction. The same request then went on to the free allowance, whose
+  repair was applied and passed. No work went to Codex.
+- **After a refused answer.** With 0.2.4-SNAPSHOT the request itself goes to the next route. The refused
+  answer, its reason, its tokens and the time of the judgement stay in the receipt.
+- **Independent check.** Another reviewer read the candidates of the adopted reviews, without running them.
+  - The verdicts `accept` of `1a815372`, `812be58c`, `68a22ed8` and `8eac4d16` were justified. In the last
+    two, the reviews did not mention that the corrected test no longer shows that a random case
+    reaches a division. The loss is small, because fixed cases cover the division.
+  - The verdict `repair` of `47e4bfef` was right. One of its findings is real and two are partly real,
+    all of low severity. The review **missed four known defects** of medium severity, which a later
+    review had reported: the list of available evidence has no size limit, the manifest
+    counts partly shown files as shown, a condition with more than 20 withheld
+    entries stays undecided, and outlines are not authorized.
+    Commit `179b2b43` of this Phase had already corrected all four.
+  - Whether the input of that review contained the evidence for these four was not checked.
+- **Other quality limits.** The review of `54d1036a` accepted the candidate for which `47e4bfef` asked for a
+  repair, so one `accept` does not prove a large candidate sound. One free repair,
+  in `51dfe79d`, passed by weakening the test, and its review asked for a repair.
+- **Day boundary.** A request at 23:59:31 UTC had no candidate on the daily route and went to the
+  caller. The daily basis ends at midnight UTC, and less than the 60 seconds of the route
+  were left. This reason is inferred from the times.
+- **Paid use.** No request used the prepaid route.
+
+**Record for tuning.** The first table counts the ordinary work of this Phase, without the
+retained cases. Its local deadline was 30 seconds.
+
+| | Repairs | Reviews |
+| --- | ---: | ---: |
+| Sent | 11 | 10 |
+| Input in bytes: least, median, most | 47,908; 81,225; 378,597 | 142,533; 241,123; 414,750 |
+| Returned with a result | 5 | 6 admitted: 4 `repair`, 2 `accept` |
+| Not usable | 6 with incomplete context | 4 not admitted |
+| Local model | 4 answers, 3 timeouts, 4 too large | 10 too large |
+| Local time of an answer, median | 25.3 s | |
+| Free route | 7 answers, median 9.9 s, most 32.0 s | 10 answers, median 31.1 s, most 46.1 s |
+| Not sent because of its size | | 30 |
+| Went to the caller | 26 | 31 |
+
+The five last cases ran with 0.2.4-SNAPSHOT, a local deadline of 90 seconds and the same measurement.
+
+| | Repairs | Reviews |
+| --- | ---: | ---: |
+| Sent | 5 | 9 |
+| Local model | 3 refused answers, 2 too large | 4 answers, 2 refused answers, 3 too large |
+| Free route | 4 answers, 1 without a candidate | 5 answers |
+
+Settled tokens of the daily allowance by UTC day through December 28, for all work on this machine:
+
+| Day | Pool | Requests | Tokens |
+| --- | --- | ---: | ---: |
+| December 25 | group 2 | 6 | 302,416 |
+| December 27 | group 2 | 2 | 45,936 |
+| December 28 | group 2 | 47 | 3,195,574 |
+| December 28 | group 1 | 1 | 133,156 |
+
+One reservation of 484,379 tokens from December 23 has no settlement, and its use is unknown.
+
 ### Decisions
+
+**Now, after P36-11 (December 29, 2026).** The selection is on by default, and the installed command
+uses it. The first route that fits the request is asked, and the caller gets the work that no route could do.
 
 | Cause | Route | Decision | Reason |
 | --- | --- | --- | --- |
-| Compiler error | Local | Investigate | All cases fit. No answer exists. |
-| Compiler error | Free | Investigate | The next route after the local model. No answer exists. |
-| Failed test | Local | Investigate | No case fits before the contract is reduced. |
-| Failed test | Free | Investigate | 16 of 17 fit. One of four sampled inputs was enough for the repair. |
-| Step review | Local | Investigate | Only parts of a review can fit, after the contract is reduced. |
-| Step review | Free | Investigate | 41 of 76 fit. Known findings were missed in the sample. |
+| Compiler error | Local | Use | One retained case was adopted in one of five local requests. |
+| Compiler error | Free | Use | The same case was adopted once, after a timeout of the local model. |
+| Failed test | Local | Use, no result expected | About 19 answers gave no usable repair. The request then goes on by itself. Whether to keep this route is decided in Phase 25.6. |
+| Failed test | Free | Use | Four adopted repairs, all of one assertion. |
+| Step review | Local | Use | Four admitted verdicts, all on one small correction. Larger reviews do not fit. |
+| Step review | Free | Use | Verdicts were admitted in ordinary work. Large reviews can miss known defects. |
 
-No cohort is enabled by this replay. The earlier input stays available through
-`sm-workflow.goal-phase.evidence-selection`, and no installed command uses the
-selection yet. P36-10 compares real answers before a build with it is installed for ordinary use.
-P36-08 and P36-09 receive these points:
+These cases are few. They show that each route works, and not how often. Rates, matched comparisons and
+tuning belong to [Phase 25.6](../phase/phase-25.6.md).
+
+**Decision of P36-05 (December 28, 2026), before any answer existed.** No cohort was enabled by
+the replay, and no installed command used the selection then.
+
+| Cause | Route | Decision | Reason |
+| --- | --- | --- | --- |
+| Compiler error | Local | Investigate | All cases fit. No answer existed. |
+| Compiler error | Free | Investigate | The next route after the local model. No answer existed. |
+| Failed test | Local | Investigate | No case fitted before the contract was reduced. |
+| Failed test | Free | Investigate | 16 of 17 fitted. One of four sampled inputs was enough for the repair. |
+| Step review | Local | Investigate | Only parts of a review could fit, after the contract was reduced. |
+| Step review | Free | Investigate | 41 of 76 fitted. Known findings were missed in the sample. |
+
+The earlier input stays available through `sm-workflow.goal-phase.evidence-selection`.
+P36-08 and P36-09 received these points:
 
 1. Send the strategy, plan and acceptance contract of the own Step only.
 2. Reserve room for a follow-up only if evidence is left that can be requested,
@@ -1229,5 +1369,6 @@ The form is exercised with a synthetic adapter in
 | Scala | Selection, sufficiency and first input for reviews, failed tests and compiler errors. The workflows use them as described above. |
 | TypeScript, Python, Java | Deferred. See [deferred language support](../phase/phase-36.md#deferred-language-support). |
 
-No non-Scala route is operational. No AI route is qualified with this form yet: no
-answer to a selected input has been adopted in real work.
+No non-Scala route is operational. For Scala, the adopted results of each route are listed in
+[Ordinary operation](#ordinary-operation-on-the-installed-command). A failed test has no adopted
+result of the local model.

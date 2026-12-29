@@ -21,7 +21,7 @@ import RepositorySyncManagedGitObservation as G
 /** Exact input and one managed File application for an ordinary Phase repair.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 private[admission] object GoalPhaseNativeProgramRepair {
   val kind = "phase-repair"
@@ -55,8 +55,15 @@ private[admission] object GoalPhaseNativeProgramRepair {
     def completedClaude: Vector[A.RetainedClaude] =
       (claude.toVector ++ groupedClaude.toVector.sortBy(_._1).map(_._2))
         .filter(_.value.outcome.exists(_.status == "completed"))
+    /** The unusable first answer stays reported when the send after it gave no answer. */
+    def summary: String = {
+      val first = followup.filter(value => value.result == attempt.outcome && value.firstOutcome.status == "returned-unusable" &&
+        attempt.outcome.exists(_.status == "not-dispatched"))
+      first.fold("")(value => A.summary(A.Retained(attempt.record, value.first, Some(value.firstOutcome))) + " ") + A.summary(attempt)
+    }
+
     def notice(step: String, input: Option[S.Request] = None): String = {
-      val saved = A.summary(attempt)
+      val saved = summary
       if (attempt.outcome.exists(_.status == "returned")) {
         val reason = input.flatMap(proposalRefusal(this, _)).fold("")(" (" + _ + ")")
         s"Phase Repair $step: API result not admitted at repair proposal$reason. $saved"
@@ -602,6 +609,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
         issueReport = Some(GoalPhaseFixIssues.Report(issues)))
       if S.admitSemanticResultC(input, result).isSuccess
     } yield Proposal(result, files)
+
+  /** The local answer gives no repair: it is refused, or it asks for evidence that cannot be supplied. The verified free
+    * allowance then gets the same input once. That send has no paid route, so a configured prepaid route does not matter. */
+  private[admission] def unusedLocalAnswer(first: A.Retained, material: Material, input: S.Request): Boolean =
+    groupCount(material.followupSlotsVersion).isEmpty && A.localRepairAnswered(first) &&
+      (A.localRepairNeedsContext(first) || _single_proposal(Progress(first, material), input).isEmpty)
 
   private def _single_proposal(progress: Progress, input: S.Request,
     unitRanges: Option[Vector[GoalPhaseBoundedContext.Range]] = None): Option[Proposal] = for {

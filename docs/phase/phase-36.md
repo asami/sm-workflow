@@ -467,8 +467,10 @@ its effect is known, and AI gets only the errors that the tools leave.
 3. Then use Metals and compile.
 4. Then use the local model and compile.
 5. Then do the same with the free allowance, and after it with Codex.
-6. When the source compiles, run scalafmt once. The other checks and the
-   review follow on the formatted source.
+6. After each repair, run scalafmt on the changed files before the compilation. The
+   checks and the review use the formatted source, and no compilation is repeated
+   for the formatting. The user chose this on December 29, 2026, in place of one
+   run after the last successful compilation.
 
 - Keep a repair that reduces the errors, also when some remain. After any other
   repair, restore the source to its state right before it. This covers AI edits.
@@ -574,6 +576,15 @@ There is no required rate, count of days or volume. An answer rejected on its
 merits does not block closure when its reason is recorded and the cell has
 an adopted result. If a cell cannot work within the model's capability,
 report the evidence and ask the user whether to remove it from the scope.
+
+**Decision of December 29, 2026.** Five of the six cells have an adopted result. The user removed
+the failed-test repair on the local model from the scope, because about 19 answers gave no usable
+repair. The request goes on to the free allowance by itself. The failed-test repairs and the local reviews
+all come from one retained case, whose build ran one suite with a fixed random seed. The
+[specification](../spec/bounded-ai-evidence.md#ordinary-operation-on-the-installed-command) records
+this substitution. The user also accepted that one large
+review of the free route missed four known defects. Both go to [Phase 25.6](phase-25.6.md). The
+[checklist](phase-36-checklist.md#evidence-and-open-items-of-p36-11) lists all 16 items that leave this Phase.
 
 **Record for tuning.** For each route and kind of work, record issued,
 suitable, sent, adopted and rejected requests, reasons, input size, elapsed

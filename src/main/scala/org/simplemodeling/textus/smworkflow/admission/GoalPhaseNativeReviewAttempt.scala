@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -319,6 +319,20 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val followupSend = ":followup:1"
   private val _later_sends = Vector(correctionSend, freeSend, freeCorrectionSend, followupSend)
 
+  /** The local model gave a verdict, but the verdict was refused. */
+  private[admission] def refusedLocalAnswer(outcome: Outcome): Boolean =
+    outcome.reason == _result_not_admitted && outcome.receipt.flatMap(_.provider).contains("ollama")
+
+  /** The verified free allowance gave this answer. */
+  private[admission] def freeAnswer(outcome: Outcome): Boolean = outcome.receipt.exists { receipt =>
+    receipt.provider.contains("openai") && receipt.facts.hcursor.get[String]("ai.usage.reservation_basis")
+      .exists(Set(_daily_reservation, "verified-promotional-credit-reservation"))
+  }
+
+  /** The binding of a send that may only use the verified free allowance. */
+  private[admission] def freeBinding(binding: Binding): Binding =
+    if (binding.verifiedFree) binding else binding.copy(prepaidRouting = None, verifiedFreePolicy = Some(true))
+
   /** The binding of the send that gave this outcome. */
   private[admission] def answering(binding: Binding, outcome: Outcome): Binding =
     Option(outcome).flatMap(_.answered).fold(binding)(suffix => binding.copy(attempt = binding.attempt + suffix))
@@ -469,7 +483,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   /** The tokens of all sends of one outcome. `None` tells that a send did not report them. */
   private[admission] def usedTokens(value: Outcome): Option[Long] = {
     val sends = value.earlier.toVector.flatten.map(_.receipt) :+ value.receipt
-    val counted = sends.flatMap(_.flatMap(_usage)).map((in, out) => in + out)
+    val counted = sends.flatMap(_.flatMap(receipt => WorkflowAiDispatch.reportedTokens(receipt.facts)))
     Option.when(counted.size == sends.size)(counted.sum)
   }
 
@@ -484,12 +498,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     _ <- scala.util.Try(Math.addExact(input, output)).toOption
   } yield (input, output)
 
+  private[admission] def combinedFollowupTokens(value: FollowupCheckpoint): Option[Long] = for {
+    first <- usedTokens(value.first)
+    second <- value.second.flatMap(usedTokens)
+  } yield first + second
+
   /** Prepare one bounded second call, retaining the complete initial prompt.
     * The producer still owns the separate allowance and per-call admission. */
   private[admission] def followupPrompt(first: Outcome, material: Either[String, String],
     originalPrompt: String, limit: Int, retainedByProvider: Boolean = false): Either[String, String] = {
     if (first.status != "context-request") Left("followup-not-required")
-    else if (first.receipt.flatMap(_usage).isEmpty) Left("followup-first-usage-unavailable")
+    else if (first.receipt.flatMap(receipt => WorkflowAiDispatch.reportedTokens(receipt.facts)).isEmpty) Left("followup-first-usage-unavailable")
     else material.left.map { reason =>
       if (_source_followup_failures(reason)) reason else "followup-evidence-unavailable"
     }.flatMap { text =>
@@ -913,7 +932,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       val evidence = outcome.receipt.toVector.flatMap(r => WorkflowRejectedProviderRecord.diagnostics(r.facts))
       val details = (observed ++ evidence).map(", " + _).mkString
       "Native provider review ended (" + outcome.reason + details + ")."
-  }) + value.outcome.flatMap(outcome => _local_input_limit(outcome).filterNot(_ == outcome.reason)).fold("")(" " + _ + ".")
+  }) + value.outcome.flatMap(outcome => _local_input_limit(outcome).filterNot(_ == outcome.reason)).fold("")(" " + _ + ".") +
+    value.outcome.filterNot(outcome => _answered_statuses(outcome.status)).fold("")(_earlier_summary)
+
+  private val _answered_statuses = Set("completed", "context-request")
+
+  /** The sends before the one that gave the outcome, with their identity. */
+  private[admission] def earlierSends(binding: Binding, outcome: Outcome): Vector[(Binding, Outcome)] =
+    outcome.earlier.toVector.flatten.map(send => binding.copy(attempt = binding.attempt + send.suffix) ->
+      Outcome(send.status, send.reason, send.receipt))
+
+  /** An answer before the last send stays reported when the last send gave no answer. */
+  private def _earlier_summary(outcome: Outcome): String = outcome.earlier.toVector.flatten.map { send =>
+    val answer = Outcome(send.status, send.reason, send.receipt)
+    val details = Vector(send.reason) ++ _rejection_stage_of(answer).map("rejection stage=" + _.wire) ++
+      _rejection_detail(answer).map("rejection reason=" + _)
+    " The answer of " + send.receipt.flatMap(_.provider).getOrElse("the provider") + " before it was not usable (" +
+      details.mkString(", ") + ")."
+  }.mkString
 
   def sourceRevision(input: S.Request, followupSlotsVersion: Option[Int] = None): Option[Long] = {
     val offset = if (followupSlotsVersion.contains(2)) 4L else 2L
@@ -1288,10 +1324,13 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if original.hcursor.downField("evidence").focus.exists(value => io.circe.parser.parse(material.first.text).toOption.contains(value)) &&
       material.first.candidate.revision == binding.candidate.tree
   } yield (request, material)).toRight("source-evidence-unavailable-or-crossed").flatMap { (request, material) =>
-    GoalPhaseBoundedContext.followupById(material.first, material.request, material.first.candidate, request.evidence,
-      material.request.instructions).flatMap(followup => io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable"))
-      .map(evidence => Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
-        "request" -> request.asJson, "evidence" -> evidence).noSpaces)
+    GoalPhaseBoundedContext.followupFitting(material.first, material.request, material.first.candidate, request.evidence,
+      material.request.instructions).flatMap((followup, omitted) =>
+        io.circe.parser.parse(followup.encoded).left.map(_ => "source-unavailable").map { evidence =>
+          val supplied = if (omitted.isEmpty) evidence else evidence.mapObject(_.add("notSuppliedBecauseTooLarge", omitted.asJson))
+          Json.obj("schema" -> Json.fromString(GoalPhaseApiReview.evidenceFollowupSchema),
+            "request" -> request.copy(evidence = followup.ids).asJson, "evidence" -> supplied).noSpaces
+        })
   }
 
   /** Resolve source only from the immutable tree named by this issued review. */
