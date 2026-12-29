@@ -237,15 +237,18 @@ private[smworkflow] object RepositorySyncNativeProgression {
         _ <- revised match {
           case Some(source) if session.started.current.currentProgression.exists(p =>
               Set("sync.MergeValidated", "sync.MergeAdmitted", "sync.ReviewDecisionRequired", "sync.ReviewAccepted")(p.value)) =>
-            validationPolicy.map(policy => RepositorySyncReviewInputContinuation.qualifyCurrentC(
-            store, session.started.current, source, policy)).getOrElse(invalid("revised validation requires current selected validation bindings"))
+            validationPolicy.map { policy =>
+              if (source.payload.reviewInputs.nonEmpty)
+                RepositorySyncReviewInputContinuation.qualifyCurrentC(store, session.started.current, source, policy)
+              else RepositorySyncReviewDiffRefresh.qualifyOrdinaryC(store, candidate, source, policy)
+            }.getOrElse(invalid("revised validation requires current selected validation bindings"))
           case _ => Consequence.unit
         }
         examined <- (revised, validationPolicy, review) match {
-          case (Some(source), Some(policy), Some(_)) if session.started.current.currentProgression.exists(p =>
+          case (Some(source), Some(policy), Some(_)) if source.payload.reviewInputs.nonEmpty && session.started.current.currentProgression.exists(p =>
               Set("sync.MergeValidated", "sync.MergeAdmitted")(p.value)) =>
             RepositorySyncReviewInputContinuation.admitExaminedC(store, session.started.current, source, policy)
-          case (Some(source), policy, _) if session.started.current.currentProgression.exists(p =>
+          case (Some(source), policy, _) if source.payload.reviewInputs.nonEmpty && session.started.current.currentProgression.exists(p =>
               Set("sync.NativeCommitPreparing", "sync.NativeCommitObserved")(p.value)) =>
             if (policy.isEmpty) invalid("retained merge commit requires current selected validation bindings")
             else RepositorySyncNativeConvergence.retainedExaminedCommitC(store, session.started.current, candidate, source)

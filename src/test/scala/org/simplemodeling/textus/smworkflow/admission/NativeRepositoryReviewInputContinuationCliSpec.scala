@@ -947,8 +947,12 @@ private[admission] abstract class NativeRepositoryReviewInputContinuationCases(l
       target.remoteTip shouldBe episode.mergeHead
       target.validatedRevision shouldBe old.validatedRevision
       target.frontierRevision shouldBe before.revision.value.toString
-      target.classification.identity shouldBe oldreference.identity
-      target.classification.revision shouldBe oldreference.revision
+      target.classification.map(_.identity) shouldBe Some(oldreference.identity)
+      target.classification.map(_.revision) shouldBe Some(oldreference.revision)
+      val ordinary = target.copy(continuationPolicy = RepositorySyncReviewDiffRefresh.ordinaryPolicy, classification = None)
+      N.decodeAnyTarget(ordinary.asJson) shouldBe Right(N.RefreshReviewDiffTarget(ordinary))
+      N.decodeAnyTarget(ordinary.copy(classification = target.classification).asJson).isLeft shouldBe true
+      N.decodeAnyTarget(target.copy(classification = None).asJson).isLeft shouldBe true
       target.incompleteParents shouldBe Vector("remote")
       target.context.participantIdentity shouldBe "participant"
       _snapshot(live) shouldBe saved

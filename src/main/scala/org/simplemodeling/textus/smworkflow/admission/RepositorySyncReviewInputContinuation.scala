@@ -265,7 +265,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       t.candidate.pending.reference.identity == t.sessionId + ":native-" + t.phase.fold("")(_ + "-") + key) &&
     t.validated.reference.identity == _identity(t.sessionId, t.namespace, "merge-validated", t.phase) &&
     BigInt(t.candidate.pending.nativeRevision) < BigInt(t.validated.nativeRevision) &&
-    t.review != null && t.review.continuationId == t.sessionId + ":native-review:" + t.validated.nativeRevision &&
+    t.review != null && Vector(t.validated.nativeRevision, (BigInt(t.validated.nativeRevision) + 2).toString)
+      .exists(revision => t.review.continuationId == t.sessionId + ":native-review:" + revision) &&
     _ref(t.review.result) && t.review.decision == "decision-needed" && _revision(t.review.completedRevision) &&
     t.review.completedRevision == t.frontierRevision && t.frontierCause == t.review.result.identity &&
     BigInt(t.validated.nativeRevision) < BigInt(t.frontierRevision) && _assessment(t.originalInputs) &&
@@ -482,9 +483,10 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     saved <- review.savedReviewC(identity, core).flatMap(_.map(Consequence.success)
       .getOrElse(N.invalid("review-input continuation has no actual saved paired review")))
     validated <- _load_c(store, N.candidateKey(candidate.namespace, "merge-validated"))
-    _ <- if (saved.validated == validated && saved.next == current && saved.input.judgmentMode == "detailed-review" &&
+    reviewbase <- RepositorySyncReviewDiffRefresh.latestC(store, current, candidate, validated)
+    _ <- if (saved.validated == reviewbase && saved.next == current && saved.input.judgmentMode == "detailed-review" &&
         saved.result.result.value.decision == "decision-needed" && validated.payload.reviewInputs.isEmpty &&
-        validated.payload.purposes.isEmpty && saved.input.validatedRevision == validated.record.revision.value.toString &&
+        validated.payload.purposes.isEmpty && saved.input.validatedRevision == reviewbase.record.revision.value.toString &&
         saved.input.instanceIdentity == identity && saved.input.indexTree == validated.payload.indexTree.getOrElse("") &&
         saved.input.localTip == validated.payload.before.head && saved.input.remoteTip == validated.payload.mergeHead.getOrElse(""))
       Consequence.unit else N.invalid("review-input source crosses its original detailed decision-needed issue or a later revision")
@@ -642,17 +644,28 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         adoption.record.causation.value == _historyPrefix(store) + adoptionKey(target) &&
         adoption.payload == original.payload.copy(stage = "ReviewInputContinuationAdmitted", reviewInputs = Some(direction)))
       Consequence.unit else N.invalid("review-input adoption crosses its actual adjacent original lineage")
-    oldreview <- R.savedOriginalC(store, before, original)
-    _ <- if (oldreview.exists(s => s.next == before && s.input.judgmentMode == "detailed-review" &&
-        s.result.continuationId.value == target.review.continuationId && s.result.resultReference == target.review.result &&
-        s.result.result.value.decision == "decision-needed")) Consequence.unit
-      else N.invalid("review-input adoption has no actual paired original decision-needed result")
-    _ <- if (direction.reference != target.review.result) Consequence.unit else oldreview match {
-      case Some(prior) => semanticDirectionC(target, prior.result.result.value, prior.result.resultReference).flatMap(actual =>
+    prior <- _paired_review_c(store, before, candidate, original, target)
+    _ <- if (direction.reference != target.review.result) Consequence.unit
+      else semanticDirectionC(target, prior.result.result.value, prior.result.resultReference).flatMap(actual =>
         if (actual == direction) Consequence.unit else N.invalid("Technical classification direction differs from the actual semantic result"))
-      case None => N.invalid("Technical classification has no admitted semantic source")
-    }
   } yield adoption
+
+  private def _paired_review_c(store: N.Store, before: InstanceRecord, candidate: N.Candidate,
+    validation: N.Stage, target: Target): Consequence[R.SavedReview] = for {
+    base <- RepositorySyncReviewDiffRefresh.latestC(store, before, candidate, validation)
+    saved <- R.savedOriginalC(store, before, base)
+    prior <- saved.filter(s => s.next == before && s.input.judgmentMode == "detailed-review" &&
+      s.result.continuationId.value == target.review.continuationId && s.result.resultReference == target.review.result &&
+      s.result.result.value.decision == "decision-needed").map(Consequence.success)
+      .getOrElse(N.invalid("review-input adoption has no actual paired original decision-needed result"))
+  } yield prior
+
+  private def _prior_review_c(store: N.Store, current: InstanceRecord, target: Target): Consequence[R.SavedReview] = for {
+    before <- _prefix_c(current, target.frontierRevision)
+    candidate <- store.currentMergeCandidateC(before)
+    validation <- _load_c(store, N.candidateKey(target.namespace, "merge-validated"))
+    prior <- _paired_review_c(store, before, candidate, validation, target)
+  } yield prior
 
   private[admission] enum SupplementalStep(val suffix: String) {
     case Adopted extends SupplementalStep("adopted")
@@ -815,7 +828,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   def latestValidatedC(store: N.Store, current: InstanceRecord, candidate: N.Candidate): Consequence[Option[N.Stage]] =
     classifiedValidationC(store, current, candidate).flatMap {
       case Some(base) => RepositorySyncReviewDiffRefresh.latestC(store, current, candidate, base).map(Some(_))
-      case None => Consequence.success(None)
+      case None => RepositorySyncReviewDiffRefresh.latestOrdinaryC(store, current, candidate)
     }
 
   private[admission] def classifiedValidationC(store: N.Store, current: InstanceRecord,
@@ -1129,19 +1142,17 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     _ <- qualifyCurrentC(store, current, source, validation)
     direction <- source.payload.reviewInputs.map(Consequence.success)
       .getOrElse(N.invalid("examined coverage requires an adopted input direction"))
-    original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
-    saved <- R.savedOriginalC(store, current, original)
-    qualified = saved.exists(prior => R.independentlyIssued(prior.work) &&
-      prior.result.resultReference == direction.target.review.result &&
+    prior <- _prior_review_c(store, current, direction.target)
+    qualified = R.independentlyIssued(prior.work) &&
       prior.input.instanceIdentity == store.identity && prior.input.indexTree == direction.target.candidate.tree &&
       prior.input.localTip == direction.target.candidate.before.head &&
       prior.input.remoteTip == direction.target.candidate.mergeHead &&
-      M.fullyExamined(prior.input, prior.result.result.value))
+      M.fullyExamined(prior.input, prior.result.result.value)
     result <- if (!qualified || validation.assessment.isEmpty) Consequence.success(None) else for {
       configured <- validation.assessment.map(Consequence.success)
         .getOrElse(N.invalid("examined coverage admission requires the configured merge assessment"))
       assessment <- RepositorySyncMergeAssessment.captureC(store, source, configured)
-      reference = saved.get.result.resultReference
+      reference = prior.result.resultReference
       payload = source.payload.copy(stage = "MergeAdmitted", assessment = Some(assessment.copy(branch = "admit",
         reason = "Original independent detailed review examined both parent diffs and every changed path; corrected classification retains applicable checks and no semantic question remains",
         triageReference = Some(reference))))
@@ -1163,9 +1174,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     case None => Consequence.success(Vector.empty)
     case Some(direction) => for {
       adoption <- _authenticate_c(store, source.record, direction)
-      original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
-      prior <- R.savedOriginalC(store, source.record, original).flatMap(_.map(Consequence.success)
-        .getOrElse(N.invalid("review-input follow-up has no original saved decision-needed review")))
+      prior <- _prior_review_c(store, source.record, direction.target)
       supplemental <- direction.target.supplemental match {
         case None => Consequence.success(Vector.empty[String])
         case Some(plan) => _supplemental_followup_c(store, source, adoption, direction.target, plan)

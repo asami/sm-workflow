@@ -381,8 +381,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   def advanceC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String = ""): Consequence[N.Stage] =
     advanceWithSetupC(store, pending, policy, namespace).map(_._1)
 
-  private[admission] def advanceWithSetupC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String):
-      Consequence[(N.Stage, Option[String])] = for {
+  private[admission] def qualifyCompletedMergeC(store: N.Store, candidate: N.Candidate, source: N.Stage,
+    policy: Policy): Consequence[Unit] = for {
+    selected <- advanceWithSetupC(store, candidate.pending, policy, candidate.namespace, retainedOnly = true)
+    _ <- if (selected._2.isEmpty && selected._1.payload == source.payload) Consequence.unit
+      else N.invalid("retained review validation differs from the currently applicable merge checks")
+  } yield ()
+
+  private[admission] def advanceWithSetupC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String,
+    retainedOnly: Boolean = false): Consequence[(N.Stage, Option[String])] = for {
     _ <- policy.validateC
     _ <- if (pending.payload.stage == "PendingMergePrepared" && pending.payload.indexTree.nonEmpty &&
         pending.payload.mergeHead.nonEmpty && pending.payload.after.nonEmpty) Consequence.unit
@@ -397,7 +404,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     result <- if (setup.nonEmpty)
       Consequence.success(pending)
     else _selected_c(store, pending, policy, merge = true, namespace = namespace, inputs = actualInputs,
-      impact = prepared._1, reused = prepared._2)
+      impact = prepared._1, reused = prepared._2, retainedOnly = retainedOnly)
   } yield (result, setup)
 
   /** Select only files present in the retained index tree. PendingPaths alone
@@ -936,7 +943,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
   private def _selected_c(store: N.Store, pending: N.Stage, policy: Policy, merge: Boolean,
     namespace: String, inputs: Option[RepositorySyncDocumentInputs.Assessment] = None,
-    impact: Option[RepositorySyncProgramImpact.Selection] = None, reused: Map[String, Receipt] = Map.empty): Consequence[N.Stage] = for {
+    impact: Option[RepositorySyncProgramImpact.Selection] = None, reused: Map[String, Receipt] = Map.empty,
+    retainedOnly: Boolean = false): Consequence[N.Stage] = for {
     _ <- preconditionsC(store, pending)
     requested = if (store.declaration.runtimeCleanSync && merge) impact.map(_.checks).getOrElse(Vector.empty) else policy.checks
     _ <- if (requested.forall(_.setupRequired.isEmpty)) Consequence.unit
@@ -949,6 +957,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     deferred = RepositorySyncMergeCheckContinuation.deferredCheck(direction)
     planned <- if (requested.exists(_.ordinaryDiscovery)) Consequence.success(requested)
       else RepositorySyncProgramImpact.prepareOrdinaryC(requested, pending, store, retainedselection.filter(_ => deferred.isEmpty))
+    _ <- if (!retainedOnly || requested.forall(check =>
+      planned.exists(RepositorySyncProgramImpact.belongs(_, Vector(check))))) Consequence.unit
+      else N.invalid("retained merge validation omits a currently selected check")
     _ <- if (deferred.isEmpty || direction.exists(_.target.selectedChecks == planned)) Consequence.unit
       else N.invalid("FixCheck deferral crosses the current selected checks")
     checks = planned.filterNot(deferred.contains)
@@ -969,6 +980,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
             state.receipts.take(seed.size) == seed))) Consequence.unit
           else N.invalid("retained supplemented validation crosses its authenticated successful prefix")
       } yield value
+      case None if retainedOnly => N.invalid("review refresh requires the existing completed merge validation")
       case None => for {
         // An already recorded selection remains observable for the explicitly
         // approved recovery. A genuinely new candidate must select required

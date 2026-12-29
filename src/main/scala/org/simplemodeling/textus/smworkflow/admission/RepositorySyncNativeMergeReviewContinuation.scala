@@ -446,7 +446,8 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
       savedOriginalC(source.store, source.current, source.validated, mode)
 
     private def _mode_c(source: Source): Consequence[String] = (if (source.validated.payload.purposes.nonEmpty ||
-        source.validated.payload.reviewInputs.nonEmpty) None else assessment) match {
+        source.validated.payload.reviewInputs.nonEmpty ||
+        RepositorySyncReviewDiffRefresh.requiresCompleteDiffs(source.validated)) None else assessment) match {
       case None => Consequence.success("detailed-review")
       case Some(policy) => for {
         selected <- RepositorySyncMergeAssessment.captureC(source.store, source.validated, policy)

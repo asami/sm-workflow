@@ -658,10 +658,15 @@ qualification results are recorded separately.
 
 The existing `describeRepositorySyncValidationContinuation` operation can
 describe `sm-workflow.repository-sync-review-diff-refresh.v1` from an active
-`MergeValidated` frontier. It requires a previously classified v3 validation
-source and its actual pending, unsubmitted detailed review with an incomplete
-retained parent diff. The existing adoption DTO and
-`adoptRepositorySyncValidationContinuation` operation carry
+`MergeValidated` frontier for a previously classified v3 validation source.
+The same operation describes
+`sm-workflow.repository-sync-review-diff-refresh.v2` for an ordinary successful
+merge validation, including a repaired merge under its retained candidate
+namespace. Both require the actual pending, unsubmitted detailed review with
+an incomplete retained parent diff. The v1 target keeps its exact
+classification reference. The v2 target omits classification and binds the
+ordinary validation source. Both versions use the existing adoption DTO and
+`adoptRepositorySyncValidationContinuation` operation with
 `RefreshIncompleteReviewDiffs` or passive `Defer`.
 
 Set the numeric `cncf.git.diff.maximum-bytes` and the applicable Git
@@ -692,7 +697,8 @@ candidate and prior checks, captures both parent diffs under the active
 host settings, and issues a new independent detailed review only when
 both diffs are complete. The earlier WorkOrder remains readable through
 its retained reference. The refresh reuses the native receipts without
-entering SBT validation.
+entering SBT validation. A refreshed ordinary review uses the same complete
+typed checks and selects independent detailed review directly.
 
 ## Post-review supplemental input validation
 

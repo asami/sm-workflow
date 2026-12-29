@@ -254,7 +254,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       case RepositorySyncRequiredLintContinuation.policy => RepositorySyncRequiredLintContinuation.decodeTarget(wire).map(RequiredLintTarget(_))
       case RepositorySyncReviewInputContinuation.policy | RepositorySyncReviewInputContinuation.supplementalPolicy =>
         RepositorySyncReviewInputContinuation.decodeTarget(wire).map(ReviewInputsTarget(_))
-      case Refresh.policy => Refresh.decodeTarget(wire).map(RefreshReviewDiffTarget(_))
+      case Refresh.policy | Refresh.ordinaryPolicy => Refresh.decodeTarget(wire).map(RefreshReviewDiffTarget(_))
       case RepositorySyncFormalFailureContinuation.policy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
       case RepositorySyncFormalFailureContinuation.selectionPolicy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
       case RepositorySyncFormalFailureContinuation.reconstructionPolicy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
