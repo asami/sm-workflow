@@ -646,6 +646,23 @@ Repository child pair. A Goal-owned child uses the actual distinct child Submit
 ID while its following Goal Advance uses the retained outer ID. Other issued
 operations are unsupported by this action; presentation never selects a route.
 
+`submit` and `complete` stage generated projection and evidence-preparation JSON
+under the existing `<runtime-root>/target/sm-workflow/host/inputs` directory.
+For a host with a different registered input directory, supply `--input-root`
+as an absolute, normalized path to that existing directory. Both selections
+require symlink-free paths. When the conventional directory is absent and no
+override is supplied, the caller uses the task output as before. The caller
+checks an explicit override before creating output and opens the conventional
+directory only for a route that generates material. An unusable selected
+directory stops the call.
+
+Within the selected input root, generated files use
+`<task-name>/<output-relative-to-task>/<stage>/` with a fresh `projection` or
+`preparation` directory. An explicit or compact `resultResource` URI passes to
+projection unchanged, and a legacy full-body Request still submits directly.
+Projection and preparation logs, including retained importer detail and the
+importer file passed to Submit, stay in the original task output.
+
 The raw Submit `response.json` and `stderr.log` remain in the selected empty
 output directory. Before Submit, `complete` exclusively creates and opens its
 `advance` child directory; the following call retains its raw files there.
