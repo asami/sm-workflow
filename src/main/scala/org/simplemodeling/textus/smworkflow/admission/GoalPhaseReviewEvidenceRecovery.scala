@@ -34,7 +34,8 @@ private[admission] object GoalPhaseReviewEvidenceRecovery {
 
   final case class Source(session: F.Session, pending: InstanceRecord,
     work: WorkflowInteraction[W.Request, Nothing], input: W.Request, controller: O.State,
-    validation: GoalPhaseNativeValidation.Saved, reviewed: (W.Request, ContinuationResult[W.Result]))
+    validation: GoalPhaseNativeValidation.Saved, reviewed: (W.Request, ContinuationResult[W.Result]),
+    candidate: GoalPhaseNativeCandidate.Saved)
   final case class Saved(record: InstanceRecord, state: O.State, request: Request)
 
   private val _review = "phase.Review"
@@ -120,7 +121,8 @@ private[admission] object GoalPhaseReviewEvidenceRecovery {
     (review, completion) = source.reviewed
     prior <- _prior_review_c(source, request, review, completion)
     _ <- _issue_selection_c(source.input, review, prior, request.issueIdentities)
-    state <- source.controller.reviewEvidenceResubmissionC(request.candidate, request.checksReceipt, prior.generation)
+    state <- source.controller.reviewEvidenceResubmissionC(request.candidate, request.checksReceipt, prior.generation,
+      source.candidate.payload.continuation)
   } yield state
 
   private def _prior_review_c(source: Source, request: Request, review: W.Request,
@@ -128,6 +130,7 @@ private[admission] object GoalPhaseReviewEvidenceRecovery {
     val state = source.controller
     val input = source.input
     val validation = source.validation
+    val candidate = source.candidate
     val payload = validation.payload
     val session = source.pending.identity.value
     for {
@@ -142,6 +145,10 @@ private[admission] object GoalPhaseReviewEvidenceRecovery {
           input.candidate.forall(_ == request.candidate) && input.checksReceipt.forall(_ == request.checksReceipt) &&
           review.candidate.contains(request.candidate) && review.checksReceipt.contains(request.checksReceipt))
         Consequence.unit else F.invalid("Review evidence resubmission crosses the Step, candidate or repair origin")
+      _ <- if (candidate.record.identity == source.pending.identity &&
+          candidate.record.revision.value <= validation.record.revision.value &&
+          input.stepIdentity.contains(candidate.payload.step) && candidate.payload.candidate.contains(request.candidate))
+        Consequence.unit else F.invalid("Review evidence resubmission requires its original retained Step candidate")
       _ <- if (validation.record.identity == source.pending.identity &&
           validation.record.revision.value < source.pending.revision.value &&
           payload.candidate == request.candidate && payload.outcome.contains("passed") &&

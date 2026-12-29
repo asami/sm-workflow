@@ -12,7 +12,7 @@ import GoalPhaseOrderedProgression.*
  * Pure controller evidence, not native Git/SBT, permission, storage or CLI proof.
  * @since   Oct.  6, 2026
  *  version Oct. 28, 2026
- * @version Dec. 27, 2026
+ * @version Dec. 30, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -80,6 +80,55 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
 
       Then("each request is refused at that boundary")
       refused.foreach(_.isSuccess shouldBe false)
+    }
+
+    "restore the proven descendant parent for evidence re-review and subsequent Step closure" in {
+      Given("an accepted first Step and checked second Step work based on a later proven descendant")
+      val first = close(initial, oid('c'), oid('d'))
+      val ready = take(first.acceptC(SemanticCompleted(work(first), "Second Step implementation returned")))
+      val parent = Snapshot(oid('1'), oid('2'))
+      val candidate = Snapshot(parent.head, oid('3'))
+      val proof = CandidateContinuation(parent, Vector(
+        HistoryCommit(parent.head, parent.tree, Vector(first.tipSnapshot.head)),
+        HistoryCommit(first.tipSnapshot.head, first.tipSnapshot.tree, Vector(base.head))))
+      val wrongorigin = CandidateContinuation(parent, Vector(
+        HistoryCommit(parent.head, parent.tree, Vector(base.head)),
+        HistoryCommit(base.head, base.tree, Vector.empty)))
+      val seen = take(ready.acceptC(CandidateContinuationObserved(candidate, proof)))
+      val review = take(seen.acceptC(ChecksObserved(candidate, plan.steps(1).checks, "descendant-checks", true)))
+      val repair = take(review.acceptC(ReviewAdmitted(work(review), candidate, "descendant-checks",
+        "original-review", ReviewOutcome.Repair, Some(directive))))
+      repair.candidateParent shouldBe None
+
+      When("the exact checked candidate is resubmitted with missing, unrelated, or authenticated lineage")
+      val missing = repair.reviewEvidenceResubmissionC(candidate, "descendant-checks", review.generation)
+      val crossed = repair.reviewEvidenceResubmissionC(candidate, "descendant-checks", review.generation, Some(wrongorigin))
+      val resumed = take(repair.reviewEvidenceResubmissionC(candidate, "descendant-checks", review.generation, Some(proof)))
+
+      Then("only lineage from the accepted Step tip restores the checked candidate and its actual parent")
+      missing.isSuccess shouldBe false
+      crossed.isSuccess shouldBe false
+      resumed.stage shouldBe Stage.Review
+      resumed.candidate shouldBe Some(candidate)
+      resumed.candidateBase shouldBe parent
+      resumed.candidateParent shouldBe Some(parent)
+      resumed.checksReceipt shouldBe Some("descendant-checks")
+      resumed.completed shouldBe first.completed
+      resumed.ordinaryRepairs shouldBe repair.ordinaryRepairs
+
+      When("the new independent review accepts the retained checks and closure observes the actual commit")
+      val accepted = take(resumed.acceptC(ReviewAdmitted(work(resumed), candidate,
+        "descendant-checks", "evidence-review", ReviewOutcome.Accept)))
+      val pending = take(accepted.acceptC(ClosureIntentSaved(candidate, "descendant-closure")))
+      val commit = Commit(oid('4'), parent.head, candidate.tree)
+      val wrongparent = pending.acceptC(StepCommitObserved("descendant-closure", commit.copy(parent = first.tipSnapshot.head)))
+      val closed = take(pending.acceptC(StepCommitObserved("descendant-closure", commit)))
+
+      Then("closure requires the proven parent and appends the exact accepted commit to the original history")
+      wrongparent.isSuccess shouldBe false
+      closed.stage shouldBe Stage.PhaseInspection
+      closed.base shouldBe base
+      closed.completed shouldBe first.completed :+ ClosedStep("S2", commit, "evidence-review")
     }
   }
 

@@ -423,7 +423,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     repairPlanning: Option[(GoalPhaseRepairPlanningContinuation.Proof, Vector[String])] = None,
     suspendedReviewResult: Option[ContextReference] = None, usedReviewFollowups: Set[String] = Set.empty,
     lastSemanticResult: Option[(S.Request, ContinuationResult[S.Result])] = None,
-    reviewMaterial: Option[GoalPhaseReviewMaterial.Selection] = None)
+    reviewMaterial: Option[GoalPhaseReviewMaterial.Selection] = None,
+    revieworigincandidate: Option[GoalPhaseNativeCandidate.Saved] = None)
   private final case class AppliedRepair(identity: String, tool: Option[String], origin: String,
     changes: Vector[ByteChange], sources: Vector[String])
   private final case class RepairCandidate(snapshot: O.Snapshot, step: String, applications: Vector[AppliedRepair],
@@ -1343,8 +1344,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         .getOrElse(F.invalid("Review evidence resubmission has no original passed validation"))
       reviewed <- prepared.lastSemanticResult.map(Consequence.success)
         .getOrElse(F.invalid("Review evidence resubmission has no actual prior review result"))
+      candidate <- prepared.revieworigincandidate.map(Consequence.success)
+        .getOrElse(F.invalid("Review evidence resubmission has no original retained Step candidate"))
     } yield GoalPhaseReviewEvidenceRecovery.Source(prepared.source, prepared.pending, prepared.work, prepared.input,
-      prepared.controller, validation, reviewed)
+      prepared.controller, validation, reviewed, candidate)
 
     private def _review_repair_finished(progress: ProgramRepair.Progress, input: S.Request): Boolean = {
       val terminal = Set("returned-unusable", "not-dispatched")
@@ -5381,7 +5384,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       repairPlanning = _repair_planning(cursor, input.kind),
       usedReviewFollowups = _used_review_followups(cursor, input.stepIdentity,
         input.candidate.orElse(cursor.validation.map(_.payload.candidate))),
-      lastSemanticResult = cursor.lastresult, reviewMaterial = _selected_review_material(cursor, input))
+      lastSemanticResult = cursor.lastresult, reviewMaterial = _selected_review_material(cursor, input),
+      revieworigincandidate = if (input.kind == "RepairStep") cursor.candidate else None)
 
     /** Only the walker installs this fact after the retained native owner and
       * pure controller have authenticated the exact formal-failure edge. */
