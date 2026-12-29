@@ -1879,6 +1879,16 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 read_value[V.GoalPhaseAdvanceResult](_advance_()).issuedWorkContext shouldBe offered.issuedWorkContext
                 if (retainedCompileExcerptOnly) {
                   val failed = offered.work.get.checkFailure.get.validation
+                  val control = read_control_value[V.GoalPhaseAdvanceResult](take(result))
+                  val validationref = control.retainedMaterials.find(_.fieldName == "validation").get.reference
+                  val bytes = V.WorkflowRetainedCaptureRange("compile", "stderr", 0L, 16384, None)
+                  val output = read_control_value[V.WorkflowRetainedSnapshotReadResult](take(owner.executeOperationResponseInContext(
+                    Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
+                      operation = WorkflowRetainedSnapshot.readOperation, properties = List(
+                        Property("input", validationref.toRecord(), None), Property("outputRange", bytes.toRecord(), None))),
+                    effectiveActor))).material
+                  new String(java.util.Base64.getDecoder.decode(output.getString("contentBase64").get),
+                    java.nio.charset.StandardCharsets.UTF_8) should include("FIXTURE_FAILED_COMPILE_STDERR")
                   val validation = s"${session.value}:ordered-validation:${failed.sourceRevision}:validation"
                   var retained = Option.empty[V.WorkflowRetainedWorkReference]
                   prepare(call => WorkflowRetainedWork.confirmedC(offered.issuedWorkContext.get, call.core)

@@ -503,14 +503,14 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       hydrated <- receipt.externalCapture match {
         case None => Consequence.success(receipt)
         case Some(ref) => for {
-          _ <- _admit_capture_c(state, session, core, payload, receipt.identity, ref)
+          _ <- admitCaptureC(state, session, core, payload, receipt.identity, ref)
           result <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, ref.association, limits)
         } yield result
       }
     } yield values :+ hydrated }.map(receipts => state.copy(receipts = receipts))
   }
 
-  private def _admit_capture_c(state: S.State, session: String, core: ActionCall.Core,
+  private[admission] def admitCaptureC(state: S.State, session: String, core: ActionCall.Core,
     payload: Option[Payload], check: String, ref: WorkflowSbtCapture.ExternalReference): Consequence[Unit] = {
     val association = ref.association
     // The retained candidate owns the bytes even after source reconstruction.
@@ -2757,7 +2757,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     state <- if (work.validationProof.isEmpty) Consequence.success(work.state) else _review_checkpoint_c(work, checkpoint)
     selected = state.receipts.filter(_.identity == range.check)
     _ <- selected.flatMap(_.externalCapture).foldLeft(Consequence.unit)((prior, capture) => prior.flatMap(_ =>
-      _admit_capture_c(state, work.session, core, checkpoint, range.check, capture)))
+      admitCaptureC(state, work.session, core, checkpoint, range.check, capture)))
     result <- ReviewCheckEvidence.excerptC(core, owner, selected, range)
   } yield result
 

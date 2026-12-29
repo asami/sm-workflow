@@ -353,7 +353,11 @@ private[smworkflow] object RepositorySyncNativeProgression {
       work <- reader.loadC(identity)(using core.executionContext).flatMap(
         _.map(Consequence.success).getOrElse(invalid("pending repository repair is absent")))
       output <- repairport.filter(_ => RepositorySyncNativeMergeRepairContinuation.providerSelected(work))
-        .fold(NativeWorkflowOperationOutput.repositoryRepairRequestC(work))(_.advanceC(session.started.current.identity.value, core))
+        .fold(for {
+          input <- NativeWorkflowOperationOutput.workInputC(work)
+          value <- NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+        } yield WorkflowRetainedSnapshot.withIssuedRepositoryValidation(session.started.current, input.review, core, value))(
+          _.advanceC(session.started.current.identity.value, core))
     } yield output else if (boundary.completion.value == conflict.metadata.completionContract.identity) for {
       reader <- session.storage.bindIssuedC(RepositorySyncNativeConflictContinuation.completionOperation,
         RepositorySyncConflictSemantic.inputCodec)
@@ -447,7 +451,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
                 if (checked.payload.stage == "IntegrationValidated") "Selected checks passed; current host convergence authority is required."
                 else "Failed or indeterminate selected validation is retained. No check replay, merge review, push or Terminal.",
               checked.payload.stage))
-      } yield wire
+      } yield WorkflowRetainedSnapshot.withRepositoryValidation(store, checked, wire)
       else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(integrated.record.identity.value, detail, integrated.payload.stage))
   } yield wire
 
@@ -507,7 +511,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
             "Formatter reported an uncertain or partial effect; retain its evidence and inspect before continuing."
           else "Failed, missing or indeterminate selected checks remain retained; no check replay or merge admission.",
           if (setup.nonEmpty) "ValidationSetupRequired" else assessed.payload.stage))
-    } yield wire
+    } yield WorkflowRetainedSnapshot.withRepositoryValidation(store, assessed, wire)
     case _ => RepositorySyncNativeMergeValidation.waitC(store, pending, validation, review, namespace)
   }
 }

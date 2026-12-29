@@ -66,8 +66,19 @@ private[smworkflow] object NativeWorkflowCompactResponse {
     }
 
   def responseC(response: OperationResponse, core: ActionCall.Core): Consequence[OperationResponse] = response match {
-    case OperationResponse.RecordResponse(record) => compactC(record, core).flatMap { compacted => for {
-      references <- WorkflowResponseMaterials.referencesC(compacted, core)
+    case OperationResponse.RecordResponse(record) => compactC(record, core).flatMap { compacted =>
+      val retained = compacted.fields.find(_.key == "retainedMaterials").toVector.flatMap(_.value.single match {
+        case values: Seq[?] => values.collect { case value: Record => value }
+        case _ => Vector.empty[Record]
+      })
+      val emitted = retained.flatMap(_.getString("fieldName")).toSet
+      for {
+      regular <- WorkflowResponseMaterials.referencesC(compacted, core,
+        Set("state", "completion", "validation", "selectedPlan") -- emitted)
+      missing = Set("state", "validation") -- emitted -- regular.map(_.fieldName)
+      validation <- if (compacted == record) Consequence.success(Vector.empty[V.WorkflowRetainedFieldReference])
+        else WorkflowResponseMaterials.referencesC(record, core, missing)
+      references = regular ++ validation
     } yield if (references.isEmpty) OperationResponse.RecordResponse(compacted) else {
       val fields = references.map(_.fieldName).toSet
       val prior = compacted.getRecord("controlSummary").getOrElse(Record.empty)
@@ -76,7 +87,7 @@ private[smworkflow] object NativeWorkflowCompactResponse {
         .map(field => field.key -> field.value.single)) ++ additional
       OperationResponse.RecordResponse(Record.createFull(compacted.fields.filterNot(field =>
         fields(field.key) || Set("controlSummary", "retainedMaterials")(field.key)).map(field => field.key -> field.value.single)) ++
-        Record.data("controlSummary" -> combined, "retainedMaterials" -> references.map(_.toRecord())))
+        Record.data("controlSummary" -> combined, "retainedMaterials" -> (retained ++ references.map(_.toRecord()))))
     } }
     case other => Consequence.success(other)
   }

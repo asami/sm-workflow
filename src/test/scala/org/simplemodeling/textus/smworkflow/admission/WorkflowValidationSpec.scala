@@ -113,6 +113,17 @@ final class WorkflowValidationSpec extends AnyWordSpec with Matchers {
       decode[NativeObservation](observed.asJson.mapObject(_.add("extra", Json.True)).noSpaces).isLeft shouldBe true
       val receipt = RepositorySyncNativeMergeValidation.nativeReceipt("python-tests", observed)
       decode[RepositorySyncNativeMergeValidation.Receipt](receipt.asJson.noSpaces) shouldBe Right(receipt)
+      val subject = WorkflowValidationOutput.Subject("session", "2" * 40, Some("1" * 40),
+        WorkflowValidationOutput.Scope.Snapshot(None, 9L))
+      val selection = WorkflowValidationOutput.Selector("python-tests")
+      val output = WorkflowValidationOutput.selectC(subject, Vector(receipt), selection).toOption.get
+      val bytes = WorkflowValidationOutput.rangeC(null, output, ProcessExecutionStream.Stderr, 4L, 2).toOption.get
+      bytes.bytes shouldBe "2 ".getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+      for (unavailable <- Vector(raw.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed),
+        raw.copy(stdout = raw.stdout.copy(truncated = true)))) {
+        WorkflowValidationOutput.rangeC(null, WorkflowValidationOutput.Selected.Inline(unavailable),
+          ProcessExecutionStream.Stderr, 0L, 2).isSuccess shouldBe false
+      }
       val selected = RepositorySyncNativeMergeValidation.Check("python-tests", 1,
         workspace = Some("project"), native = Some(request))
       decode[RepositorySyncNativeMergeValidation.Check](selected.asJson.noSpaces) shouldBe Right(selected)

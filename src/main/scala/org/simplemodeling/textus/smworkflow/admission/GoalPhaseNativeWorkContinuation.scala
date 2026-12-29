@@ -9270,10 +9270,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           GoalPhaseRepairExecutionLog.phaseCallerProjection(result, _caller_opportunity(plan, context.continuationId),
             context.continuationId)
         }
-        projected.copy(message = result.message + motivation + takeOver + compilerNotice,
+        val described = projected.copy(message = result.message + motivation + takeOver + compilerNotice,
           invocationMetrics = result.issuedWorkContext.map(context => Metrics.invocationWork(result.sessionId,
             "advance", context.continuationId, plan.input.kind, plan.input.stepIdentity,
             Some(plan.input.selectedPlan.repository), None)))
+        plan.validation.filter(saved => plan.input.checkFailure.forall(_.validation == saved.payload))
+          .fold(described)(WorkflowRetainedSnapshot.withGoalValidation(_, core, described))
       }
     } yield output
 

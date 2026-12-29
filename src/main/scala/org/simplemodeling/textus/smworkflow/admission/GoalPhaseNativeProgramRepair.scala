@@ -188,10 +188,16 @@ private[admission] object GoalPhaseNativeProgramRepair {
     discovergroups: Boolean, prepaidrouting: Boolean):
     Consequence[Either[String, Preflight]] = for {
     limit <- GoalPhaseApiReview.packageLimitC(core)
-    diagnostics <- input.checkFailure.flatMap(_.validation.receipts.lastOption).flatMap(_.managedSbt) match {
-      case Some(ref) => WorkflowSbtCompletion.diagnosticsC(core, ref, limit)
-        .map(value => Right(Some(value)): Either[String, Option[(String, String)]])
-        .recoverWith(cause => Consequence.success(Left("incomplete-context: " + cause.show)))
+    diagnostics <- input.checkFailure.flatMap(_.validation.receipts.lastOption).filter(_.managedSbt.nonEmpty) match {
+      case Some(receipt) =>
+        val subject = WorkflowValidationOutput.Subject(original.identity.value, snapshot.tree, Some(snapshot.head),
+          WorkflowValidationOutput.Scope.Snapshot(input.stepIdentity, validation.record.revision.value))
+        WorkflowValidationOutput.selectC(subject, Vector(receipt), WorkflowValidationOutput.Selector(receipt.identity))
+          .flatMap {
+            case WorkflowValidationOutput.Selected.Managed(ref) => WorkflowSbtCompletion.diagnosticsC(core, ref, limit)
+            case _ => WorkflowProcessOutput.unavailable("reference-absent")
+          }.map(value => Right(Some(value)): Either[String, Option[(String, String)]])
+          .recoverWith(cause => Consequence.success(Left("incomplete-context: " + cause.show)))
       case None => Consequence.success(Right(None): Either[String, Option[(String, String)]])
     }
     observed <- {

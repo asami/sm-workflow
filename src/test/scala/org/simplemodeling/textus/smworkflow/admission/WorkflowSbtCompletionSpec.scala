@@ -47,6 +47,29 @@ final class WorkflowSbtCompletionSpec extends AnyWordSpec with Matchers {
       intent.asJson.as[Intent] shouldBe Right(intent)
     }
 
+    "disambiguate repeated managed checks only within their admitted candidate and Step" in {
+      import WorkflowValidationOutput.{Scope, Selector, Subject, Selected}
+      val intent = previous.as[Intent].toOption.get
+      val retry = intent.copy(executionId = take(StoredProcessExecutionId.parseC("619786cb-62bd-478f-af40-b25fe87b3e12")),
+        ownerContext = intent.ownerContext.copy(attempt = 1))
+      val failed = WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Outcome.Failed, None, None)
+      def _receipt_(value: Intent) = RepositorySyncNativeMergeValidation.managedSbtReceipt("test", failed,
+        WorkflowSbtCompletion.Reference(value, "fixture", 123L, 0L, true, true, 1L, "exited", Some(1)))
+      val original = _receipt_(intent)
+      val second = _receipt_(retry)
+      val subject = Subject("session", "2" * 40, Some("1" * 40), Scope.Snapshot(Some("step-1"), 20))
+      WorkflowValidationOutput.selectC(subject, Vector(original, second), Selector("test")).isSuccess shouldBe false
+      take(WorkflowValidationOutput.selectC(subject, Vector(original, second), Selector("test", Some(retry.executionId)))) shouldBe
+        Selected.Managed(second.managedSbt.get)
+      take(WorkflowValidationOutput.selectC(subject, Vector(second, second), Selector("test"))) shouldBe
+        Selected.Managed(second.managedSbt.get)
+      for (foreign <- Vector(subject.copy(session = "foreign"), subject.copy(tree = "3" * 40),
+        subject.copy(head = Some("4" * 40)), subject.copy(scope = Scope.Snapshot(Some("foreign-step"), 20)),
+        subject.copy(scope = Scope.Snapshot(Some("step-1"), 16)))) {
+        WorkflowValidationOutput.selectC(foreign, Vector(second), Selector("test", Some(retry.executionId))).isSuccess shouldBe false
+      }
+    }
+
     "reject a historical intent with a different operation, workspace or check scope" in {
       val otherOperation = caller.mapObject(_.add("operation", "Compile".asJson))
       previous.mapObject(_.add("ownerContext", otherOperation)).as[Intent].isLeft shouldBe true

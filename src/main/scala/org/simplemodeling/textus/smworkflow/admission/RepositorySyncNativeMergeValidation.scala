@@ -379,8 +379,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       case _ => "An explicit host validation policy is required. No product-test skip, review acceptance or convergence is inferred."
     }
     wire <- if (stage.payload.stage == "MergeValidated" && review.nonEmpty) review.get.advanceC(store.identity, store.core)
-      else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(stage.record.identity.value, detail,
-        if (setup.nonEmpty) "ValidationSetupRequired" else stage.payload.stage))
+      else Consequence.success(WorkflowRetainedSnapshot.withRepositoryValidation(store, stage,
+        NativeWorkflowOperationOutput.repositoryWait(stage.record.identity.value, detail,
+          if (setup.nonEmpty) "ValidationSetupRequired" else stage.payload.stage)))
   } yield wire
 
   def advanceC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String = ""): Consequence[N.Stage] =

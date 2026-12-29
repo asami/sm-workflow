@@ -8,6 +8,7 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.ProcessExecutionStream
 import org.goldenport.cncf.resource.{ResourceReadLimits, ResourceReference}
 import org.goldenport.cncf.spi.ai.runner.{AiRecordResponse, AiRunner}
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowComponentStorage, WorkflowMechanicalTransition}
@@ -495,7 +496,7 @@ private[admission] object BoundedWorkIncludedAi {
       // The ordinary request also has no failed check whose output is retained only as a reference.
       case ordinary if ordinary.left.exists(skip => skip.reason != Reason.Oversize && skip.reason != Reason.IncompleteContext) =>
         Consequence.success(ordinary)
-      case ordinary => _prepare_tests_c(plan, payload, ordinary).recoverWith(_ => Consequence.success(ordinary))
+      case ordinary => _prepare_tests_c(plan, record, payload, ordinary).recoverWith(_ => Consequence.success(ordinary))
     }
     case None => _prepare_ordinary_c(plan, record, payload, repair)
   }
@@ -521,7 +522,7 @@ private[admission] object BoundedWorkIncludedAi {
     } }
 
   /** A failed test whose complete files are too large is repaired by edits of the ranges that its evidence selected. */
-  private def _prepare_tests_c(plan: Execution, payload: Payload, ordinary: Either[Skip, Prepared]): Consequence[Either[Skip, Prepared]] = {
+  private def _prepare_tests_c(plan: Execution, record: InstanceRecord, payload: Payload, ordinary: Either[Skip, Prepared]): Consequence[Either[Skip, Prepared]] = {
     val state = payload.state
     val failed = for {
       candidate <- state.candidate
@@ -537,8 +538,15 @@ private[admission] object BoundedWorkIncludedAi {
         files <- _repair_files_c(plan, payload, candidate)
         origin <- _origin_c(plan, state)
         limit <- GoalPhaseApiReview.packageLimitC(plan.core)
-        output <- receipt.managedSbt.fold(Consequence.success(receipt.processObservation.fold("")(result =>
-          WorkflowSbtCapture.text(result.stdout).value)))(WorkflowSbtCompletion.diagnosticsC(plan.core, _, limit).map(_._1))
+        subject = WorkflowValidationOutput.Subject(record.identity.value, candidate.tree, Some(candidate.head),
+          WorkflowValidationOutput.Scope.Snapshot(None, record.revision.value))
+        capture <- WorkflowValidationOutput.selectC(subject, Vector(receipt), WorkflowValidationOutput.Selector(receipt.identity))
+        output <- capture match {
+          case WorkflowValidationOutput.Selected.Managed(ref) =>
+            WorkflowProcessOutput.textC(plan.core, WorkflowSbtCompletion.capture(ref), ProcessExecutionStream.Stdout, limit)
+          case WorkflowValidationOutput.Selected.Inline(result) => Consequence.success(WorkflowSbtCapture.text(result.stdout).value)
+          case _ => WorkflowProcessOutput.unavailable("reference-absent")
+        }
         failures = IncrementalSbtFailureDiagnosis.failedTests(output, Vector.empty)
         index <- _candidate_index_c(plan, state, files)
       } yield index.filter(_ => failures.nonEmpty).fold(ordinary) { sources =>

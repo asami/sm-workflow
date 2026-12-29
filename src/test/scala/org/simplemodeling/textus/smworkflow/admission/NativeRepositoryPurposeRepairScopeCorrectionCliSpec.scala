@@ -38,8 +38,8 @@ import RepositorySyncPurpose.{given Encoder[RepositorySyncPurpose.Progress], giv
 final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordSpec with Matchers with GivenWhenThen
     with NativeRepositorySelectionCorrectionFixture {
   private val _phase = sys.props.getOrElse("smworkflow.spec.purposeRepairPhase",
-    fail("Select -Dsmworkflow.spec.purposeRepairPhase=capture|continue|finish|completion|ownership-capture|ownership-continue|prepare-capture|prepare-continue|baseline-capture|baseline-continue|baseline-recover|baseline-history|lineage-capture|lineage-continue"))
-  require(Set("capture", "continue", "finish", "completion", "ownership-capture", "ownership-continue", "prepare-capture", "prepare-continue", "baseline-capture", "baseline-continue", "baseline-recover", "baseline-history", "lineage-capture", "lineage-continue")(_phase),
+    fail("Select -Dsmworkflow.spec.purposeRepairPhase=capture|continue|finish|completion|ownership-capture|ownership-continue|prepare-capture|prepare-continue|baseline-capture|baseline-continue|baseline-recover|baseline-history|lineage-capture|lineage-continue|output"))
+  require(Set("capture", "continue", "finish", "completion", "ownership-capture", "ownership-continue", "prepare-capture", "prepare-continue", "baseline-capture", "baseline-continue", "baseline-recover", "baseline-history", "lineage-capture", "lineage-continue", "output")(_phase),
     "Select exactly one Purpose repair phase")
   private val _lineage_mode = _phase.startsWith("lineage-")
   private val _baseline_mode = _phase.startsWith("baseline-") || _lineage_mode
@@ -246,6 +246,11 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
     }
 
   "ID06 installed same-Session Purpose repair scope" should {
+    if (_phase == "output") {
+      "read the failed Purpose test through its exact retained snapshot" in {
+        _capture_attempt(focused = true, legacy = false, outputOnly = true)
+      }
+    }
     if (_phase == "capture") {
       "capture legacy failed purpose repair" in {
         _capture()
@@ -1232,7 +1237,13 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
     Files.writeString(checkpoint, saved.noSpaces, UTF_8, StandardOpenOption.CREATE_NEW)
   }
   private def _capture(focused: Boolean = false, legacy: Boolean = true, ownership: Boolean = false,
-    conflict: Boolean = false, preparationCapture: Boolean = false, destination: Path = _episode_path): Episode = {
+    conflict: Boolean = false, preparationCapture: Boolean = false, destination: Path = _episode_path): Episode =
+    _capture_attempt(focused, legacy, ownership, conflict, preparationCapture, destination)
+      .getOrElse(fail("Expected the original Purpose repair episode"))
+
+  private def _capture_attempt(focused: Boolean, legacy: Boolean, ownership: Boolean = false,
+    conflict: Boolean = false, preparationCapture: Boolean = false, destination: Path = _episode_path,
+    outputOnly: Boolean = false): Option[Episode] = {
     Given(if (legacy) "the old installed CLI, normal SBT Java host and a tiny repository with a stale tracked baseline test"
       else "the current installed CLI and one new tiny completion control with all fixed checks declared initially")
     installed()
@@ -1240,6 +1251,12 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
       "purpose-repair-scope-old" else "purpose-repair-scope-completion", checked = true)
     val repository = _repository(scenario)
     val descriptor = scenario.root.resolve(".textus/assembly.yaml")
+    if (outputOnly) scenario.selectOfflineAiRuntime()
+    def _repository_call_(operation: String, parameters: Vector[String]): F.Result =
+      scenario.callInstalled(installed(), "RepositorySyncService", operation, parameters,
+        assemblyDescriptor = Some(descriptor))
+    def _advance_(id: String): F.Result =
+      if (outputOnly) _repository_call_("advanceRepositorySync", Vector("--sessionId", id)) else advance(scenario, id)
     Files.writeString(descriptor, Files.readString(descriptor).replace("      id: participant\n", "      id: sm-workflow-local\n"), UTF_8)
     val build = repository.resolve("build.sbt")
     val originalbuild = Files.readString(build)
@@ -1282,8 +1299,10 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
       Files.writeString(repository.resolve(_lineage_path), _lineage_staged)
       git(scenario.root, "-C", repository.toString, "add", "--", _future, _lineage_path)
     }
-    val session = start(scenario)
-    successful(advance(scenario, session)).business[V.RepositorySyncAdvanceResult].submitOperation shouldBe Some("submitRepositoryPurposeResult")
+    val session = if (outputOnly) successful(_repository_call_("startRepositorySync", Vector("--input",
+      "{\"repositoryIdentity\":\"continuation-fixture\",\"syncMode\":\"FULL_STATE\"}"))).business[V.RepositorySyncStartResult].sessionId
+      else start(scenario)
+    successful(_advance_(session)).business[V.RepositorySyncAdvanceResult].submitOperation shouldBe Some("submitRepositoryPurposeResult")
     val request = purpose_inputs(scenario).head
     request.files.map(_.path).toSet shouldBe (Set("value.txt", _later, _future) ++ Option.when(ownership)(_baseline) ++
       Option.when(_lineage_mode)(_lineage_path))
@@ -1293,22 +1312,53 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
       P.Group("future-purpose", "Preserve independently intended future edits", "test: retain future purpose", Vector("current-purpose"),
         Vector(P.Content(_later, Some(_later_new)), P.Content(_future, Some(_future_new))) ++
           Option.when(ownership)(P.Content(_baseline, Some(laterbaseline))), Vector.empty, "Future test explanation and unrelated document"))
-    successful(submit_purpose(scenario, session, P.Result("resolved", "Fixture-authored ordered independent purposes", groups, Vector.empty)))
-      .business[V.RepositorySyncConflictSubmissionResult].accepted shouldBe true
+    val purpose = P.Result("resolved", "Fixture-authored ordered independent purposes", groups, Vector.empty)
+    val submitted = if (outputOnly) {
+      val reference = V.WorkflowArtifactReference("fixture-purpose-result", "1")
+      _repository_call_("submitRepositoryPurposeResult", Vector("--sessionId", session,
+        "--result", purpose.asJson.noSpaces, "--resultReference", json(reference), "--executionEvidence",
+        json(V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-purpose-author"), None, None))))
+    } else submit_purpose(scenario, session, purpose)
+    successful(submitted).business[V.RepositorySyncConflictSubmissionResult].accepted shouldBe true
     When("ordinary runtime validation compiles successfully and runs a genuine Test assertion failure")
-    successful(advance(scenario, session))
-    val formal = formalReceipts(scenario, session)
-    Then("Compile succeeds and the actual baseline Test fails before any appended focused check runs")
-    formal.size shouldBe 2
-    formal.find(_._2.identity == originalChecks.head.identity).get._2.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Succeeded
-    val failed = formal.find(_._2.identity == originalChecks(1).identity).get._2
-    failed.exitCode.exists(_ != 0) shouldBe true
-    failed.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Failed
-    failed.stdout should include("BaselineSpec")
-    failed.stdout should include("FAILED")
-    (failed.stdout + failed.stderr) should not include "SmWorkflowInvalidFixtureOption"
-    val repair = successful(advance(scenario, session)).business[V.RepositorySyncAdvanceResult]
-    _capture_failed(scenario, session, repair, formal, legacy, ownership, preparationCapture, destination)
+    val validation = successful(_advance_(session)).business[V.RepositorySyncAdvanceResult]
+    if (outputOnly) {
+      Then("the failure uses an exact public snapshot and reopening it launches no additional checks")
+      validation.condition shouldBe Some("purpose-check-failed")
+      val reference = validation.retainedMaterials.find(_.fieldName == "validation").get.reference
+      reference.materialKind shouldBe "purpose-progress"
+      val range = V.WorkflowRetainedCaptureRange(originalChecks(1).identity, "stdout", 0L, 16384, None)
+      val before = _invocations(scenario)
+      before.size shouldBe 2
+      val read = successful(scenario.callInstalled(installed(), WorkflowRetainedWork.serviceName, WorkflowRetainedSnapshot.readOperation,
+        Vector("--input", json(reference), "--outputRange", json(range)), assemblyDescriptor = Some(descriptor)))
+      val material = read.business[V.WorkflowRetainedSnapshotReadResult].material
+      val stdout = new String(java.util.Base64.getDecoder.decode(material.getString("contentBase64").get), UTF_8)
+      stdout should include("BaselineSpec")
+      stdout should include("FAILED")
+      val repair = successful(_advance_(session)).business[V.RepositorySyncAdvanceResult]
+      val repeated = successful(_advance_(session)).business[V.RepositorySyncAdvanceResult]
+      repair.submitOperation shouldBe Some("submitNativeMergeRepair")
+      repeated.issuedWorkContext shouldBe repair.issuedWorkContext
+      repeated.retainedMaterials.find(_.fieldName == "validation") shouldBe
+        repair.retainedMaterials.find(_.fieldName == "validation")
+      repeated.retainedMaterials.exists(_.fieldName == "validation") shouldBe true
+      _invocations(scenario) shouldBe before
+      None
+    } else {
+      val formal = formalReceipts(scenario, session)
+      Then("Compile succeeds and the actual baseline Test fails before any appended focused check runs")
+      formal.size shouldBe 2
+      formal.find(_._2.identity == originalChecks.head.identity).get._2.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Succeeded
+      val failed = formal.find(_._2.identity == originalChecks(1).identity).get._2
+      failed.exitCode.exists(_ != 0) shouldBe true
+      failed.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Failed
+      failed.stdout should include("BaselineSpec")
+      failed.stdout should include("FAILED")
+      (failed.stdout + failed.stderr) should not include "SmWorkflowInvalidFixtureOption"
+      val repair = successful(_advance_(session)).business[V.RepositorySyncAdvanceResult]
+      Some(_capture_failed(scenario, session, repair, formal, legacy, ownership, preparationCapture, destination))
+    }
   }
 
   private def _capture_failed(scenario: F.Scenario, session: String, request: V.RepositorySyncAdvanceResult,

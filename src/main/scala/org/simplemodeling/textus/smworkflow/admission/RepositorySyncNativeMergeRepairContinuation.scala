@@ -276,7 +276,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
           }
         }
       }
-    } yield output
+    } yield WorkflowRetainedSnapshot.withRepositoryValidation(source.store, source.basis.validated, output)
 
     private def _scoped_lint_failure(basis: M.Basis): Option[(V.Check, V.Receipt)] = for {
       state <- basis.validated.payload.validation

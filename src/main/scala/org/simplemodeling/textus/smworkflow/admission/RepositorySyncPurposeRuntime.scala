@@ -70,6 +70,9 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     } yield output else _drive_c(store, source, policy, authority, review, finish)
   } yield output
 
+  private def _with_validation(store: N.Store, stage: N.Stage, result: V.RepositorySyncAdvanceResult): V.RepositorySyncAdvanceResult =
+    WorkflowRetainedSnapshot.withRepositoryValidation(store, stage, result)
+
   private def _drive_c(store: N.Store, source: N.Stage, policy: Option[C.Policy],
     authority: Option[RepositorySyncNativeConvergence.AuthorityPort], review: Option[RepositorySyncNativeMergeReviewContinuation.Port], finish: Finish): Consequence[V.RepositorySyncAdvanceResult] =
     if (Set("PurposeMaterialized", "PurposeChecked", "PurposeRepairRequired")(source.payload.stage) ||
@@ -104,7 +107,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
               original.cursor == value.cursor && original.attempt == value.attempt && original.slotCursor == value.slotCursor &&
                 original.candidate == value.candidate))))
     def _wait_(reason: String, condition: String = "purpose-unfinished"): Consequence[V.RepositorySyncAdvanceResult] =
-      Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity, reason, condition))
+      Consequence.success(_with_validation(store, source,
+        NativeWorkflowOperationOutput.repositoryWait(store.identity, reason, condition)))
     if (progress.cursor >= groups.size) return for {
       observed <- G.observeC(store.core)
       _ <- store.scopeC(observed)
@@ -414,8 +418,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
   private def _batch_admission_c(store: N.Store, source: N.Stage, observed: G.Observed):
       Consequence[Either[V.RepositorySyncAdvanceResult, N.Stage]] = {
     val progress = source.payload.purposes.get
-    def _wait_(message: String, condition: String) = Consequence.success(Left(
-      NativeWorkflowOperationOutput.repositoryWait(store.identity, message, condition)))
+    def _wait_(message: String, condition: String) = Consequence.success(Left(_with_validation(store, source,
+      NativeWorkflowOperationOutput.repositoryWait(store.identity, message, condition))))
     progress.batchAdmission.flatMap(_.check) match {
       case None => Consequence.success(Right(source))
       case Some(_) if !progress.commits.lastOption.contains(observed.head) =>
@@ -533,10 +537,10 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     if (unresolved.nonEmpty) {
       val prerequisite = unresolved.get._1.native.exists(_.attempt.evidence.toolFacts.hcursor
         .get[String]("unavailablePrerequisite").isRight)
-      return Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
+      return Consequence.success(_with_validation(store, source, NativeWorkflowOperationOutput.repositoryWait(store.identity,
         if (prerequisite) "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred."
         else "The retained purpose check did not pass; use its actual failure or unavailable-prerequisite disposition. No replay or success is inferred",
-        if (prerequisite) "purpose-validation-prerequisite-unavailable" else "purpose-check-failed"))
+        if (prerequisite) "purpose-validation-prerequisite-unavailable" else "purpose-check-failed")))
     }
     if (done < selected.size) {
       val check = selected(done)
@@ -613,13 +617,13 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         }
         checked <- _save_("check-" + done + "-result" + retry, checkResultStage(receipt), intent,
           progress.copy(receipts = progress.receipts :+ receipt))
-        output <- if (!C.productSuccessful(receipt, check)) Consequence.success(NativeWorkflowOperationOutput.repositoryWait(
-          store.identity,
+        output <- if (!C.productSuccessful(receipt, check)) Consequence.success(_with_validation(store, checked,
+          NativeWorkflowOperationOutput.repositoryWait(store.identity,
           if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor.get[String]("unavailablePrerequisite").isRight))
             "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred."
           else "Actual purpose product check failed or is unknown; existing FIX/semantic handling remains required and no commit is admitted",
           if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor.get[String]("unavailablePrerequisite").isRight))
-            "purpose-validation-prerequisite-unavailable" else "purpose-check-failed"))
+            "purpose-validation-prerequisite-unavailable" else "purpose-check-failed")))
           else _checks_c(store, checked, slot, reused, policy, authority, review, finish)
       } yield output
     } else for {
@@ -682,6 +686,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           progress.copy(receipts = progress.receipts :+ receipt, sbtIntent = None))
         result <- if (C.productSuccessful(receipt, check)) _checks_c(store, checked, slot, reused, policy, authority, review, finish)
           else waitResult("Actual Purpose check did not pass; its retained result applies to this candidate")
+            .map(_with_validation(store, checked, _))
       } yield result
     }
     for {
@@ -792,8 +797,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       }
     } yield next
     if (group.refusal.nonEmpty || group.knownFailure || group.batches.exists(_.facts.outcome != WorkflowSbtValidation.Outcome.Succeeded))
-      return Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
-        "Ordinary purpose validation failed or was refused; actual retained observations require their owning disposition", "purpose-check-failed"))
+      return Consequence.success(_with_validation(store, source, NativeWorkflowOperationOutput.repositoryWait(store.identity,
+        "Ordinary purpose validation failed or was refused; actual retained observations require their owning disposition", "purpose-check-failed")))
     for {
       _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
       scoped <- _checked_workspace_c(store, slot, progress)
@@ -806,18 +811,19 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         saved <- save("selection", "PurposeMaterialized", source,
           group.copy(inventory = Some(selected._1), cases = selected._2, planned = planned))
         next <- drive(saved)
-      } yield next else if (group.inventory.isEmpty) Consequence.success(NativeWorkflowOperationOutput.repositoryWait(
-        store.identity, "Ordinary candidate build did not yield usable discovery; its actual result is retained", "purpose-check-failed"))
+      } yield next else if (group.inventory.isEmpty) Consequence.success(_with_validation(store, source,
+        NativeWorkflowOperationOutput.repositoryWait(store.identity,
+          "Ordinary candidate build did not yield usable discovery; its actual result is retained", "purpose-check-failed")))
       else if (group.batches.size < group.planned.size) {
         val index = group.batches.size
         occurrenceC(scoped, "batch-" + index, group.planned(index)).flatMap { saved =>
           if (saved.payload.stage == "PurposeRepairRequired")
-            Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
-              "Actual ordinary Purpose test batch failed; its native repair receipt is retained", "purpose-check-failed"))
+            Consequence.success(_with_validation(store, saved, NativeWorkflowOperationOutput.repositoryWait(store.identity,
+              "Actual ordinary Purpose test batch failed; its native repair receipt is retained", "purpose-check-failed")))
           else drive(saved)
         }
-      } else if (!group.successful) Consequence.success(NativeWorkflowOperationOutput.repositoryWait(
-        store.identity, "Ordinary candidate validation is incomplete; no passing receipt is inferred", "purpose-check-failed"))
+      } else if (!group.successful) Consequence.success(_with_validation(store, source, NativeWorkflowOperationOutput.repositoryWait(
+        store.identity, "Ordinary candidate validation is incomplete; no passing receipt is inferred", "purpose-check-failed")))
       else {
         val receipt = RepositorySyncProgramImpact.groupReceipt(check.identity, group)
         for {

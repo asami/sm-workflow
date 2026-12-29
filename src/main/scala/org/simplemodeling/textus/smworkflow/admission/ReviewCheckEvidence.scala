@@ -209,48 +209,35 @@ private[admission] object ReviewCheckEvidence {
   }
 
   def excerptC(core: ActionCall.Core, owner: Owner, checks: Vector[Receipt], range: Range): Consequence[Record] = {
-    val selected = checks.filter(r => r.identity == range.check && range.validationReceipt.forall(_ == owner.validation)) match {
-      case Vector(value) => Some(value)
-      case _ => None
-    }
-    val legacySelected = selected.filter(r => range.executionId.isEmpty && _managed_occurrences(r).isEmpty)
-    val external = legacySelected.flatMap { receipt =>
-      val reference = receipt.externalCapture.filter(ref => ref.association.session == owner.session &&
-        ref.association.candidateTree == owner.tree && ref.association.check == receipt.identity)
-      for {
-        ref <- reference
-        facts <- receipt.sbt
-        excerpt <- WorkflowSbtCapture.excerptC(core, ref, facts, range).toOption
-        text <- excerpt.text
-      } yield text
-    }
-    val managedRef = selected.toVector.flatMap(_managed_occurrences).filter(ref =>
-      ref.intent.ownerContext.session.value == owner.session && ref.intent.ownerContext.candidateTree.value == owner.tree &&
-        ref.intent.ownerContext.check == range.check && range.executionId.forall(_ == ref.intent.executionId)) match {
-      case Vector(ref) => Some(ref)
-      case _ => None
-    }
-    val managed = managedRef.flatMap(ref => WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten)
-    val capture = legacySelected.filter(_.externalCapture.isEmpty)
-      .flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
-      .map(process => if (range.stream == "stdout") process.stdout else process.stderr)
-    val text = managed.orElse(external).orElse(capture.flatMap(captureRange(_, range.firstLine, range.lastLine)))
-      .orElse(if (capture.nonEmpty || selected.exists(r => r.externalCapture.nonEmpty || r.managedSbt.nonEmpty)) None
-        else legacySelected.flatMap { receipt =>
-          val legacy = if (range.stream == "stdout") receipt.stdout else receipt.stderr
-          Option(legacy).filter(_.nonEmpty).flatMap { value =>
-            val lines = value.linesIterator.drop(range.firstLine - 1).take(range.lastLine - range.firstLine + 1).toVector
-            Option.when(lines.size == range.lastLine - range.firstLine + 1)(lines.mkString("\n")).filter(_.nonEmpty)
-          }
-        }).filter(_.getBytes(UTF_8).length <= maximumExcerptBytes)
+    val subject = WorkflowValidationOutput.Subject(owner.session, owner.tree, None, WorkflowValidationOutput.Scope.IssuedWork)
+    val selected = Option.when(range.validationReceipt.forall(_ == owner.validation))(
+      WorkflowValidationOutput.selectC(subject, checks, WorkflowValidationOutput.Selector(range.check, range.executionId))
+    ).flatMap(_.toOption)
+    val managed = selected.collect { case WorkflowValidationOutput.Selected.Managed(ref) => ref }
+    val text = selected.flatMap {
+      case WorkflowValidationOutput.Selected.Managed(ref) =>
+        WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten
+      case WorkflowValidationOutput.Selected.External(reference, facts) =>
+        WorkflowSbtCapture.excerptC(core, reference, facts, range).toOption.flatMap(_.text)
+      case WorkflowValidationOutput.Selected.Inline(process) =>
+        val capture = if (range.stream == "stdout") process.stdout else process.stderr
+        captureRange(capture, range.firstLine, range.lastLine)
+      case WorkflowValidationOutput.Selected.Legacy(stdout, stderr) =>
+        val legacy = if (range.stream == "stdout") stdout else stderr
+        Option(legacy).filter(_.nonEmpty).flatMap { value =>
+          val lines = value.linesIterator.drop(range.firstLine - 1).take(range.lastLine - range.firstLine + 1).toVector
+          Option.when(lines.size == range.lastLine - range.firstLine + 1)(lines.mkString("\n")).filter(_.nonEmpty)
+        }
+    }.filter(_.getBytes(UTF_8).length <= maximumExcerptBytes)
+    val legacy = selected.exists { case WorkflowValidationOutput.Selected.Legacy(_, _) => true; case _ => false }
     val fields = Json.obj("status" -> (if (text.nonEmpty) "available" else "unavailable").asJson,
       "sessionId" -> owner.session.asJson, "candidateTree" -> owner.tree.asJson,
       "validationReceipt" -> owner.validation.asJson, "receiptRevision" -> owner.revision.asJson,
       "check" -> range.check.asJson, "stream" -> range.stream.asJson,
       "firstLine" -> range.firstLine.asJson, "lastLine" -> range.lastLine.asJson)
-    val identified = managedRef.fold(fields)(ref => fields.mapObject(_.add("executionId", ref.intent.executionId.value.asJson)))
+    val identified = managed.fold(fields)(ref => fields.mapObject(_.add("executionId", ref.intent.executionId.value.asJson)))
     val result = text.fold(identified)(value => identified.mapObject(_.add("text", value.asJson)
-      .add("completeness", (if (capture.nonEmpty || external.nonEmpty || managed.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
+      .add("completeness", (if (legacy) "legacy-text-range" else "complete-capture-range").asJson)))
     Consequence.success(GoalPhaseNativeMetadata.record(result))
   }
 }

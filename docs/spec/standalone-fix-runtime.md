@@ -100,9 +100,12 @@ not executed, with no invented zero or PASS count.
 
 ### Read retained validation output
 
-Use the `state` reference in `retained_materials` from the desired
-StandaloneFix result. For a validation-only stop at Human, the reference is
-available before any review or repair is issued. Pass it unchanged as `input`:
+Use the exact reference in `retained_materials` from the desired validation
+result. StandaloneFix, GoalTask and DelegateTask use the `state` reference.
+GoalPhase uses `validation` for its Step or Phase, and RepositorySync uses
+`validation` for its Purpose or integration candidate. A validation-only
+StandaloneFix stop at Human can be read before review or repair is issued.
+Pass the reference unchanged as `input`:
 
 ```sh
 sm-workflow org.simplemodeling.textus.SmWorkflow.WorkflowRetainedWorkService.readWorkflowRetainedSnapshot \
@@ -117,18 +120,23 @@ the selected file's size to its terminal record. sm-workflow compares the
 returned byte count to the requested slice of the saved receipt. The
 `material` contains `check`, `stream`, `offset`,
 `retainedBytes`, `returnedBytes` and `contentBase64` (snake case in CLI JSON).
+If the check name identifies multiple executions, specify `executionId` from
+the retained check evidence to select the exact execution. The ID selects an
+occurrence within the authorized snapshot.
 Offsets count bytes from zero. Read at most 1,048,576 bytes at a time. Decode
 and join byte slices before interpreting UTF-8 if a character crosses the
 requested boundary. A read at EOF returns an empty slice after checking the
 selected file. An offset past EOF is invalid. Missing, incomplete or
-contradictory captures return a reason without output bytes. Historical snapshots
-without a managed capture still support the original read with no `outputRange`.
+contradictory captures return a reason without output bytes. Historical typed
+inline and external captures can also supply a byte range when complete.
+External artifacts still use their original verification. The original read
+with no `outputRange` remains available for historical snapshots.
 
 The existing managed diagnostics and review excerpts use the same typed range
 reader. Their authorization and line-based response remain tied to their
-original work and review references. The byte-range view accepts StandaloneFix
-bounded-state references. Reading output does not change the Session or authorize
-a retry.
+original work and review references. The byte-range view uses validation owned
+by the selected snapshot. Reading output does not change the Session or
+authorize a retry.
 
 ## Assessment and completion
 

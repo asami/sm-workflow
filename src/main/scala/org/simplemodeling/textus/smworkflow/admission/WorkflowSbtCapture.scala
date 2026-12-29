@@ -218,6 +218,24 @@ private[smworkflow] object WorkflowSbtCapture {
       Consequence.unit else Consequence.stateConflict("External capture is malformed, noncanonical or contradictory")
   } yield process
 
+  /** Legacy encoded artifacts use their existing owner File verification. */
+  private[admission] def rangeC(core: ActionCall.Core, reference: ExternalReference,
+    facts: WorkflowSbtValidation.Facts, stream: ProcessExecutionStream,
+    offset: Long, length: Int): Consequence[WorkflowProcessOutput.Slice] = {
+    val stdout = stream == ProcessExecutionStream.Stdout
+    val retained = if (stdout) reference.stdoutBytes else reference.stderrBytes
+    for {
+      count <- WorkflowProcessOutput.sliceSizeC(retained, offset, length)
+      _ <- WorkflowProcessOutput.requireCompleteC(reference.termination, reference.stdoutTruncated || reference.stderrTruncated)
+      bytes <- _read_verified_c(core, reference, reference.association, ResourceReadLimits(maximumArtifactBytes), None)
+      result <- WorkflowSbtExcerpt.range(bytes, reference, facts, stdout, offset.toInt, count) match {
+        case Some(selected) => Consequence.success(WorkflowProcessOutput.Slice(retained, selected))
+        case None => _decode_artifact_c(bytes, reference, reference.association, facts)
+          .flatMap(process => WorkflowProcessOutput.inlineRangeC(if (stdout) process.stdout else process.stderr, offset, length))
+      }
+    } yield result
+  }
+
   private[admission] final case class Excerpt(text: Option[String], encodedBytesRead: Long,
     decodedBytesScanned: Long, returnedBytes: Int, legacyHydration: Boolean)
 
