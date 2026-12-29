@@ -33,6 +33,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   private val _format_provider = Tool.capability
   private val _lint_provider = "sm-workflow-scalafix-preview"
   private val _source_limit = 1048576
+  private val _inspection = "ordered-candidate:inspection"
   private val _tool_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafix-imports|scalafmt):[0-9]+:apply)-result".r
   private val _preview_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafix-imports|scalafmt):[0-9]+:preview)-result".r
   private val _zero_batch_result = "ordered-candidate:(scala-cleanup:(?:scalafix|scalafmt):zero-batch)-result".r
@@ -54,7 +55,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   /** Whether the inspection stopped inside its cleanup. A finished cleanup that is followed by the first source-history
     * effect does not count: the source-history owner then knows the stopped effect and its recovery. */
   def stoppedInside(original: InstanceRecord, current: InstanceRecord): Boolean = {
-    val causes = current.history.drop(original.history.size).map(_.causation.value)
+    val causes = _own_inspection(current.history.drop(original.history.size).map(_.causation.value))
     val following = causes.drop(causes.indexWhere(_is_cleanup))
     causes.exists(_is_cleanup) && !(_finished_steps(following).exists(size =>
       following.lift(size).contains("ordered-candidate:source-history-intent-0") && !following.drop(size).exists(_is_cleanup)))
@@ -68,6 +69,12 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       case Some(size) => GoalPhaseNativeHistory.prefixC(current, following(size - 1).revision)
       case None => F.invalid("Scala cleanup has a step without its result")
     }
+  }
+
+  /** The records up to the next inspection. A later inspection has its own cleanup, which says nothing about this one. */
+  private def _own_inspection(causes: Vector[String]): Vector[String] = {
+    val next = causes.indexOf(_inspection, causes.indexOf(_inspection) + 1)
+    if (next < 0) causes else causes.take(next)
   }
 
   private def _is_cleanup(cause: String): Boolean = cause.startsWith("ordered-candidate:scala-cleanup:")

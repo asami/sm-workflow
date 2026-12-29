@@ -71,6 +71,21 @@ final class GoalPhaseSourceHistoryAfterCleanupSpec extends AnyWordSpec with Nati
       })
     }
 
+    "keep its owner when later inspections have cleanups of their own" in {
+      _hold(Prop.forAll(_cleanup.suchThat(_.nonEmpty), _cleanup, Gen.oneOf(true, false)) { (cleanup, later, finished) =>
+        Given("an inspection that stopped at its source history, a recovery, and a later inspection with a cleanup")
+        val recovery = Vector("ordered-source-history-automatic:selected", _prefix + "inspection", _prefix + "source-history-intent-0",
+          _prefix + "source-history-result-0", _prefix + "candidate", "ordered-submit:repair", _prefix + "inspection")
+        val first = if (finished) cleanup else cleanup.dropRight(1)
+        val current = _after((first :+ _history) ++ recovery ++ later :+ _history)
+        When("the owner of the first stopped effect is sought")
+        val inside = C.stoppedInside(_source, current)
+        Then("only the cleanup of the first inspection decides")
+        inside shouldBe !finished
+        true
+      })
+    }
+
     "stay with a cleanup that ran after the source history" in {
       Given("a formatter step that has no result, after a source-history effect")
       val current = _after(Vector(_prefix + _steps.head + "intent", _prefix + _steps.head + "result", _history,
