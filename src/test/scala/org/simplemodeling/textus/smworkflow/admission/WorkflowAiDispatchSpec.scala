@@ -83,6 +83,62 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
   }
 
   "The shared AI encoding boundary" should {
+    "send the issued review purpose and matching class on the original request and its continuation" in {
+      Given("independent Step, focused, and Phase review requests for the same candidate")
+      import WorkflowAiThinkingPolicy.{ExecutionClass, ReviewPurpose, ReviewRouting, nativeReviewRouting, reviewRouting}
+      given ExecutionContext = ExecutionContext.create()
+      val initial = GenericWork(scope.copy(kind = WorkKind.ReviewStep, purpose = "Check the issued implementation"),
+        "continuation:classified", Record.dataAuto("type" -> "object"), None, "standard-work", 1000L, 0L, 1024, 4096,
+        phaseRoutingCapability = Some(phaseRoutingCapability), workKind = Some(WorkKind.IndependentReview))
+      val cases = Vector(
+        nativeReviewRouting(WorkKind.ReviewStep) -> ("implementation", "standard-work"),
+        reviewRouting(ReviewPurpose.FocusedRereview) -> ("focused-rereview", "standard-work"),
+        nativeReviewRouting(WorkKind.ReviewPhase, Some("standard-work")) -> ("integration", "advanced-thinking"),
+        nativeReviewRouting(WorkKind.ReviewStep, Some("deep-thinking")) -> ("implementation", "deep-thinking"))
+      var wires = Vector.empty[io.circe.HCursor]
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          wires :+= wire
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> wire.get[String]("id").toOption.get,
+            "ai.task.thinking_model" -> "independent-technical-review", "ai.task.disposition" -> "unavailable",
+            "ai.task.reason" -> "fixture")))
+        }
+      }
+
+      When("the selected runner receives the classified work and a fresh exchange of that same work")
+      cases.foreach { (routing, _) =>
+        val work = initial.withReviewRouting(routing, supported = true)
+        Vector(work, work.again("classified:correction")).foreach { next =>
+          next.scope.purpose shouldBe initial.scope.purpose
+          val intent = _retained_work_c(next, Some(ThinkingModel.IndependentTechnicalReview)).toOption.get
+          dispatchC(runner, intent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe true
+        }
+      }
+      val legacy = initial.withReviewRouting(cases.head._1, supported = false)
+      val legacyintent = _retained_work_c(legacy, Some(ThinkingModel.IndependentTechnicalReview)).toOption.get
+      dispatchC(runner, legacyintent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe true
+
+      Then("the wire preserves independent review, excludes a second Claude owner and carries the same class twice")
+      wires.init.zip(cases.flatMap(value => Vector(value._2, value._2))).foreach { (wire, expected) =>
+        wire.get[String]("workKind") shouldBe Right("independent-review")
+        wire.get[String]("workPurpose") shouldBe Right(expected._1)
+        wire.get[String]("executionClass") shouldBe Right(expected._2)
+        wire.get[String]("reasoning") shouldBe Right(expected._2)
+        wire.get[Boolean]("independenceRequired") shouldBe Right(true)
+        wire.get[Boolean]("claudeAllowed") shouldBe Right(false)
+      }
+      wires.last.downField("workPurpose").focus shouldBe None
+      wires.last.downField("claudeAllowed").focus shouldBe None
+      cases.head._1.forIntegration.executionClass shouldBe ExecutionClass.AdvancedThinking
+      cases.last._1.forIntegration.executionClass shouldBe ExecutionClass.DeepThinking
+      val invalid = initial.withReviewRouting(ReviewRouting(ReviewPurpose.Integration, ExecutionClass.StandardWork), supported = true)
+      _retained_work_c(invalid, Some(ThinkingModel.IndependentTechnicalReview)).isSuccess shouldBe false
+    }
+
     "bind the explicit verified-free policy to the producer response" in {
       given ExecutionContext = ExecutionContext.create()
       val request = GenericWork(scope, "continuation:free", Record.dataAuto("type" -> "object"), None,

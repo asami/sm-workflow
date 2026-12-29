@@ -171,6 +171,14 @@ private[smworkflow] object WorkflowAiDispatch {
   def selectedSupportsContinuation(core: ActionCall.Core, runner: AiRunner): Boolean =
     _selected_socket(core, runner).exists(supportsContinuation(_, runner))
 
+  val reviewRoutingCapability = "textus-ai.work-routing.v1"
+
+  def selectedSupportsReviewRouting(core: ActionCall.Core, runner: AiRunner): Boolean =
+    _selected_socket(core, runner).exists { socket =>
+      val members = socket.spiMembers.filter(member => member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef])
+      members.size == 1 && members.head.metadata.capabilities.contains(reviewRoutingCapability)
+    }
+
   /** Whether the selected service asks the workflow about each answer before it chooses the next route. */
   private[admission] def supportsEvaluation(socket: AiRunnerSocketSet, runner: AiRunner): Boolean = {
     val members = socket.spiMembers.filter(member => member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef])
@@ -288,12 +296,12 @@ private[smworkflow] object WorkflowAiDispatch {
   def typedRunner(core: org.goldenport.cncf.action.ActionCall.Core): Option[(AiRunner, Boolean)] =
     selectTypedRunner(core).toOption
 
-  /** Only the ordinary synthetic included-review preference can be relaxed;
-    * stronger execution classes and explicit selections retain their model. */
-  def phaseRequestedModel(decision: Decision): Option[String] =
+  /** The producer selects the model for a classified included review. Explicit
+    * model requirements and the existing legacy preference retain their meaning. */
+  def phaseRequestedModel(decision: Decision, classified: Boolean = false): Option[String] =
     if (decision != null && decision.model == "gpt-6-astra" &&
       decision.reason == "Included bounded review capability verified; allowance remains provider-owned" &&
-      decision.executionClass.exists(Set("simple-work", "simple-thinking", "standard-work"))) None
+      (classified || decision.executionClass.exists(Set("simple-work", "simple-thinking", "standard-work")))) None
     else Option(decision).map(_.model)
 
   final case class Scope(identity: String, kind: WorkKind, purpose: String, candidate: Option[String],
@@ -377,7 +385,10 @@ private[smworkflow] object WorkflowAiDispatch {
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
-    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None) {
+    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None,
+    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting] = None) {
+    def withReviewRouting(routing: WorkflowAiThinkingPolicy.ReviewRouting, supported: Boolean): GenericWork =
+      copy(reasoning = routing.executionClass.wire, reviewRouting = Option.when(supported)(routing))
     /** The same work as a new complete request. textus-ai-core owns the order of the routes. */
     def again(identity: String): GenericWork = copy(scope = scope.copy(identity = identity), continuationExchange = None)
   }
@@ -551,7 +562,8 @@ private[smworkflow] object WorkflowAiDispatch {
     contextAccess: ContextAccess, kind: Option[WorkKind], capabilities: Vector[CapabilityId],
     tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
     legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange],
-    verifiedFreeOnly: Boolean, callerRole: Option[String])
+    verifiedFreeOnly: Boolean, callerRole: Option[String],
+    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting])
 
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
@@ -566,6 +578,10 @@ private[smworkflow] object WorkflowAiDispatch {
           work.contextAccess == ContextAccess.CallerLocal.wire && thinking.nonEmpty && work.caller.isEmpty &&
           work.requestedModel.isEmpty && !diagnostic) &&
         work.phaseRoutingCapability != null && work.workKind != null && work.continuationExchange != null &&
+        work.reviewRouting != null && work.reviewRouting.forall(value => value != null && value.valid &&
+          work.workKind.contains(WorkKind.IndependentReview) && work.scope.kind.isReview &&
+          work.reasoning == value.executionClass.wire && work.phaseRoutingCapability.nonEmpty &&
+          work.contextAccess == ContextAccess.SuppliedContent.wire && !diagnostic) &&
         (!work.verifiedFreeOnly || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty && !diagnostic)) &&
         (work.continuationExchange.isEmpty || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty)) &&
         work.continuationExchange.forall(_.matches(work.workIdentity, work.scope.identity)) &&
@@ -593,7 +609,8 @@ private[smworkflow] object WorkflowAiDispatch {
         legacyModel = work.requestedModel.map(ModelId.apply),
         legacyReasoning = ReasoningClass(work.reasoning),
         caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort))),
-        continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly, callerRole = work.callerRole))
+        continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly, callerRole = work.callerRole,
+        reviewRouting = work.reviewRouting))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
   private[admission] val preparationNoSendCode = "ai.task.generic.preparation.no-send"
@@ -818,11 +835,15 @@ private[smworkflow] object WorkflowAiDispatch {
       "callerEligible" -> (intent.caller.nonEmpty || intent.callerRole.nonEmpty).asJson) ++
       intent.callerRole.map(role => "callerRole" -> role.asJson) ++
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
+      intent.reviewRouting.toVector.flatMap(value => Vector(
+        "workPurpose" -> value.purpose.wire.asJson, "executionClass" -> value.executionClass.wire.asJson,
+        "independenceRequired" -> Json.True, "claudeAllowed" -> Json.False)) ++
       target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
       Option.when(intent.verifiedFreeOnly)("routingPolicy" -> "verified-free-v1".asJson) ++
       intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
       (thinking match {
-        case Some(value) => Vector("thinkingModel" -> value.wire.asJson)
+        case Some(value) => Vector("thinkingModel" -> value.wire.asJson) ++
+          intent.legacyModel.toVector.filter(_ => intent.reviewRouting.nonEmpty).map(model => "requestedModel" -> model.wire.asJson)
         case None => intent.legacyModel.toVector.map(value => "requestedModel" -> value.wire.asJson) ++
           intent.caller.toVector.flatMap(value => Vector("callerModel" -> value.model.wire.asJson, "callerEffort" -> value.effort.wire.asJson))
       })
@@ -856,7 +877,12 @@ private[smworkflow] object WorkflowAiDispatch {
         metadata.get("ai.task.thinking_model") == thinking.map(_.wire) &&
         metadata.get("ai.task.caller_role") == intent.callerRole &&
         (!intent.verifiedFreeOnly || metadata.get("ai.task.routing_policy").contains("verified-free-v1")) &&
-        target.forall(value => metadata.get("ai.task.diagnostic_target").contains(value.wire))
+        target.forall(value => metadata.get("ai.task.diagnostic_target").contains(value.wire)) &&
+        (!answered || intent.reviewRouting.forall(value =>
+          metadata.get("ai.task.work_kind").contains(WorkKind.IndependentReview.wire) &&
+          metadata.get("ai.task.work_purpose").contains(value.purpose.wire) &&
+          metadata.get("ai.task.execution_class").contains(value.executionClass.wire) &&
+          metadata.get("ai.task.independence_required").contains("true")))
       val structured = (api, metadata.get("ai.task.api_result")) match {
         case (None, None) => true
         case (Some(_), Some(raw)) =>

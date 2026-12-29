@@ -124,7 +124,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None,
     claudeProgram: Option[String] = None, groupedVerifiedFree: Option[Boolean] = None,
     verifiedFreePolicy: Option[Boolean] = None, prepaidRouting: Option[Boolean] = None,
-    selectedEvidence: Option[Boolean] = None) {
+    selectedEvidence: Option[Boolean] = None,
+    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting] = None) {
     /** An attempt that was retained before evidence was selected keeps its complete package. */
     def selectsEvidence: Boolean = selectedEvidence.contains(true)
     def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
@@ -146,11 +147,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       session == other.session && kind == other.kind && step == other.step && plan == other.plan &&
         phase == other.phase && repository == other.repository && generation == other.generation &&
         candidate == other.candidate && checksReceipt == other.checksReceipt && origin == other.origin &&
-        intervening == other.intervening
+        intervening == other.intervening && reviewRouting == other.reviewRouting
   }
   object Binding {
     given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
-      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting", "selectedEvidence").foldLeft(fields)((current, key) =>
+      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting", "selectedEvidence", "reviewRouting").foldLeft(fields)((current, key) =>
         if (current(key).contains(Json.Null)) current.remove(key) else current))
     given Decoder[Binding] = deriveDecoder
   }
@@ -993,6 +994,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     Consequence[Binding] = for {
     candidate <- input.candidate.map(Consequence.success).getOrElse(F.invalid("review candidate is missing"))
     checks <- input.checksReceipt.map(Consequence.success).getOrElse(F.invalid("review check receipt is missing"))
+    kind <- WorkflowAiThinkingPolicy.WorkKind.readC(input.kind)
     selected = order.requirement.disposition.filter(d => d.placement == ExecutionPlacement.Delegated &&
       d.independence == ExecutionIndependence.Required)
     binding = Binding(input.instanceIdentity, original.revision.value, input.kind, input.stepIdentity,
@@ -1001,7 +1003,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       _attempt(input.instanceIdentity, original.revision.value), order.request.continuationId.value,
       order.request.expectedRevision.value.toLong, selected.map(_.originContextIdentity), input.operatingProfile,
       input.review.flatMap(_.intervening),
-      Option.when(order.request.expectedRevision.value.toLong == original.revision.value + 5)(2))
+      Option.when(order.request.expectedRevision.value.toLong == original.revision.value + 5)(2),
+      reviewRouting = Some(WorkflowAiThinkingPolicy.nativeReviewRouting(kind,
+        input.operatingProfile.flatMap(_.dispatchDecision).flatMap(_.executionClass))))
     _ <- if (_valid_binding(binding) && binding.session == original.identity.value && binding.matches(input))
       Consequence.unit else F.invalid("review attempt crosses its anticipated WorkOrder")
   } yield binding
@@ -1789,6 +1793,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       binding.verifiedFreePolicy != null && binding.verifiedFreePolicy.forall(identity) &&
       binding.prepaidRouting != null && binding.prepaidRouting.forall(identity) &&
       binding.selectedEvidence != null && binding.selectedEvidence.forall(identity) &&
+      binding.reviewRouting != null && binding.reviewRouting.forall(value => value.valid &&
+        value.purpose == (if (binding.kind == "ReviewPhase") WorkflowAiThinkingPolicy.ReviewPurpose.Integration
+          else WorkflowAiThinkingPolicy.ReviewPurpose.Implementation)) &&
       (!binding.usesPrepaidRouting || (binding.groupedVerifiedFree.isEmpty && binding.verifiedFreePolicy.isEmpty &&
         binding.dailyOnly.isEmpty)) &&
       binding.claudeProgram.forall(_.matches("[a-z][a-z0-9-]{0,63}")) &&

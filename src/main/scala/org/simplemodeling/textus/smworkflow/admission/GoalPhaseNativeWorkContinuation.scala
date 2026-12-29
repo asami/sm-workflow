@@ -7901,7 +7901,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _review_retry_prepaid(cursor, None)
         else Option.when(!codexonly && selection.toOption.exists(_._2) && WorkflowAiDispatch.ordinaryPhasePrepaid(core))(true)
       evidenceenabled <- GoalPhaseApiReview.evidenceSelectionC(core)
+      originalreview = cursor.reissuedUnknownReview.orElse(cursor.dailyReviewRetry)
       unselectedBinding = initialBinding.copy(prepaidRouting = prepaid,
+        reviewRouting = originalreview.fold(initialBinding.reviewRouting)(_.value.binding.reviewRouting),
         selectedEvidence = Option.when(evidenceenabled)(true))
       _ <- if (unselectedBinding.usesPrepaidRouting && !selection.toOption.exists(_._2))
         Consequence.configurationInvalid("Retained prepaid native review requires the typed phase provider runner")
@@ -8136,7 +8138,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     /** One review package with all that its rounds need. */
     private final case class ReviewSend(packet: String, limit: Int, requireAcceptance: Boolean, criteria: Vector[String],
-      prepared: Option[ReviewEvidenceSelection.Prepared], correction: Option[String] = None) {
+      prepared: Option[ReviewEvidenceSelection.Prepared], correction: Option[String] = None, integration: Boolean = false) {
       def prompt(change: Option[String] = None): Option[String] =
         GoalPhaseApiReview.nativeReviewPrompt(packet, limit, change.orElse(correction)).toOption.map(_._1)
       def resolvable(id: String): Boolean = prepared.exists(value => GoalPhaseBoundedContext.resolvable(value.request, id))
@@ -8155,7 +8157,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val continuation = exchange(attempt)
         val outcome = send.prompt(change).fold(NativeReviewAttempt.skipped("followup-input-limit-exceeded"))(
           _invoke_native_review(binding.copy(attempt = attempt), _, send.requireAcceptance, send.criteria, send.packet, core, selection,
-            continuation, resolvable = send.resolvable, observe = record => returned = Some(record)))
+            continuation, resolvable = send.resolvable, observe = record => returned = Some(record), integration = send.integration))
         val correction = returned.filter(record => outcome.status == "terminated-failure" &&
           GoalPhaseApiReview.unusableRequest(send.packet, record)).map(GoalPhaseApiReview.requestCorrection(send.packet, _, send.resolvable))
         (suffix, outcome, continuation, correction)
@@ -8184,7 +8186,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Right(prompt) =>
           val observed = _invoke_native_review(binding.copy(attempt = binding.attempt + NativeReviewAttempt.followupSend), prompt,
             send.requireAcceptance, send.criteria, send.packet, core, selection, previous, material.toOption,
-            resolvable = send.resolvable, lastround = true)
+            resolvable = send.resolvable, lastround = true, integration = send.integration)
           if (observed.status == "context-request") NativeReviewAttempt.Outcome("terminated-failure",
             "review-context-incomplete", observed.receipt) else observed
       }
@@ -8260,7 +8262,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else review.joining(results).flatMap((text, prepared) => _send_(text, prepared).toRight("complete-review-package-unavailable")) match {
           case Left(reason) => GroupedRounds(base.mapObject(_.add("refused", io.circe.Json.fromString(reason))))
           case Right(send) => GroupedRounds(base.mapObject(_.add("joiningBytes",
-            io.circe.Json.fromInt(send.prompt().fold(0)(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)))), joining = Some(send))
+            io.circe.Json.fromInt(send.prompt().fold(0)(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)))),
+            joining = Some(send.copy(integration = true)))
         }
       }
     }
@@ -8271,22 +8274,28 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       criteria: Vector[String], packet: String, core: ActionCall.Core, selection: Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)],
       exchange: Option[WorkflowAiDispatch.ContinuationExchange] = None,
       retainedSource: Option[String] = None, resolvable: String => Boolean = _ => false,
-      observe: io.circe.Json => Unit = _ => (), lastround: Boolean = false): NativeReviewAttempt.Outcome =
+      observe: io.circe.Json => Unit = _ => (), lastround: Boolean = false, integration: Boolean = false): NativeReviewAttempt.Outcome =
       try selection match {
         case Right((runner, usingPhaseRunner)) =>
           val result = GoalPhaseApiReview.packageLimitC(core).flatMap(limit => WorkflowAiThinkingPolicy.WorkKind.readC(binding.kind).map(_ -> limit)).flatMap { (kind, limit) =>
             val fallback = binding.profile.flatMap(_.fallbackDecision).filter(d => !binding.managesProviderOrder && d.transport == "codex")
-            val scope = WorkflowAiDispatch.Scope(binding.attempt, kind, "Independent review", Some(binding.candidate.tree),
+            val routing = binding.reviewRouting.map(value => if (integration) value.forIntegration else value)
+            val supported = usingPhaseRunner && WorkflowAiDispatch.selectedSupportsReviewRouting(core, runner)
+            val purpose = io.circe.parser.parse(packet).toOption.flatMap(_.hcursor.get[String]("purpose").toOption)
+              .getOrElse("Independent review")
+            val scope = WorkflowAiDispatch.Scope(binding.attempt, kind, purpose, Some(binding.candidate.tree),
               Vector.empty, Vector(binding.checksReceipt), "GoalPhaseWorkResult")
-            val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, GoalPhaseApiReview.packageReviewSchema(packet),
+            val generic = WorkflowAiDispatch.GenericWork(scope, binding.continuation, GoalPhaseApiReview.packageReviewSchema(packet),
               fallback.flatMap(_.codexRoute),
               binding.profile.flatMap(_.dispatchDecision).flatMap(_.executionClass).getOrElse("standard-work"),
               WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
               binding.profile.flatMap(_.dispatchDecision).flatMap(decision =>
-                if (usingPhaseRunner) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model)),
+                if (usingPhaseRunner) WorkflowAiDispatch.phaseRequestedModel(decision, supported && routing.nonEmpty)
+                else Some(decision.model)),
               phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
               workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview), continuationExchange = exchange,
               verifiedFreeOnly = binding.verifiedFree)
+            val work = routing.fold(generic)(generic.withReviewRouting(_, supported))
             val judge = NativeReviewAttempt.judge(binding, NativeReviewAttempt.Expected(requireacceptance, Some(criteria),
               Some(packet), retainedSource, resolvable), lastround)
             WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt),

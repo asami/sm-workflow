@@ -48,6 +48,46 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
       io.circe.Decoder.decodeString.emap(fromWire), io.circe.Encoder.encodeString.contramap(_.wire))
   }
 
+  enum ExecutionClass(val wire: String) {
+    case SimpleWork extends ExecutionClass("simple-work")
+    case SimpleThinking extends ExecutionClass("simple-thinking")
+    case StandardWork extends ExecutionClass("standard-work")
+    case AdvancedThinking extends ExecutionClass("advanced-thinking")
+    case DeepThinking extends ExecutionClass("deep-thinking")
+  }
+
+  object ExecutionClass {
+    given io.circe.Codec[ExecutionClass] = io.circe.Codec.from(
+      io.circe.Decoder.decodeString.emap(value => values.find(_.wire == value).toRight("Unknown execution class")),
+      io.circe.Encoder.encodeString.contramap(_.wire))
+  }
+
+  enum ReviewPurpose(val wire: String, val minimum: ExecutionClass) {
+    case Implementation extends ReviewPurpose("implementation", ExecutionClass.StandardWork)
+    case FocusedRereview extends ReviewPurpose("focused-rereview", ExecutionClass.StandardWork)
+    case Integration extends ReviewPurpose("integration", ExecutionClass.AdvancedThinking)
+  }
+
+  object ReviewPurpose {
+    given io.circe.Codec[ReviewPurpose] = io.circe.Codec.from(
+      io.circe.Decoder.decodeString.emap(value => values.find(_.wire == value).toRight("Unknown review purpose")),
+      io.circe.Encoder.encodeString.contramap(_.wire))
+  }
+
+  /** Routing data for an already issued independent review. The workflow retains its own Claude lane. */
+  final case class ReviewRouting(purpose: ReviewPurpose, executionClass: ExecutionClass) derives io.circe.Codec.AsObject {
+    def valid: Boolean = purpose != null && executionClass != null && executionClass.ordinal >= purpose.minimum.ordinal
+    def forIntegration: ReviewRouting = reviewRouting(ReviewPurpose.Integration, Some(executionClass.wire))
+  }
+
+  def reviewRouting(purpose: ReviewPurpose, issuedClass: Option[String] = None): ReviewRouting = {
+    val captured = issuedClass.flatMap(value => ExecutionClass.values.find(_.wire == value))
+    ReviewRouting(purpose, captured.filter(_.ordinal >= purpose.minimum.ordinal).getOrElse(purpose.minimum))
+  }
+
+  def nativeReviewRouting(kind: WorkKind, issuedClass: Option[String] = None): ReviewRouting =
+    reviewRouting(if (kind == WorkKind.ReviewStep) ReviewPurpose.Implementation else ReviewPurpose.Integration, issuedClass)
+
   enum ThinkingModel(val wire: String) {
     case LightweightThinking extends ThinkingModel("lightweight-thinking")
     case StandardThinking extends ThinkingModel("standard-thinking")

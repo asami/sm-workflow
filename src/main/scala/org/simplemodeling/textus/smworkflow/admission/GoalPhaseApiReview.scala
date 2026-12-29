@@ -1025,12 +1025,15 @@ private[smworkflow] object GoalPhaseApiReview {
           continuation <- actual.issuedWorkContext.map(_.continuationId).map(Consequence.success)
             .getOrElse(Consequence.stateConflict("review continuation absent"))
           limit <- packageLimitC(selected)
+          issuedclass = actual.work.flatMap(_.operatingProfile).flatMap(_.toJsonStringC.toOption)
+            .flatMap(io.circe.parser.decode[GoalPhaseOperatingProfiles.Capture](_).toOption)
+            .flatMap(_.dispatchDecision).flatMap(_.executionClass)
           reference <- NativeWorkflowResourceInput.referenceC(input.packageResource).flatMap { ref =>
             if ("file".equals(ref.scheme)) Consequence.success(ref)
             else Consequence.stateConflict("API review package requires a local file URI")
           }
           result <- acquireAndReviewC(selected.executionContext, reference, limit, actual, input, continuation,
-            text => runTypedReviewC(selected, input, continuation, text, limit))
+            text => runTypedReviewC(selected, input, continuation, text, limit, issuedclass))
         } yield NativeWorkflowOperationOutput.response(result)
       }
       }
@@ -1039,7 +1042,8 @@ private[smworkflow] object GoalPhaseApiReview {
   /** The supplied package has already been matched to the issued independent
     * review. The public operation has no authority to select a legacy runner. */
   private[admission] def runTypedReviewC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput,
-    continuation: String, packageJson: String, limit: Int): Consequence[V.GoalPhaseApiReviewResult] = {
+    continuation: String, packageJson: String, limit: Int,
+    issuedClass: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, reason: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, reason, None)
     val packetjson = io.circe.parser.parse(packageJson).toOption
@@ -1053,15 +1057,23 @@ private[smworkflow] object GoalPhaseApiReview {
       checks <- packet.hcursor.get[String]("checksReceipt").toOption
     } yield WorkflowAiDispatch.Scope(input.attemptIdentity, kind, purpose, Some(tree),
       Vector(contract.noSpaces), Vector(checks), "GoalPhaseWorkResult")
+    val runnerselection = WorkflowAiDispatch.selectTypedRunner(core)
+    def _work_(scope: WorkflowAiDispatch.Scope, schema: Record): WorkflowAiDispatch.GenericWork = {
+      val phase = runnerselection.exists(_._2)
+      val supported = runnerselection.exists { case (runner, phase) =>
+        phase && WorkflowAiDispatch.selectedSupportsReviewRouting(core, runner)
+      }
+      val routing = WorkflowAiThinkingPolicy.nativeReviewRouting(scope.kind, issuedClass)
+      WorkflowAiDispatch.GenericWork(scope, continuation, schema, None,
+        routing.executionClass.wire, WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
+        phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
+        workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
+        .withReviewRouting(routing, supported)
+    }
     // Resolve the standard or configured thinking model before finalizing the packet.
     scope match {
       case Some(value) =>
-        val phase = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2)
-        val selection = WorkflowAiDispatch.GenericWork(value, continuation, includedReviewSchema, None,
-          "standard-work", WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
-          phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
-          workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
-        WorkflowAiThinkingPolicy._select_c(core, selection) match {
+        WorkflowAiThinkingPolicy._select_c(core, _work_(value, includedReviewSchema)) match {
           case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
           case Consequence.Success(_) => ()
         }
@@ -1069,20 +1081,16 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     scope.flatMap(value => WorkflowAiDispatch.finalizeNativeReview(value, packageJson, limit).toOption) match {
       case None => Consequence.success(_result_("DECLINED", "Review package cannot be encoded for its issued scope"))
-      case Some(encoded) => WorkflowAiDispatch.selectTypedRunner(core) match {
+      case Some(encoded) => runnerselection match {
         case Left(reason) => Consequence.success(_result_("UNAVAILABLE", reason.wire))
-        case Right((runner, phase)) =>
+        case Right((runner, _)) =>
           val packet = encoded.packet.noSpaces
           val (prompt, requireacceptance) = nativeReviewPrompt(packet, limit) match {
             case Left(bytes) => return Consequence.success(_result_("BLOCKED",
               s"Serialized review prompt of $bytes UTF-8 bytes exceeds the ${math.min(limit, maximum)}-byte limit before dispatch"))
             case Right(value) => value
           }
-          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation,
-            packageReviewSchema(packet), None,
-            "standard-work", WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
-            phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
-            workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
+          val work = _work_(encoded.scope, packageReviewSchema(packet))
           given ExecutionContext = core.executionContext
           def _provider_result_(record: Record, model: Option[String], facts: Map[String, String], receipt: Map[String, String]) =
             providerResult(input.attemptIdentity, continuation, record, model, facts, receipt,
