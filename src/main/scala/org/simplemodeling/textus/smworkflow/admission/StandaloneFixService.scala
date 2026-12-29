@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import cats.data.NonEmptyVector
 import io.circe.syntax.*
+import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.component.ComponentCreate
@@ -9,7 +10,7 @@ import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as _, *}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
-import org.goldenport.protocol.Request
+import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
 import org.goldenport.protocol.spec as spec
 import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
@@ -19,9 +20,32 @@ import GoalTaskRepairContinuation.given
 
 /** Ordinary public operations around the canonical CNCF continuation engine.
   * @since   Oct. 26, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object StandaloneFixService {
+  val diagnosticOperation = "resolveStandaloneFixDiagnosticInformation"
+
+  def isDiagnosticRequest(request: Request): Boolean =
+    request.service.contains("StandaloneFixService") && request.operation == diagnosticOperation
+
+  def inputForCallC(incoming: Request, call: ActionCall.Core): Consequence[V.GoalPhaseDiagnosticInformationInput] = {
+    final class Reader extends ProcedureActionCall {
+      val core = call
+      def readC: Consequence[V.GoalPhaseDiagnosticInformationInput] = for {
+        source <- NativeWorkflowResourceInput.selectC[V.GoalPhaseDiagnosticInformationInput](incoming)
+        input <- NativeWorkflowResourceInput.readC(source, ref => read_resource_text(ref, Some(UTF_8)))
+      } yield input
+      def execute(): Consequence[OperationResponse] = N.invalid("Diagnostic input reader cannot execute an operation")
+    }
+    new Reader().readC
+  }
+
+  def requestForCallC(incoming: Request, call: ActionCall.Core): Consequence[Request] =
+    if (incoming.toRecord.getAny("inputResource").nonEmpty)
+      inputForCallC(incoming, call).map(input => incoming.copy(
+        properties = incoming.properties.filterNot(_.name == "inputResource") :+ Property("input", input.toRecord(), None)))
+    else Consequence.success(incoming)
+
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
     readers <- GoalPhaseNativeInputReadPolicy.bindC(creation.configuration, declaration)
     service <- bindC(creation, N.host(declaration), readers.selections)
@@ -222,19 +246,18 @@ private[smworkflow] object StandaloneFixService {
   private final class InformationOperation(h: N.Host, definition: DefinitionBinding) extends spec.OperationDefinition {
     val specification = NativeWorkflowDescriptionMetadata.operation(
       SmWorkflowComponent.StandaloneFixServiceService.ResolveStandaloneFixDiagnosticInformationOperation)
-    def createOperationRequest(incoming: Request): Consequence[OperationRequest] = for {
-      input <- NativeWorkflowOperationInput.valueC[V.GoalPhaseDiagnosticInformationInput](incoming, "input")
-    } yield new CommandAction {
+    def createOperationRequest(incoming: Request): Consequence[OperationRequest] = Consequence.success(new CommandAction {
       val request = incoming
       override def commandExecutionMode = CommandExecutionMode.Sync
       def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
         val core = c
         def execute(): Consequence[OperationResponse] = for {
+          input <- inputForCallC(incoming, core)
           context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(input.issuedWorkContext.runId))
           result <- StandaloneFixInformation.resolveC(h, definition, core.copy(executionContext = context), input)
         } yield NativeWorkflowOperationOutput.response(result)
       }
-    }
+    })
   }
 
   private def provided: GeneratedProvidedApiAbi.Definition = {

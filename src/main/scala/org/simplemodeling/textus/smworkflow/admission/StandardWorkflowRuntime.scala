@@ -17,8 +17,8 @@ import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.spec as spec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
-import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseDevelopmentReconstructionInput, GoalPhaseStartInput,
-  RepositorySyncStartInput, RepositorySyncValidationContinuationAdoptionInput}
+import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseDevelopmentReconstructionInput,
+  GoalPhaseDiagnosticInformationInput, GoalPhaseStartInput, RepositorySyncStartInput, RepositorySyncValidationContinuationAdoptionInput}
 
 /** Standard composition contains policies and logical destinations, never a
   * selected Phase or Plan. Read actual Start input or the retained native run
@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 27, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -891,6 +891,11 @@ private[smworkflow] object StandardWorkflowRuntime {
     else if (request.operation == "adoptGoalTaskValidationContinuation") GoalTaskValidationContinuation.inputForCallC(request, core).map(_.sessionId)
     else if (request.operation == "correctDelegateTaskScope") DelegateTaskScopeCorrection.inputForCallC(request, core).map(_.sessionId)
     else if (request.operation == "correctGoalTaskScope") GoalTaskScopeCorrection.inputForCallC(request, core).map(_.sessionId)
+    else if (StandaloneFixService.isDiagnosticRequest(request))
+      NativeWorkflowResourceInput.selectC[GoalPhaseDiagnosticInformationInput](request).flatMap {
+        case NativeWorkflowResourceInput.Inline(input) => Consequence.success(input.issuedWorkContext.runId)
+        case NativeWorkflowResourceInput.Resource(_) => invalid("Standalone diagnostic routing requires its resolved input")
+      }
     else if (request.toRecord.getAny("inputResource").nonEmpty)
       _resource_session_c(request, core)
     else NativeWorkflowOperationInput.optionalTextC(request, "sessionId").flatMap {

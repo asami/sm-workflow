@@ -15385,7 +15385,7 @@ StandaloneFixView
 
 ##### DESCRIPTION
 
-Resolve the shared finite reasoned NeedInformation batch for the exact pending standalone repair. Retained delivery is reused without rereading sources. The shared diagnostic DTO name is historical; no Phase or Step is created or required.
+Resolve the shared finite reasoned NeedInformation batch for the exact pending standalone repair. Retained delivery is reused without rereading sources. The shared diagnostic DTO name is historical; no Phase or Step is created or required. Supply exactly one of `input` or `inputResource`. The resource must be an authorized absolute local file URI containing the same diagnostic input as UTF-8 JSON.
 
 ##### TYPE
 
@@ -15401,7 +15401,8 @@ GoalPhaseDiagnosticInformationInput
 
 | name | type | multiplicity |
 |------+------|--------------|
-| input | GoalPhaseDiagnosticInformationInput | 1 |
+| input | GoalPhaseDiagnosticInformationInput | ? |
+| inputResource | string | ? |
 
 ##### OUTPUT
 

@@ -21,7 +21,7 @@ import S.given
   * SPECIFICATION-OWNED. Checks and local commits are real. No AI provider,
   * network, push or publication is used.
   * @since   Dec. 24, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -304,6 +304,41 @@ final class NativePhase17EntryPointsCliSpec extends AnyWordSpec with Matchers wi
       repairing.state.receipts.exists(receipt => receipt.stdout.contains("missing") || receipt.stderr.contains("missing") ||
         receipt.managedSbt.flatMap(_.diagnosis).exists(_.toString.contains("missing"))) shouldBe true
       host.lines("sbt-executions.txt") shouldBe 1
+
+      Given("a diagnostic history request containing the exact issued repair context")
+      val issued = repairing.issued.get
+      val diagnostic = V.GoalPhaseDiagnosticInformationInput(issued, "compiler-repair-history", Vector.empty, Vector.empty, None)
+      val resource = Vector("--inputResource", host.file("compiler-repair-history", diagnostic))
+      val inlineArguments = Vector("--input", _json(diagnostic))
+      def _diagnostic_call_(arguments: Vector[String]): F.Result =
+        host.call(Entry.Fix.service, StandaloneFixService.diagnosticOperation, arguments)
+
+      When("the packaged diagnostic operation receives the typed file or inline input")
+      val fromresource = _diagnostic_call_(resource)
+      val frominline = _diagnostic_call_(inlineArguments)
+      Then("both requests resolve history for the same issued repair without running validation")
+      withClue(fromresource.boundedDiagnostic) { fromresource.exitCode shouldBe 0 }
+      withClue(frominline.boundedDiagnostic) { frominline.exitCode shouldBe 0 }
+      val history = fromresource.business[V.GoalPhaseDiagnosticInformationResult]
+      history.status shouldBe "history"
+      history.requestIdentity shouldBe diagnostic.requestIdentity
+      history.issuedWorkContext.runId shouldBe session
+      history.issuedWorkContext.continuationId shouldBe issued.continuationId
+      history.issuedWorkContext.expectedRevision shouldBe issued.expectedRevision
+      _json(frominline.business[V.GoalPhaseDiagnosticInformationResult]) shouldBe _json(history)
+
+      When("the same operation receives an ambiguous input or a crossed work context")
+      val ambiguous = _diagnostic_call_(inlineArguments ++ resource)
+      val crossedrun = diagnostic.copy(issuedWorkContext = issued.copy(runId = session + "-other"))
+      val crossedwork = diagnostic.copy(issuedWorkContext = issued.copy(continuationId = issued.continuationId + "-other"))
+      val wrongrun = _diagnostic_call_(Vector("--inputResource", host.file("crossed-repair-run", crossedrun)))
+      val wrongwork = _diagnostic_call_(Vector("--inputResource", host.file("crossed-repair-work", crossedwork)))
+      Then("none can read the repair history or start another check")
+      ambiguous.exitCode should not be 0
+      wrongrun.exitCode should not be 0
+      wrongwork.exitCode should not be 0
+      host.lines("sbt-executions.txt") shouldBe 1
+
       When("the repair corrects the cause")
       _counter(host, compiles = true)
       host.submit(repairing, "repairer", "completed", Vector("count-lines" -> true))
@@ -316,6 +351,12 @@ final class NativePhase17EntryPointsCliSpec extends AnyWordSpec with Matchers wi
       host.lines("sbt-executions.txt") shouldBe 3
       host.head shouldBe base
       host.status shouldBe s"A  $_counter_path\nA  $_spec_path\n"
+
+      When("the original diagnostic file is submitted after the repair completes")
+      val closed = _diagnostic_call_(resource)
+      Then("the closed work is refused without starting another check")
+      closed.exitCode should not be 0
+      host.lines("sbt-executions.txt") shouldBe 3
     }
   }
 
