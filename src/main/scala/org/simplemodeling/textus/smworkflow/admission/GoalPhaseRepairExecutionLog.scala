@@ -362,10 +362,13 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
   final case class ProviderEvent(attempt: String, route: String, event: String,
     reason: String, disposition: String, details: Details)
 
+  /** The attempts hold the refused answers, and one answer can have 65,536 characters. */
+  private val _maximum_route_attempts_bytes = 1048576
+
   def providerEvents(raw: String): Vector[ProviderEvent] = {
     val entries = for {
-      stream <- Option(raw).filter(_.length <= 65536)
-      if stream.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 65536
+      stream <- Option(raw).filter(_.length <= _maximum_route_attempts_bytes)
+      if stream.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= _maximum_route_attempts_bytes
       json <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(stream).toOption
       cursor = json.hcursor
       if cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1")
@@ -403,14 +406,16 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     val status = _http_status(receipt)
     val expected = if (route == "local-ollama") "ollama" else "openai"
     val completed = disposition == "completed" && receipt.get[String]("ai.execution.provider").contains(expected)
-    val launched = _valid_http_request(receipt) || status.nonEmpty || completed
+    // A judged answer came from the route, so the route was launched.
+    val judged = _evaluation(item.downField("evaluation"))
+    val launched = _valid_http_request(receipt) || status.nonEmpty || completed || judged.nonEmpty
     val skipped = disposition == "declined" && (receipt.focus.isEmpty || inputlimit.nonEmpty)
     val reason = if (inputlimit.nonEmpty) "provider-input-size-limit"
-      else if (item.downField("evaluation").get[String]("disposition").contains("rejected")) "provider-answer-refused"
-      else if (item.downField("evaluation").get[String]("disposition").contains("failed")) "evaluation-failed"
+      else if (judged.exists(_.disposition == "rejected")) "provider-answer-refused"
+      else if (judged.exists(_.disposition == "failed")) "evaluation-failed"
       else item.get[String]("reason").toOption.map(value => providerReason(value, None)._1).getOrElse(disposition)
     val details = Details(inputlimit.map(_._1), inputlimit.map(_._2),
-      elapsedMillis = item.get[Long]("elapsed_millis").toOption.filter(_ >= 0), httpStatus = status, evaluation = _evaluation(item.downField("evaluation")))
+      elapsedMillis = item.get[Long]("elapsed_millis").toOption.filter(_ >= 0), httpStatus = status, evaluation = judged)
     def _event_(event: String, reason: String) = ProviderEvent(identity, route, event, reason, disposition, details)
     val decision = if (launched) Vector(_event_("selected", "provider-receipt-confirmed"),
       _event_("launched", "provider-receipt-confirmed"))
@@ -486,13 +491,23 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "unsupported-work-shape: provider execution cannot satisfy the assigned completion contract" -> "unsupported-work-shape",
     "unsupported-work-shape: no ordinary failed check or original review finding" -> "unsupported-work-shape")
 
+  /** What textus-ai-core says when an answer does not have the requested form. The names in it are not logged. */
+  private val _form_refusal =
+    """(?s)(?:.* )?missing required fields: .+|missing array field: .+|.+ must be an (?:object|array)|expected a Record value at .+, found null""".r
+
+  private def _reason_code(reason: String): String =
+    _reason_codes.getOrElse(reason,
+      if (_known_reasons(reason)) reason
+      else if (_form_refusal.matches(reason)) "provider-structured-result-contract-failed"
+      else "provider-reason-unclassified")
+
   private val _known_reasons = Set("runtime-api-route-not-selected", "independent-disposition-unavailable",
     "dependency-review-context-unavailable", "complete-review-package-unavailable", "complete-review-package-too-large",
     "runtime-scope-unavailable", "runtime-scope-or-policy-unavailable", "included-provider-result",
     "provider-declined", "provider-budget-blocked", "provider-terminal-failure", "provider-context-incomplete",
     "provider-preparation-not-dispatched",
     "followup-requested-ranges-missing", "followup-requested-ranges-invalid",
-    "followup-evidence-unavailable", "followup-first-usage-unavailable", "followup-range-round-exhausted",
+    "followup-not-required", "followup-evidence-unavailable", "followup-first-usage-unavailable", "followup-range-round-exhausted",
     "provider-timeout", "provider-http-timeout", "provider-timeout-before-dispatch", "provider-timeout-after-dispatch",
     "credit_balance_exhausted", "credit_balance_exhausted: local observation unavailable",
     "prepaid-credit-exhausted-until-next-utc-day",
@@ -525,6 +540,6 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     }}.nextOption()
     configuration.map(value => reason -> Details(providerConfiguration = Some(value)))
       .orElse(reviewsize.map(reason -> _)).orElse(packagesize.map("package-size-limit" -> _))
-      .getOrElse(_reason_codes.getOrElse(reason, if (_known_reasons(reason)) reason else "provider-reason-unclassified") -> Details())
+      .getOrElse(_reason_code(reason) -> Details())
   }
 }
