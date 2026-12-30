@@ -547,10 +547,14 @@ lazy val root: Project = project
     labelledFullTests := LabelledTests.select((Test / fullClasspath).value.files,
       (Test / classDirectory).value, version.value, "FULL", (Test / definedTests).value),
     Test / test / definedTests := labelledFullTests.value.map(_.definition),
-    preparePackagedTestCar := {
-      val car = cozyBuildCar.value
-      IO.write(target.value / "sm-workflow" / "packaged-test-car.txt", car.getCanonicalPath, java.nio.charset.StandardCharsets.UTF_8)
-    },
+    preparePackagedTestCar := Def.taskDyn {
+      // Development evidence and CAR packaging both produce the generated ABI.
+      cozyPrepareRuntime.value
+      Def.task {
+        val car = cozyBuildCar.value
+        IO.write(target.value / "sm-workflow" / "packaged-test-car.txt", car.getCanonicalPath, java.nio.charset.StandardCharsets.UTF_8)
+      }
+    }.value,
     prepareScalaToolFixture := {
       val format = (scalafmtToolFixture / Compile / dependencyClasspath).value.files
       val fixes = (scalafixToolFixture / Compile / dependencyClasspath).value.files
@@ -563,11 +567,10 @@ lazy val root: Project = project
     prepareFullTests := Def.taskDyn {
       val selected = labelledFullTests.value
       if (needsScalaToolFixture(selected)) Def.task {
-        cozyPrepareRuntime.value
         prepareTestArtifacts.value
         preparePackagedTestCar.value
         prepareScalaToolFixture.value
-      } else if (selected.exists(_.requiresPackagedCar)) Def.task { cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; () }
+      } else if (selected.exists(_.requiresPackagedCar)) Def.task { prepareTestArtifacts.value; preparePackagedTestCar.value; () }
       else if (selected.exists(_.requiresRuntime)) Def.task { cozyPrepareRuntime.value; prepareTestArtifacts.value; () }
       else Def.task { prepareTestArtifacts.value; () }
     }.value,
@@ -615,9 +618,9 @@ lazy val root: Project = project
           val done = Def.task { log.info("CNCF-ADMISSION-V1 completed") }
           val run = Def.sequential(runs :+ done)
           val prepared = if (needsScalaToolFixture(selected)) Def.taskDyn {
-            cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; prepareScalaToolFixture.value; run
+            prepareTestArtifacts.value; preparePackagedTestCar.value; prepareScalaToolFixture.value; run
           } else if (selected.exists(_.requiresPackagedCar)) Def.taskDyn {
-            cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; run
+            prepareTestArtifacts.value; preparePackagedTestCar.value; run
           } else if (selected.exists(_.requiresRuntime)) Def.taskDyn {
             cozyPrepareRuntime.value; prepareTestArtifacts.value; run
           } else Def.taskDyn { prepareTestArtifacts.value; run }
@@ -675,13 +678,11 @@ lazy val root: Project = project
             resultLogger.run(log, execution.value, "Test / labelledTestExecution")
           }
           val prepared = if (needsScalaToolFixture(selected)) Def.taskDyn {
-            cozyPrepareRuntime.value
             prepareTestArtifacts.value
             preparePackagedTestCar.value
             prepareScalaToolFixture.value
             runs
           } else if (selected.exists(_.requiresPackagedCar)) Def.taskDyn {
-            cozyPrepareRuntime.value
             prepareTestArtifacts.value
             preparePackagedTestCar.value
             runs

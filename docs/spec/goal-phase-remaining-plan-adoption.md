@@ -272,8 +272,9 @@ dependencies, every other Step, identity, Phase, repository, repair limit, closu
 policies, raw acceptance and all saved effective conditions and their sources
 remain exact. Ordinary `adoptRevisionC`, ordinary `adoptRemainingRevisionC` and
 Review continuation retain their separate guards. Acceptance additions cannot
-be mixed into inventory adoption. The current engineering use adds exactly
-`src/main/car/abi-manifest.json` in the same primary Component.
+be mixed into inventory adoption. The historical engineering case added exactly
+`src/main/car/abi-manifest.json` in the same primary Component. The current
+project generates its ABI from CML.
 
 R14. Additions are finite, unique, standard-valid literal relative paths.
 Duplicate, already owned/covered, traversal/root, wildcard, parent expansion and

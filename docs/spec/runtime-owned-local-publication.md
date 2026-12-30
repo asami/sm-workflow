@@ -15,6 +15,15 @@ JVM policy, deadlines, output bounds, termination and native sbt locking remain
 framework responsibilities. No application-specific main or process runner is
 added. Independent nonpublication development commands remain supported.
 
+For CML projects, CML is authoritative. Cozy derives
+`target/cozy/abi-manifest.json` from the current generated model metadata.
+Development runtime evidence references that path, and the packaged CAR
+carries the corresponding bytes at its root as `abi-manifest.json`. Missing
+current generation fails preparation. Non-CML projects can still use an
+authored ABI manifest. Ordinary packaged-test preparation completes
+`cozyPrepareRuntime` before `cozyBuildCar` because both tasks write the
+generated ABI.
+
 ## Host configuration
 
 The ordinary CNCF Component parameter `sm-workflow.local-publication` contains

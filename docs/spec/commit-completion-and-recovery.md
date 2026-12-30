@@ -107,9 +107,10 @@ repair counters. Inventory adoption consumes no product FIX cycle and refunds
 none. Duplicate adoption reuses the recorded outcome without duplicate effects.
 An outstanding genuinely new decision must not be silently superseded.
 
-The P67-T4 ABI manifest incident is the representative case: packaging the
-already authorized Task/FIX routes needs `src/main/car/abi-manifest.json` in the
-same Component. Qualify a necessary analogous addition without new Human input,
+In the representative P67-T4 ABI manifest incident, packaging the already
+authorized Task/FIX routes required `src/main/car/abi-manifest.json` in the same
+Component. The current project generates its ABI from CML. Qualify a
+necessary analogous addition without new Human input,
 including its actual selection/commit connection, and a contrasting uncovered
 operation that still requests Human. The current bounded inventory-adoption
 implementation requires fresh Human admission and is reuse material, not proof
