@@ -293,7 +293,7 @@ final class NativePhase17EntryPointsCliSpec extends AnyWordSpec with Matchers wi
       val input = V.StandaloneFixInput(_repository, "compiler-fix", "Count the lines of a text",
         NonEmptyVector.of(_counter_path, _spec_path), NonEmptyVector.of("compile", "test-only"),
         NonEmptyVector.one("count-lines"), NonEmptyVector.one(_reference("adopted-request")),
-        false, "code", "off", 10, None)
+        false, "code", "off", 10, None, compatibilityReview = None)
       host.prepare("prepareStandaloneFixStart", V.WorkflowStandaloneFixStartPreparationInput(host.file("input", input),
         "compiler-fix-selection", "participant", "ExplicitHuman", "compiler-fix-key", "entity:smworkflow.cli.goal_selection"))
       When("the request starts and its compilation fails")

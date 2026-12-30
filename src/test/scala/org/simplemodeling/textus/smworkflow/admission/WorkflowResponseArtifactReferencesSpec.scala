@@ -30,7 +30,7 @@ final class WorkflowResponseArtifactReferencesSpec extends AnyWordSpec with Give
       val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile))
       val input = V.StandaloneFixInput("sm-workflow", "terminal-projection", "Qualify the selected candidate",
         NonEmptyVector.one("src"), NonEmptyVector.one("compile"), NonEmptyVector.one("behavior"),
-        NonEmptyVector.one(V.WorkflowArtifactReference("fixture-request", "1")), false, "validation", "off", 10, None)
+        NonEmptyVector.one(V.WorkflowArtifactReference("fixture-request", "1")), false, "validation", "off", 10, None, compatibilityReview = None)
       val original = ThreeWorkflowNormalHostFixture.definition(root)
       val host = original.copy(goal = original.goal.copy(candidatePaths = input.ownedPaths.toVector,
         stepValidation = original.goal.stepValidation.copy(checks = checks)))

@@ -424,7 +424,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     suspendedReviewResult: Option[ContextReference] = None, usedReviewFollowups: Set[String] = Set.empty,
     lastSemanticResult: Option[(S.Request, ContinuationResult[S.Result])] = None,
     reviewMaterial: Option[GoalPhaseReviewMaterial.Selection] = None,
-    revieworigincandidate: Option[GoalPhaseNativeCandidate.Saved] = None)
+    revieworigincandidate: Option[GoalPhaseNativeCandidate.Saved] = None,
+    protectedhistoryparent: Option[O.Snapshot] = None)
   private final case class AppliedRepair(identity: String, tool: Option[String], origin: String,
     changes: Vector[ByteChange], sources: Vector[String])
   private final case class RepairCandidate(snapshot: O.Snapshot, step: String, applications: Vector[AppliedRepair],
@@ -1688,9 +1689,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Paused(cursor, reason, false) if cursor.controller.stage == O.Stage.InspectCandidate &&
             cursor.inspectionSource.nonEmpty && cursor.candidateObservation.isEmpty &&
             GoalPhaseNativeCandidate.isCurrentStagingFrontier(retained.current) =>
-          GoalPhaseNativeCandidate.resumeCurrentStagingC(retained, d, core, cursor.inspectionSource.get,
-            cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings),
-            cursor.completedCandidates).flatMap {
+          _protected_history_candidate_parent_c(cursor).flatMap { parent =>
+            GoalPhaseNativeCandidate.resumeCurrentStagingC(retained, d, core, cursor.inspectionSource.get,
+              cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings),
+              cursor.completedCandidates, requiredParent = parent)
+          }.flatMap {
             case Some(saved) => F.waitC(saved.record, "Current selected staging retained", "Continue ordinary validation")
               .flatMap(_after_native_c(retained, cursor, _, core))
             case None => _wait_cursor_c(cursor, reason)
@@ -1793,22 +1796,28 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseStepReviewRequestResult] =
       _current_step_review_source_c(input.sessionId, core).flatMap(GoalPhaseStepReviewRequest.requestC(_, d, core, input))
 
-    def describeProtectedHistoryReviewC(identity: String, core: ActionCall.Core):
+    def describeProtectedHistoryReviewC(identity: String, core: ActionCall.Core,
+      compatibility: Option[HistoryReview.Compatibility] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseProtectedHistoryReviewDescriptionResult] =
-      _protected_history_target_c(identity, core).map(result => HistoryReview.describe(result._2))
+      _protected_history_target_c(identity, core, compatibility).map { case (_, target, prior) =>
+        HistoryReview.describe(target, prior)
+      }
 
-    def adoptProtectedHistoryReviewC(identity: String, reviewSession: String, core: ActionCall.Core):
+    def adoptProtectedHistoryReviewC(identity: String, reviewSession: String, core: ActionCall.Core,
+      compatibility: Option[HistoryReview.Compatibility] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
-      selected <- _protected_history_target_c(identity, core)
-      (source, target) = selected
-      review <- HistoryReview.evidenceC(d, target, reviewSession, core)
+      selected <- _protected_history_target_c(identity, core, compatibility)
+      (source, target, prior) = selected
+      review <- HistoryReview.evidenceC(d, target, reviewSession, core, prior)
       saved <- HistoryReview.saveC(source, d, review, core)
       result <- F.waitC(saved, "Protected history review adopted",
-        "Ordinary Advance can dispatch the adopted Step on the same qualified history.")
+        if (compatibility.isEmpty) "Ordinary Advance can dispatch the adopted Step on the same qualified history."
+        else "Ordinary Advance verifies the qualified successor and requests the refreshed advisory Step design.")
     } yield result
 
-    private def _protected_history_target_c(identity: String, core: ActionCall.Core):
-      Consequence[(F.Session, HistoryReview.Target)] = for {
+    private def _protected_history_target_c(identity: String, core: ActionCall.Core,
+      compatibility: Option[HistoryReview.Compatibility]):
+      Consequence[(F.Session, HistoryReview.Target, Option[HistoryReview.PriorChecks])] = for {
       source <- F.retainedSessionC(identity, d, definition, core)
       _ <- WorkflowForceClosure.requireOpenC(source.current)
       _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
@@ -1824,13 +1833,40 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       (binding, predecessors) = selection
       _ <- if (cursor.stepStrategy.exists(saved => GoalPhaseStepStrategy.adopted(saved.value, binding))) Consequence.unit
         else F.invalid("Protected history review requires the adopted advisory Step design")
-      _ <- _protected_history_base_c(binding.base, core)
+      _ <- compatibility.fold(_protected_history_base_c(binding.base, core))(choice =>
+        cursor.controller.adoptProtectedHistoryCompatibilityC(binding.base, choice.candidate).map(_ => ()))
       effects <- _outstanding_history_c(cursor, predecessors, core)
       _ <- if (effects.nonEmpty) Consequence.unit else F.invalid("No unqualified protected predecessor effects remain")
       paths = effects.flatMap(_.files.map(_.path.value)).distinct.sorted
-    } yield source -> HistoryReview.Target(identity, cursor.from.revision.value, source.participantIdentity,
-      d.target.root.toString, d.target.localBranch, cursor.controller.plan, binding.step.identity, binding.base,
-      paths, effects.map(HistoryReview.effect))
+      target = HistoryReview.Target(identity, cursor.from.revision.value, source.participantIdentity,
+        d.target.root.toString, d.target.localBranch, cursor.controller.plan, binding.step.identity, binding.base,
+        paths, effects.map(HistoryReview.effect), compatibility)
+      prior <- compatibility match {
+        case None => Consequence.success(Option.empty[HistoryReview.PriorChecks])
+        case Some(choice) => for {
+          _ <- _protected_history_successor_c(target, choice,
+            predecessors.flatMap(_.protectedPaths) ++ _protected_history_paths(cursor) ++ paths ++ binding.step.ownedPaths, core)
+          observed <- HistoryReview.priorEvidenceC(d, target, choice, core)
+        } yield Some(observed)
+      }
+    } yield (source, target, prior)
+
+    private def _protected_history_successor_c(target: HistoryReview.Target, choice: HistoryReview.Compatibility,
+      protectedpaths: Vector[String], core: ActionCall.Core): Consequence[Unit] = for {
+      _ <- _protected_history_base_c(choice.candidate, core)
+      original <- G.commitC(core, target.candidate.head)
+      successor <- G.commitC(core, choice.candidate.head)
+      _ <- if (original.tree == target.candidate.tree && successor.tree == choice.candidate.tree &&
+          successor.parents == Vector(original.identity)) Consequence.unit
+        else F.invalid("Protected history compatibility requires the exact original commit and direct single-parent successor")
+      before <- GitObjectId.parseC(original.tree)
+      after <- GitObjectId.parseC(successor.tree)
+      changes <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+      changed = changes.map(_.path.value)
+      _ <- if (changed.size == choice.paths.size && changed.toSet == choice.paths.toSet) Consequence.unit
+        else F.invalid("Protected history compatibility paths differ from the exact committed successor delta")
+      _ <- GoalPhaseRepairPlanningContinuation.acceptedSourceChangesC(changes, protectedpaths)
+    } yield ()
 
     private def _step_review_source_c(source: F.Session, cursor: Cursor): Consequence[GoalPhaseStepReviewRequest.Source] = for {
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Step review has no retained candidate"))
@@ -3527,7 +3563,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Some(entry) if HistoryReview.cause == entry.causation.value => for {
           retained <- HistoryReview.retainedC(source, cursor.from, core)
           (next, review) = retained
-        } yield ResumeWalk(this, cursor.copy(from = next, protectedHistoryReviews = cursor.protectedHistoryReviews :+ review))
+          controller <- review.target.compatibility match {
+            case None => Consequence.success(cursor.controller)
+            case Some(choice) if cursor.controller.plan == review.target.plan &&
+                cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(_.identity == review.target.step) =>
+              cursor.controller.adoptProtectedHistoryCompatibilityC(review.target.candidate, choice.candidate)
+            case Some(_) => F.invalid("Retained protected history compatibility crosses its original Plan or Step")
+          }
+        } yield ResumeWalk(this, cursor.copy(from = next, controller = controller,
+          protectedHistoryReviews = cursor.protectedHistoryReviews :+ review))
         case Some(entry) if GoalPhaseStrategy.isCause(entry.causation.value) => for {
           retained <- GoalPhaseStrategy.retainC(source.storage, source.current, cursor.from,
             GoalPhaseStrategy.resultCause.equals(entry.causation.value), core)
@@ -4806,9 +4850,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           validation = None, decisioncontext = None, recordingCandidate = None))
       } yield result
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection => for {
+        protectedparent <- _protected_history_candidate_parent_c(cursor)
         retained <- GoalPhaseNativeCandidate.retainedOptionC(source, d, core, cursor.from, cursor.controller,
           cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates, retainedOnly = historyonly,
-          primaryRepair = _active_primary_repair(cursor), repairWindow = cursor.repairWindow)
+          primaryRepair = _active_primary_repair(cursor), repairWindow = cursor.repairWindow,
+          requiredParent = protectedparent)
         result <- retained match {
           case None if GoalPhaseNativeScalaCleanup.stoppedInside(cursor.from, source.current) =>
             _paused_c(source, cursor.copy(inspectionSource = Some(cursor.from)),
@@ -5385,7 +5431,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       usedReviewFollowups = _used_review_followups(cursor, input.stepIdentity,
         input.candidate.orElse(cursor.validation.map(_.payload.candidate))),
       lastSemanticResult = cursor.lastresult, reviewMaterial = _selected_review_material(cursor, input),
-      revieworigincandidate = if (input.kind == "RepairStep") cursor.candidate else None)
+      revieworigincandidate = if (input.kind == "RepairStep") cursor.candidate else None,
+      protectedhistoryparent = Option.when(input.kind == "ImplementStep")(_active_protected_history_successor(cursor))
+        .flatten.map(_.reviewCandidate).filter(input.candidate.contains))
 
     /** Only the walker installs this fact after the retained native owner and
       * pure controller have authenticated the exact formal-failure edge. */
@@ -6062,7 +6110,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 stepFixCheckSuppression = suppression)
               _ <- GoalPhaseNativeDependencyValidation.bindingChecksC(primary, value)
             } yield () }
-            preflight.flatMap(_ => GoalPhaseNativeCandidate.advanceC(source, d, core, cursor.from, cursor.controller, acknowledgement,
+            preflight.flatMap(_ => _protected_history_candidate_parent_c(cursor)).flatMap(parent =>
+              GoalPhaseNativeCandidate.advanceC(source, d, core, cursor.from, cursor.controller, acknowledgement,
           runValidation = false, documentPolicy = cursor.documentpolicy,
           recordingPaths = N.managementPaths(cursor.findings), completedCandidates = cursor.completedCandidates,
           sourceHistoryRecovery = cursor.sourceHistoryContinuation, candidateObservation = cursor.candidateObservation,
@@ -6075,7 +6124,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(_.identity == a.binding.step)),
           dependencyChain = Some(cursor.dependencyChain), dependencySourceDirection = cursor.dependencySourceDirection.filter(direction =>
             cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(_.identity == direction.target.step)),
-          dependencySourceScope = scope, primaryRepair = _active_primary_repair(cursor), repairWindow = cursor.repairWindow))
+          dependencySourceScope = scope, primaryRepair = _active_primary_repair(cursor), repairWindow = cursor.repairWindow,
+          requiredParent = parent))
           }
           .flatMap(_after_native_c(source, cursor, _, core))
       case O.Stage.PhaseValidation if GoalPhaseFixCheckDeferral.configuration(d).nonEmpty && cursor.validation.isEmpty &&
@@ -6361,8 +6411,29 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence.unit else F.invalid("Protected history review requires its exact clean committed base")
     } yield ()
 
+    private def _protected_history_candidate_parent_c(cursor: Cursor): Consequence[Option[O.Snapshot]] =
+      _protected_history_successor(cursor) match {
+        case None => Consequence.success(None)
+        case Some(target) if HistoryReview.appliesToPlan(target, cursor.controller.plan) =>
+          Consequence.success(Some(target.reviewCandidate))
+        case Some(_) => F.invalid("Protected history compatibility no longer binds the active Step Plan")
+      }
+
+    private def _protected_history_implementation_c(plan: Prepared, core: ActionCall.Core): Consequence[Unit] =
+      plan.protectedhistoryparent.fold(Consequence.unit) { parent => for {
+        root <- G.rootC(core)
+        observed <- G.observeC(core)
+        _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch &&
+            O.Snapshot(observed.head, observed.tree) == parent) Consequence.unit
+          else F.invalid("Protected history compatibility requires its exact qualified successor commit")
+      } yield () }
+
     private def _advance_strategy_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
-      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      _active_protected_history_successor(cursor).fold(Consequence.unit) { target =>
+        if (HistoryReview.appliesToPlan(target, cursor.controller.plan)) _protected_history_base_c(target.reviewCandidate, core)
+        else F.invalid("Protected history compatibility no longer binds the active Step Plan")
+      }.flatMap { _ =>
       val state = cursor.controller
       val phase = GoalPhaseStrategy.Binding(source.current.identity.value, state.plan, state.base)
       if (!cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value, phase))) {
@@ -10372,6 +10443,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               else if (_owned_program_repair(plan).nonEmpty || programRepairSelected(plan.work)) F.invalid("Provider-owned repair has no native completion")
               else Consequence.unit
             _ <- _historical_freshness_c(plan, call)
+            _ <- _protected_history_implementation_c(plan, call)
             // A negative review authenticates findings about its original issued
             // candidate/checks; it does not accept the current HEAD or index.
             // Positive acceptance and all other completions retain live checks.
@@ -10631,6 +10703,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
   private def _issued_candidate(cursor: Cursor, semantic: O.Semantic): Option[O.Snapshot] =
     _repair_planning(cursor, semantic.key.kind.toString).map(_._1.candidate).orElse(semantic.candidate)
+      .orElse(if (semantic.key.kind == O.WorkKind.ImplementStep) _active_protected_history_successor(cursor).map(_.reviewCandidate)
+        else None)
+
+  private def _active_protected_history_successor(cursor: Cursor): Option[HistoryReview.Target] =
+    if (cursor.controller.stage != O.Stage.Implementation) None
+    else _protected_history_successor(cursor).filter(target =>
+      cursor.controller.candidateParent.contains(target.reviewCandidate))
+
+  private def _protected_history_successor(cursor: Cursor): Option[HistoryReview.Target] =
+    cursor.controller.plan.steps.lift(cursor.controller.cursor).flatMap { step =>
+      cursor.protectedHistoryReviews.reverseIterator.map(_.target)
+        .find(target => target.step == step.identity && target.compatibility.nonEmpty)
+    }
 
   private def _repair_tool_evidence(cursor: Cursor, kind: String, step: Option[String],
     failure: Option[S.CheckFailureContext]): Option[S.RepairToolEvidence] =

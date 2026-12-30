@@ -99,7 +99,7 @@ final class BoundedWorkDurableSbtOperationSpec extends AnyWordSpec with GivenWhe
         val parameters = BoundedWorkExecutionAdmissionFixture.parameters
         val input = V.StandaloneFixInput("sm-workflow", "retained-capture-request", "Qualify existing input",
           NonEmptyVector.one("src"), NonEmptyVector.one(check), NonEmptyVector.one("behavior"),
-          NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1")), false, "validation", "off", 10, None)
+          NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1")), false, "validation", "off", 10, None, compatibilityReview = None)
         val selection = take(NativeStandaloneFixStartInput.prepareC(Map("input" -> "selected.json",
           "selection-id" -> "capture-selection", "participant" -> "participant", "origin" -> "ExplicitHuman",
           "idempotency-key" -> "capture-start", "selection-collection" -> "entity:smworkflow.cli.goal_selection"),
@@ -230,7 +230,7 @@ final class BoundedWorkDurableSbtOperationSpec extends AnyWordSpec with GivenWhe
         val authority = NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1"))
         val standalone = V.StandaloneFixInput("sm-workflow", "durable-bounded-request", "Qualify the retained candidate",
           NonEmptyVector.one(ownedPath), NonEmptyVector.one("test"), NonEmptyVector.one("behavior"),
-          authority, false, "validation", "off", 10, None)
+          authority, false, "validation", "off", 10, None, compatibilityReview = None)
         val destination = V.DelegateTaskInput("sm-workflow", "durable-bounded-request", "Qualify the retained candidate",
           NonEmptyVector.one(ownedPath), NonEmptyVector.one("test"), NonEmptyVector.one("behavior"), authority, true, "documentation", "off", 10,
           "direct-instruction", Vector.empty, V.DelegateTaskContract("SPEC-requester", "SPEC-destination", "SPEC-requester",

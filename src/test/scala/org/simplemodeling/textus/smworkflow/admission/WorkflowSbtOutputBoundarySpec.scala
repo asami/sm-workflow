@@ -38,7 +38,7 @@ final class WorkflowSbtOutputBoundarySpec extends AnyWordSpec with GivenWhenThen
   private val _checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, _kind))
   private val _input = V.StandaloneFixInput("sm-workflow", "output-boundary", "Qualify the retained check output",
     NonEmptyVector.one("src"), NonEmptyVector.one("compile"), NonEmptyVector.one("behavior"),
-    NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1")), false, "validation", "off", 10, None)
+    NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1")), false, "validation", "off", 10, None, compatibilityReview = None)
 
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val git = TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",

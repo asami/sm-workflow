@@ -489,7 +489,7 @@ private[admission] abstract class NativeSessionReconstructionEpisodes(report: St
       } else {
         _writer(repository, "!")
         val value = V.StandaloneFixInput(_repository, name, "Correct the failing specification", paths, selected,
-          NonEmptyVector.one(_condition), request, false, "code", "off", 10, None)
+          NonEmptyVector.one(_condition), request, false, "code", "off", 10, None, compatibilityReview = None)
         prepare("prepareStandaloneFixStart", V.WorkflowStandaloneFixStartPreparationInput(file("input", _json(value)),
           selection, "participant", "ExplicitHuman", name + "-key", "entity:smworkflow.cli.goal_selection"))
         ("startStandaloneFix", value)

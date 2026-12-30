@@ -1741,6 +1741,22 @@ OperationResult
 |------+------|--------------|
 | sessionId | string | 1 |
 
+## GoalPhaseProtectedHistoryCompatibilityInput
+
+### DESCRIPTION
+
+Select the exact stopped historical review revision and a clean direct successor of the original committed candidate. The paths must be the exact bounded compatibility delta, disjoint from the protected history and active Step scope.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| priorReviewSessionId | string | 1 |
+| priorReviewRevision | string | 1 |
+| successorHead | string | 1 |
+| successorTree | string | 1 |
+| paths | string | + |
+
 ## GoalPhaseProtectedHistoryReviewDescriptionInput
 
 - input-kind :: COMMAND
@@ -1750,6 +1766,7 @@ OperationResult
 | name | type | multiplicity |
 |------+------|--------------|
 | sessionId | string | 1 |
+| compatibility | GoalPhaseProtectedHistoryCompatibilityInput | ? |
 
 ## GoalPhaseProtectedHistoryReviewDescriptionResult
 
@@ -1775,6 +1792,7 @@ OperationResult
 |------+------|--------------|
 | sessionId | string | 1 |
 | reviewSessionId | string | 1 |
+| compatibility | GoalPhaseProtectedHistoryCompatibilityInput | ? |
 
 ## GoalPhaseStepReviewDescriptionResult
 
@@ -9795,6 +9813,8 @@ GoalPhaseStepReviewRequestResult
 
 Describe the exact committed candidate and outstanding protected first-parent effects of an active unissued Step with adopted design. Return the native target and StandaloneFix input for independent code review. This views native history and Git without granting or launching work.
 
+When compatibility is supplied, require the exact stopped historical StandaloneFix review and its completed Compile and unsuccessful TestOnly. Observe the clean direct successor and its exact regular-file delta. The new compatibility-review input binds the successor and ordered checks. The new review separately examines the original protected effects and the compatibility delta. A delta confined to src/test/ requires a fresh positive TestOnly on the successor. Other deltas require fresh Compile and TestOnly.
+
 ##### TYPE
 
 COMMAND
@@ -9822,6 +9842,8 @@ GoalPhaseProtectedHistoryReviewDescriptionResult
 ##### DESCRIPTION
 
 Qualify the exact outstanding protected history from a completed independent native StandaloneFix review bound to the GoalPhase frontier and actual reviewed commit and tree. Require the selected passing checks and every scoped review condition. Preserve accepted Step receipts and repair accounting. Ordinary Advance retains its normal implementation authority.
+
+For compatibility, repeat the exact description selection and provide the distinct completed successor review Session. Adoption retains the original protected-history subject and records the clean successor as the active Step base. Ordinary Advance verifies that base before requesting refreshed advisory design or issuing implementation.
 
 ##### TYPE
 
@@ -14979,6 +15001,31 @@ Attribution of every adopted condition to its sources. It adds no condition, pat
 | requirements | WorkflowAdoptedRequirement | + |
 | proposalApprovals | WorkflowProposalApproval | * |
 
+## StandaloneFixCompatibilityCheckBinding
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| identity | string | 1 |
+| workspace | string | 1 |
+| program | string | ? |
+| testClasses | string | * |
+
+## StandaloneFixCompatibilityReviewBinding
+
+### DESCRIPTION
+
+The protected-history description binds the exact clean successor and ordered checks. Start checks this binding before validation or review can launch.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| head | string | 1 |
+| tree | string | 1 |
+| checks | StandaloneFixCompatibilityCheckBinding | + |
+
 ## StandaloneFixInput
 
 - input-kind :: COMMAND
@@ -14999,6 +15046,7 @@ Attribution of every adopted condition to its sources. It adds no condition, pat
 | scalaLint | string | 1 |
 | repairLimit | int | 1 |
 | requirementAdoption | WorkflowRequirementAdoption | ? |
+| compatibilityReview | StandaloneFixCompatibilityReviewBinding | ? |
 
 ## StandaloneFixAdvanceInput
 
@@ -15415,6 +15463,8 @@ GoalPhaseDiagnosticInformationResult
 ##### DESCRIPTION
 
 Start an idempotent bounded standalone repair for the selected participant and repository request. Native WorkOrder and managed validation own subsequent progress; successful acceptance leaves changes uncommitted.
+
+For compatibility-review, use the exact compatibilityReview binding from the protected-history description. Start checks the clean committed successor and the selected check bindings before validation or independent review can launch.
 
 ##### TYPE
 

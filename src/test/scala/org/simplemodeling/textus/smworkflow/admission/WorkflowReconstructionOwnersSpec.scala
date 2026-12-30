@@ -552,7 +552,7 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
       def _fix_(episode: Episode, session: String): String = {
         val input = V.StandaloneFixInput("sm-workflow", session, "Repair only the guide", NonEmptyVector.one(_path),
           NonEmptyVector.of("compile", "focused"), NonEmptyVector.one("behavior"),
-          NonEmptyVector.one(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None)
+          NonEmptyVector.one(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None, compatibilityReview = None)
         episode.select(_take(NativeStandaloneFixStartInput.prepareC(episode.options(session), _ => input.toRecord().toJsonStringC)))
         val started = episode.call[V.StandaloneFixView]("StandaloneFixService", "startStandaloneFix", episode.started(session, input)*)
         episode.save(Owner.Fix, started.sessionId)(_on_state(state => _take(for {

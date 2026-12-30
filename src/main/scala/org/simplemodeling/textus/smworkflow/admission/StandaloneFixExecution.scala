@@ -1,10 +1,12 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.{Decoder, Encoder}
+import io.circe.{Codec, Decoder, Encoder}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.cncf.processexecution.GitObjectId
 import org.goldenport.cncf.workflow.ContextReference
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.simplemodeling.textus.smworkflow.{value as V}
 import GoalPhaseNativeValidation.Check
 import RepositorySyncNativeMergeValidation.Receipt
@@ -19,6 +21,8 @@ import GoalPhaseRuntimeRepairControl as R
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
+  val compatibilityReviewKind = "compatibility-review"
+
   final case class Input(repositoryIdentity: String, requestIdentity: String, objective: String,
     ownedPaths: Vector[String], checks: Vector[String], conditions: Vector[String],
     sourceReferences: Vector[ContextReference], reviewRequired: Boolean,
@@ -27,7 +31,19 @@ private[smworkflow] object StandaloneFixExecution {
     submissionConditions: Option[Vector[String]] = None, workClassification: Option[GoalPhaseWorkClassification.Assignment] = None,
     commitSelection: Option[CommitExisting.Selection] = None,
     requirementAdoption: Option[RequirementAdoption.Adoption] = None,
-    composition: Option[TaskComposition.Composition] = None)
+    composition: Option[TaskComposition.Composition] = None,
+    compatibilityReview: Option[CompatibilityReview] = None)
+  final case class CompatibilityCheck(identity: String, workspace: String, program: Option[String],
+    testClasses: Vector[String]) derives Codec.AsObject
+  final case class CompatibilityReview(head: String, tree: String, checks: Vector[CompatibilityCheck]) derives Codec.AsObject {
+    def matchesCandidate(head: String, tree: String): Boolean = this.head == head && this.tree == tree
+
+    def matchesChecks(selected: Vector[Check]): Boolean =
+      checks.size == selected.size && checks.zip(selected).forall { (expected, actual) =>
+        expected.identity == actual.identity && expected.workspace == actual.workspaceIdentity &&
+          expected.testClasses == actual.testOnlySuites.fold(Vector.empty[String])(_.classes)
+      }
+  }
   final case class Task(sourceKind: String, dependencies: Vector[String])
   final case class CommitExecution(outcome: String, selectedPaths: Vector[String], termination: String,
     exitCode: Option[Int], stdout: String, stderr: String)
@@ -110,7 +126,7 @@ private[smworkflow] object StandaloneFixExecution {
   given Decoder[DeliveryReevaluation] = deriveDecoder
   given Encoder[Input] = deriveEncoder[Input].mapJson(_.mapObject(_.filter {
     case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification" | "commitSelection" |
-      "requirementAdoption" | "composition", value) => !value.isNull
+      "requirementAdoption" | "composition" | "compatibilityReview", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Input] = deriveDecoder
@@ -270,10 +286,13 @@ private[smworkflow] object StandaloneFixExecution {
   } yield input
 
   def standaloneFixInputC(value: V.StandaloneFixInput): Consequence[Input] = {
+    val compatibility = value.compatibilityReview.map(binding => CompatibilityReview(binding.head, binding.tree,
+      binding.checks.toVector.map(check => CompatibilityCheck(check.identity, check.workspace, check.program,
+        check.testClasses.toVector))))
     val input = Input(value.repositoryIdentity, value.requestIdentity, value.objective, value.ownedPaths.toVector,
       value.checks.toVector, value.conditions.toVector, value.sourceReferences.toVector.map(r => ContextReference(r.identity, r.revision)),
       value.reviewRequired, value.kind, value.scalaLint, value.repairLimit,
-      requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic))
+      requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic), compatibilityReview = compatibility)
     for {
       _ <- inputC(input)
       _ <- RequirementAdoption.startC(input)
@@ -287,16 +306,26 @@ private[smworkflow] object StandaloneFixExecution {
         input.reviewOrigin.isEmpty && input.kind != "validation" && input.reviewRequired == (c.route == CommitExisting.reviewRoute)) &&
       strings(input.conditions, true) && input.conditions.size <= 64 && input.sourceReferences != null &&
       input.sourceReferences.nonEmpty && input.sourceReferences.size <= 128 && input.sourceReferences.forall(r => r != null && text(r.identity) && text(r.revision)) &&
-      Set("code", "documentation", "validation")(input.kind) && Set("off", "required")(input.scalaLint) &&
+      Set("code", "documentation", "validation", compatibilityReviewKind)(input.kind) && Set("off", "required")(input.scalaLint) &&
       input.repairLimit > 0 && input.repairLimit <= R.ceiling && input.task != null &&
       input.delegation != null && input.delegation.forall(c => DelegateTask.valid(c) && input.task.nonEmpty && input.reviewOrigin.isEmpty) &&
       input.submissionConditions != null && input.submissionConditions.forall(ids => input.delegation.nonEmpty && input.task.nonEmpty &&
         strings(ids) && ids.size <= input.conditions.size && ids == input.conditions.filter(ids.contains)) &&
-      input.reviewOrigin != null && input.requirementAdoption != null && input.task.forall(t => t != null &&
+      input.reviewOrigin != null && input.requirementAdoption != null && input.compatibilityReview != null &&
+      input.task.forall(t => t != null &&
         (RequirementAdoption.sourceKinds(t.sourceKind) || t.sourceKind == RequirementAdoption.combinedKind) && strings(t.dependencies)) &&
       (input.kind != "validation" || (input.task.isEmpty && input.delegation.isEmpty && input.reviewOrigin.isEmpty && !input.reviewRequired))
       catch { case scala.util.control.NonFatal(_) => false }
     if (!valid) invalid("adopted objective, ownership, checks, conditions or repair policy is invalid")
+    else if (input.kind == compatibilityReviewKind && !(input.task.isEmpty && input.delegation.isEmpty &&
+        input.reviewOrigin.isEmpty && input.commitSelection.isEmpty && input.reviewRequired &&
+        input.scalaLint == "off" && WorkflowRepairAssessment.compatibilityCheckNames(input.checks)))
+      invalid("Compatibility review requires a standalone request with independent review, lint off and TestOnly with optional preceding Compile")
+    else if (input.kind == compatibilityReviewKind &&
+        !input.compatibilityReview.exists(binding => _valid_compatibility_review(binding, input.checks)))
+      invalid("Compatibility review requires its exact committed successor and ordered check bindings")
+    else if (input.kind != compatibilityReviewKind && input.compatibilityReview.nonEmpty)
+      invalid("Only compatibility review can bind a successor and its checks")
     else for {
       _ <- input.workClassification match {
         case None => Consequence.unit
@@ -308,6 +337,16 @@ private[smworkflow] object StandaloneFixExecution {
       _ <- TaskComposition.inputC(input)
     } yield ()
   }
+
+  private def _valid_compatibility_review(binding: CompatibilityReview, checknames: Vector[String]): Boolean =
+    binding != null && GitObjectId.parseC(binding.head).toOption.exists(_.value == binding.head) &&
+      GitObjectId.parseC(binding.tree).toOption.exists(_.value == binding.tree) &&
+      binding.checks != null && binding.checks.forall(check => check != null &&
+        WorkspaceId.parseC(check.workspace).toOption.exists(_.value == check.workspace) &&
+        check.program != null && check.program.forall(program => text(program) && program == program.trim) &&
+        (if (check.identity == "test-only") WorkflowSbtValidation.TestOnlySuites.validClasses(check.testClasses)
+          else check.testClasses != null && check.testClasses.isEmpty)) &&
+      binding.checks.map(_.identity) == checknames
 
   /** Later obligations remain false until post-publication semantic acceptance.
     * Checks and review still execute normally; this only separates evaluation time.
@@ -340,6 +379,10 @@ private[smworkflow] object StandaloneFixExecution {
       else invalid("checks must resolve exactly to the admitted host bindings")
     _ <- if (fixCheckSuppressedChecks.isEmpty || selected.nonEmpty) Consequence.unit
       else invalid("The workflow FixCheck setting suppresses all selected checks")
+    _ <- if (input.kind == compatibilityReviewKind) WorkflowRepairAssessment.standaloneSelectionC(input, selected)
+      else Consequence.unit
+    _ <- if (input.compatibilityReview.forall(_.matchesChecks(selected))) Consequence.unit
+      else invalid("Selected checks differ from the accepted compatibility review bindings")
     _ <- input.delegation.fold(Consequence.unit)(_ => DelegateTask.checksC(effective, selected))
   } yield State(input, participant, if (input.task.nonEmpty) "Implement" else "Inspect", 1, selected, None, Vector.empty, 0, 0,
     R.Context(R.version, input.repairLimit), fixCheckSuppressedChecks = fixCheckSuppressedChecks)
@@ -347,6 +390,9 @@ private[smworkflow] object StandaloneFixExecution {
   def candidateC(state: State, candidate: Candidate): Consequence[State] =
     if (state == null || state.stage != "Inspect" || !validCandidate(candidate) ||
         !candidate.paths.forall(permitted(_, state.input))) invalid("candidate crosses its actual selected source scope")
+    else if (state.input.kind == compatibilityReviewKind && (candidate.paths.nonEmpty || candidate.diff.nonEmpty ||
+        !state.input.compatibilityReview.exists(_.matchesCandidate(candidate.head, candidate.tree))))
+      invalid("Compatibility review requires its exact clean committed successor")
     else if (state.input.reviewOrigin.nonEmpty && state.semanticReference.isEmpty) {
       val origin = state.input.reviewOrigin.get
       val findings = origin.findings.map(f => f.identity + ": " + f.summary)
@@ -367,7 +413,8 @@ private[smworkflow] object StandaloneFixExecution {
       Consequence.success(state.copy(stage = "Assess", pendingCheck = None,
         message = "Unchanged candidate retains its applicable complete successful check batch before assessment"))
     else Consequence.success(state.copy(stage = "Validate", candidate = Some(candidate), receipts = Vector.empty,
-      pendingCheck = None, message = "Runtime observed the selected uncommitted candidate"))
+      pendingCheck = None, message = if (state.input.kind == compatibilityReviewKind) "Runtime observed the clean committed candidate"
+        else "Runtime observed the selected uncommitted candidate"))
 
   /** Called only by a later native Advance after existing candidate freshness.
     * The predecessor checkpoint retains the removed incomplete raw receipt.
@@ -457,7 +504,10 @@ private[smworkflow] object StandaloneFixExecution {
         RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt))))
       Consequence.unit else invalid("Validation observation differs from its retained selected intent")
     all = state.receipts :+ receipt
-    passed = RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.repositoryCheck)
+    compatibility = state.input.kind == compatibilityReviewKind
+    passed = if (compatibility)
+      WorkflowRepairAssessment.compatibilityCheckPassed(check, receipt)
+      else RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.repositoryCheck)
     terminalFailure = receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
       (receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed) ||
         receipt.native.exists(_.attempt.verdict == WorkflowValidation.Verdict.Failed))
@@ -470,7 +520,14 @@ private[smworkflow] object StandaloneFixExecution {
         if (passed) WorkflowDevelopmentController.ValidationVerdict.Passed
         else if (terminalFailure) WorkflowDevelopmentController.ValidationVerdict.Failed
         else WorkflowDevelopmentController.ValidationVerdict.Incomplete))
-    next <- if (action == WorkflowDevelopmentController.Next.Decision) Consequence.success(state.copy(stage = "Wait", receipts = all,
+    next <- if (compatibility && !passed && receipt.termination == "exited" && receipt.exitCode.nonEmpty &&
+      receipt.managedSbt.forall(ref => ref.stdoutComplete && ref.stderrComplete) &&
+      receipt.processObservation.forall(process => !process.stdout.truncated && !process.stderr.truncated) &&
+      receipt.sbt.exists(f => Set(WorkflowSbtValidation.Outcome.Failed, WorkflowSbtValidation.Outcome.Unverified,
+        WorkflowSbtValidation.Outcome.Succeeded)(f.outcome)))
+      Consequence.success(state.copy(stage = "Human", receipts = all, pendingCheck = None,
+        message = s"Selected ${check.identity} did not establish successful compatibility; Human direction is required"))
+    else if (action == WorkflowDevelopmentController.Next.Decision || compatibility && !passed) Consequence.success(state.copy(stage = "Wait", receipts = all,
       pendingCheck = None, message = if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor
         .get[String]("unavailablePrerequisite").isRight))
         "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred"
@@ -553,6 +610,12 @@ private[smworkflow] object StandaloneFixExecution {
     _ <- if (work != null && work.state != null && work.state.input.kind != "validation") Consequence.unit
       else invalid("Validation-only qualification cannot authorize implementation, repair or review work")
     _ <- inputC(work.state.input)
+    _ <- if (work.state.input.kind != compatibilityReviewKind) Consequence.unit
+      else if (work.kind == "Review" && work.state.candidate.exists(c =>
+          validCandidate(c) && c.paths.isEmpty && c.diff.isEmpty))
+        WorkflowRepairAssessment.checksC(work.state.input.kind, work.state.effectiveScalaLint,
+          work.state.selected, work.state.receipts)
+      else invalid("Compatibility qualification admits only independent review of the clean committed candidate")
     _ <- if (work != null && work.state != null && work.kind == work.state.stage && result != null && text(result.summary) &&
       strings(result.findings) && strings(result.unresolvedQuestions) && result.conditions != null &&
       result.conditions.forall(c => c != null && text(c.identity) && text(c.detail)) &&
@@ -636,8 +699,13 @@ private[smworkflow] object StandaloneFixExecution {
     else if (reviewAction.contains(WorkflowDevelopmentController.Next.Accept)) Consequence.success(s.copy(stage = if (s.input.commitSelection.nonEmpty) "CommitReady" else if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
       reviewReference = Some(reference), priorReview = Some(result), priorReviewCandidate = s.candidate, conditionReport = result.conditions, findings = Vector.empty, unresolvedQuestions = Vector.empty,
       message = if (s.input.commitSelection.nonEmpty) "Independent review accepted the selected changes; the local commit remains to be created"
+        else if (s.input.kind == compatibilityReviewKind) "Independent compatibility review accepted the clean committed candidate"
         else if (s.input.task.isEmpty) "Independent scoped review accepted; standalone changes remain uncommitted"
         else "Integrated Task review accepted; actual selected commit is still required unless there is no change"))
+    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Repair) && s.input.kind == compatibilityReviewKind)
+      Consequence.success(s.copy(stage = "Human", findings = result.findings, priorReview = Some(result),
+        priorReviewCandidate = s.candidate, reviewReference = Some(reference),
+        unresolvedQuestions = result.unresolvedQuestions, message = result.summary))
     else if (reviewAction.contains(WorkflowDevelopmentController.Next.Repair) && s.input.commitSelection.nonEmpty)
       Consequence.success(s.copy(stage = "NotCommitted", findings = result.findings, priorReview = Some(result),
         priorReviewCandidate = s.candidate, reviewReference = Some(reference), unresolvedQuestions = result.unresolvedQuestions,

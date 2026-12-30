@@ -48,7 +48,7 @@ final class RequirementAdoptionSpec extends AnyWordSpec with Matchers with Given
     kind, Vector.empty, None, adoption, None)
   private def _fix(sources: Vector[String], conditions: Vector[String], adoption: Option[V.WorkflowRequirementAdoption],
     paths: Vector[String] = Vector("docs/guide.md")) = V.StandaloneFixInput("sm-workflow", "adopted-fix", "Repair the adopted conditions",
-    _vector(paths), NonEmptyVector.one("test"), _vector(conditions), _vector(sources.map(_reference)), false, "documentation", "off", 10, adoption)
+    _vector(paths), NonEmptyVector.one("test"), _vector(conditions), _vector(sources.map(_reference)), false, "documentation", "off", 10, adoption, compatibilityReview = None)
   /** Both entries adopt the same sources through their own public input. */
   private def _both(kind: String, sources: Sources, requirements: Requirements,
     approvals: Vector[V.WorkflowProposalApproval] = Vector.empty, paths: Vector[String] = Vector("docs/guide.md")): Vector[Consequence[S.Input]] = {

@@ -625,7 +625,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   /** Semantic intent only; the configured runtime owns concrete profile selection. */
   private[admission] def _classification_c(input: S.Input, stage: String): Consequence[GoalPhaseWorkClassification.Classification] = {
     import GoalPhaseWorkClassification.*
-    if (input == null || !Set("Implement", "Repair", "Review", "DeliveryAcceptance")(stage) || !Set("code", "documentation")(input.kind))
+    if (input == null || !(if (input.kind == S.compatibilityReviewKind) stage == "Review"
+        else Set("Implement", "Repair", "Review", "DeliveryAcceptance")(stage) && Set("code", "documentation")(input.kind)))
       invalid("Fresh work has no supported semantic classification")
     else {
       val defaultkind = if (stage == "Review") Kind.REVIEW else if (input.kind == "code") Kind.CODING else Kind.DESIGN
@@ -661,11 +662,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- GoalPhaseNativeExecution.validatePairC(profiles, origin)
     mapping <- profiles.map(Consequence.success).getOrElse(invalid("New Start requires execution profiles and origin"))
     current <- origin.map(Consequence.success).getOrElse(invalid("New Start requires execution profiles and origin"))
-    implementation <- executionRequirementC(input, if (task) "Implement" else "Repair")
+    implementation <- if (input.kind == S.compatibilityReviewKind) Consequence.success(Option.empty[ExecutionRequirement])
+      else executionRequirementC(input, if (task) "Implement" else "Repair").map(Some(_))
     review <- executionRequirementC(input, "Review")
-    _ <- mapping.resolveClassC(implementation.reasoningClass.get)
+    _ <- implementation.fold(Consequence.unit)(r => mapping.resolveClassC(r.reasoningClass.get).map(_ => ()))
     _ <- mapping.resolveClassC(review.reasoningClass.get)
-    _ <- mapping.resolveC(implementation, current.current, current.preference)
+    _ <- implementation.fold(Consequence.unit)(r => mapping.resolveC(r, current.current, current.preference).map(_ => ()))
     _ <- mapping.resolveC(review, current.current, current.preference)
   } yield ()
 
@@ -696,7 +698,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       _ <- if (!task && context.dispatchPolicy.isEmpty) preflightExecutionC(input, h.profiles, h.origin)
       else if (input.delegation.exists(_.role == "requester")) Consequence.unit else for {
         _ <- _execution_ready_c(context)
-        _ <- (if (task) Vector("Implement", "Repair", "Review", "DeliveryAcceptance") else Vector("Repair", "Review")).foldLeft(Consequence.unit) { (prior, stage) => prior.flatMap { _ => for {
+        stages = if (input.kind == S.compatibilityReviewKind) Vector("Review")
+          else if (task) Vector("Implement", "Repair", "Review", "DeliveryAcceptance") else Vector("Repair", "Review")
+        _ <- stages.foldLeft(Consequence.unit) { (prior, stage) => prior.flatMap { _ => for {
           requirement <- executionRequirementC(input, stage)
           classification <- _classification_c(input, stage)
           _ <- GoalPhaseOperatingProfiles.captureFreshC(context, stage, Some(classification), requirement, None, stage == "Review")
@@ -869,7 +873,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         available <- StandardWorkflowRuntime.extendSuitePlanC(core, h.root, effective.checks, configured)
         selected <- if (delegation) DelegateTask.selectChecksC(effective, available)
           else Consequence.success(effective.checks.flatMap(id => available.find(_.identity == id)))
-        _ <- if (task || input.commitSelection.nonEmpty) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
+        _ <- if (task || input.commitSelection.nonEmpty || input.kind == S.compatibilityReviewKind) Consequence.unit
+          else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
         state <- S.startC(input, participant, selected, suppression)
       } yield state
     }
@@ -908,6 +913,15 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       (S.owned(d.path, input.ownedPaths) && d.renamedFrom.forall(S.owned(_, input.ownedPaths))) ||
       (!requester && Set(' ', '?')(d.index) && !d.renamedFrom.exists(S.owned(_, input.ownedPaths)))))) Consequence.unit
       else invalid("Start preserves unrelated work by refusing a crossed repository or dirty scope")
+    _ <- (if (prior.isEmpty) input.compatibilityReview else None).fold(Consequence.unit) { compatibility => for {
+      _ <- if (observed.dirty.isEmpty && existingChanges.isEmpty &&
+          compatibility.matchesCandidate(observed.head, observed.tree)) Consequence.unit
+        else invalid("Compatibility review Start requires the exact qualified successor commit in a clean worktree")
+      index <- G.indexTreeC(preflight)
+      _ <- if (index == observed.tree) Consequence.unit
+        else invalid("Compatibility review Start requires the index to match the successor tree")
+      _ <- _compatibility_review_programs_c(preflight, root, compatibility, state.selected)
+    } yield () }
     _ <- if (prior.nonEmpty) Consequence.unit else input.commitSelection.fold(Consequence.unit)(selected => for {
       policy <- CommitExisting.configuredPolicyC(core)
       _ <- CommitExisting.policyC(selected, policy)
@@ -1296,7 +1310,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       next <- S.intentC(state)
       executing = payload.copy(state = next.copy(stage = stage), validationSbtIntent = Some(intent))
       prepared <- saveC(h, store, record, executing, core)
-      actual <- E.launchSbtCompletionC(core, intent, check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)))
+      expectedRoot = Option.when(state.input.kind == S.compatibilityReviewKind || check.managedWorkspace.nonEmpty)(
+        java.nio.file.Paths.get(payload.root))
+      actual <- E.launchSbtCompletionC(core, intent, expectedRoot)
       result <- actual match {
         case SbtDurableExecutionAttempt.PreLaunchRejected(cause) =>
           val blocked = next.copy(stage = "AdmissionBlocked", pendingCheck = None,
@@ -1400,6 +1416,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     if (check.testOnlySuites.isEmpty && DelegateTask.focusedTestSuite(check.identity).isEmpty) Consequence.unit
     else RepositorySyncPurposeMaterializationContinuation.hostPlanC(core).flatMap(plan =>
       DelegateTask.focusedTestProgramC(plan, root, check))
+
+  private def _compatibility_review_programs_c(core: ActionCall.Core, root: String, compatibility: S.CompatibilityReview,
+    selected: Vector[GoalPhaseNativeValidation.Check], pending: Option[String] = None): Consequence[Unit] =
+    if (!compatibility.matchesChecks(selected)) invalid("Compatibility review checks differ from the selected workspace or literal suites")
+    else RepositorySyncPurposeMaterializationContinuation.hostPlanC(core).flatMap { plan =>
+      selected.zip(compatibility.checks).filter { (check, _) => pending.forall(_ == check.identity) }
+        .foldLeft(Consequence.unit) { case (prior, (check, binding)) =>
+          prior.flatMap(_ => E.preflightBoundedSbtC(plan, root, check, binding.program))
+        }
+    }
 
   /** A declared upper bound only. CNCF admission can narrow it further. Missing
     * fixed bounds retain the selected ceiling; malformed bounds cannot undercount.
@@ -1559,7 +1585,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         else _end_uncommitted_c(h, store, record, payload, core,
           "The base, index or selected content changed; earlier checks and review do not apply and nothing was committed")
       }
-    else if (depth == 0 && Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage)) for {
+    else if (depth == 0 && payload.state.input.kind != S.compatibilityReviewKind &&
+        Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage)) for {
       source <- _implementation_source_c(h, store, record, payload, core)
       tree <- G.indexTreeC(core)
       observed <- G.observeC(core)
@@ -1726,6 +1753,13 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           testOnlySuites = check.testOnlySuites)
         response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
       } yield response
+      case "Inspect" if s.input.kind == S.compatibilityReviewKind => for {
+        candidate <- _compatibility_candidate_c(payload, core)
+        next <- S.candidateC(s, candidate)
+        updated = payload.copy(state = next)
+        saved <- saveC(h, store, record, updated, core)
+        result <- _progress_c(h, definition, store, saved, updated, core, depth + 1)
+      } yield result
       case "Inspect" if s.input.commitSelection.nonEmpty => _prepare_commit_c(h, definition, store, record, payload, core, depth)
       case "Inspect" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
@@ -1844,8 +1878,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "Validate" => for {
         _ <- freshC(payload, core)
         check = s.selected(s.receipts.size)
-        _ <- _focused_test_program_c(core, payload.root, check)
+        _ <- s.input.compatibilityReview.fold(_focused_test_program_c(core, payload.root, check))(compatibility =>
+          _compatibility_review_programs_c(core, payload.root, compatibility, s.selected, Some(check.identity)))
         estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind, check.managedWorkspace)
+        _ <- if (!estimated || s.input.kind != S.compatibilityReviewKind) Consequence.unit
+          else invalid("Compatibility review requires a registered TestOnly that does not launch separate TestCompile preparation")
         compilation = payload.validationCompilations.toVector.flatten.find(c =>
           c.ordinal == check.ordinal && c.workspace == check.managedWorkspace && c.sourceTree == s.candidate.get.tree)
         response <- if (estimated && compilation.isEmpty)
@@ -1861,6 +1898,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "Wait" if delegation && S.validationRecoveryIndexC(s).isSuccess =>
         Consequence.success(view(record, s, "Wait",
           "Recorded Incomplete and successful prefix retained. Describe DelegateTask repair continuation for RepairBeforeRetry when eligible, or validation recovery for one same-check attempt. Independent exact Human direction and separate Advance are required."))
+      case "Wait" if s.input.kind == S.compatibilityReviewKind =>
+        Consequence.success(view(record, s, "Wait", s.message))
       // Other standalone and distinct unverified continuation behavior remains unchanged.
       case "Wait" if depth == 0 && s.receipts.lastOption.exists(r =>
           r.managedSbt.exists(_.termination != "termination-unconfirmed") || r.processObservation.exists(process =>
@@ -2058,8 +2097,23 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           "; select the intended candidate before validation")
   } yield observed
 
+  private def _compatibility_candidate_c(payload: Payload, core: ActionCall.Core): Consequence[S.Candidate] = for {
+    root <- G.rootC(core)
+    observed <- G.observeC(core)
+    _ <- if (root == payload.root && observed.branch == payload.branch && observed.head == payload.baseHead &&
+      payload.state.input.compatibilityReview.exists(_.matchesCandidate(observed.head, observed.tree)) &&
+      observed.dirty.isEmpty) Consequence.unit
+      else invalid("Compatibility review requires the exact qualified successor commit in a clean worktree")
+    index <- G.indexTreeC(core)
+    _ <- if (index == observed.tree) Consequence.unit
+      else invalid("Compatibility review requires the index to match the committed tree")
+  } yield S.Candidate(observed.head, observed.tree, Vector.empty, "")
+
   private[admission] def freshC(payload: Payload, core: ActionCall.Core): Consequence[Unit] =
-    if (payload.state.input.commitSelection.isEmpty) _fresh_index_c(payload, core)
+    if (payload.state.input.kind == S.compatibilityReviewKind) _compatibility_candidate_c(payload, core).flatMap(actual =>
+      if (payload.state.candidate.contains(actual)) Consequence.unit
+      else invalid("Compatibility review cannot accept evidence for a different committed candidate"))
+    else if (payload.state.input.commitSelection.isEmpty) _fresh_index_c(payload, core)
     else _commit_unchanged_c(payload, core).flatMap(same => if (same) Consequence.unit
       else invalid("The selected content changed; previous checks cannot be accepted for different bytes"))
 

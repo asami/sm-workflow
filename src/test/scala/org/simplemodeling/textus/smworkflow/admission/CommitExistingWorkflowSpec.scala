@@ -144,7 +144,7 @@ final class CommitExistingWorkflowSpec extends AnyWordSpec with GivenWhenThen wi
     def startFixC(name: String): Consequence[V.StandaloneFixView] = {
       val adopted = V.StandaloneFixInput("sm-workflow", name, "Repair only the guide", NonEmptyVector.of(_guide),
         NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
-        NonEmptyVector.of(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None)
+        NonEmptyVector.of(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None, compatibilityReview = None)
       _select(_take(NativeStandaloneFixStartInput.prepareC(_options(name), _ => adopted.toRecord().toJsonStringC)))
       _start("startStandaloneFix", adopted, name)
     }

@@ -111,10 +111,11 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   } yield ()
 
   /** Check the selected SBT declaration before preparation returns an importer. */
-  def preflightBoundedSbtC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check): Consequence[Unit] =
+  def preflightBoundedSbtC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check,
+    expectedProgram: Option[String] = None): Consequence[Unit] =
     check.sbtKind.fold(Consequence.unit) { kind =>
       _preflight_sbt_program_c(plan, root, check.workspaceIdentity, kind.wire, kind == WorkflowSbtValidation.Kind.TestOnly,
-        s"Workflow check '${check.identity}'", check.testOnlySuites)
+        s"Workflow check '${check.identity}'", check.testOnlySuites, expectedProgram)
     }
 
   /** Select a registration by its operation and actual repository workspace.
@@ -144,7 +145,8 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _preflight_sbt_program_c(plan, root, workspace, "publish-local", testonly = false, subject)
 
   private def _preflight_sbt_program_c(plan: Json, root: String, workspace: String, operation: String,
-    testonly: Boolean, subject: String, suites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[Unit] = {
+    testonly: Boolean, subject: String, suites: Option[WorkflowSbtValidation.TestOnlySuites] = None,
+    expectedprogram: Option[String] = None): Consequence[Unit] = {
     val diagnostic = s"$subject ($operation, $workspace)"
     val owner = SmWorkflowComponent.componentId.name
     val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
@@ -157,6 +159,8 @@ private[smworkflow] object WorkflowManagedProcessExecution {
         else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
       program <- if (programs.size == 1) Consequence.success(programs.head)
         else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
+      _ <- if (expectedprogram.forall(program.hcursor.get[String]("identity").contains)) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " differs from the retained SBT program identity")
       _ <- if (!testonly || testOnlyProgramAccepts(program, suites)) Consequence.unit
         else Consequence.configurationInvalid(diagnostic + " needs an allowed literal TestOnly suite selection")
       capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)

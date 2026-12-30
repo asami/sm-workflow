@@ -26,7 +26,7 @@ import GoalPhaseDependencyValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -305,13 +305,13 @@ private[smworkflow] object GoalPhaseNativeCandidate {
   def resumeCurrentStagingC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, acknowledgement: String => Consequence[Unit],
     documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
-    completedCandidates: Vector[Payload]): Consequence[Option[Saved]] =
+    completedCandidates: Vector[Payload], requiredParent: Option[O.Snapshot] = None): Consequence[Option[Saved]] =
     _stage_prefix_size(session.current) match {
       case Some(prefix) if controller.stage == O.Stage.InspectCandidate && !controller.releaseRepairActive &&
           session.current.suspension.isEmpty => for {
         adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
         store = new Store(adapter, session, from, controller, d, core, acknowledgement, documentPolicy,
-          recordingPaths, completedCandidates)
+          recordingPaths, completedCandidates, requiredParent = requiredParent)
         inspected <- store.loadC("inspection")
         saved <- inspected match {
           case Some(value) if value.payload.selectedPaths.nonEmpty &&
@@ -487,12 +487,13 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     completedCandidates: Vector[Payload] = Vector.empty,
     retainedOnly: Boolean = false,
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
-    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None): Consequence[Option[Saved]] = for {
+    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    requiredParent: Option[O.Snapshot] = None): Consequence[Option[Saved]] = for {
     _ <- documentPolicy.fold(Consequence.unit)(_.validateC(controller.plan, d.candidatePaths))
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingPaths, controller.plan, d.candidatePaths)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     store = new Store(adapter, session, from, controller, d, core, _ => Consequence.unit, documentPolicy, recordingPaths, completedCandidates,
-      retainedOnly = retainedOnly, primaryRepair = primaryRepair, repairWindow = repairWindow)
+      retainedOnly = retainedOnly, primaryRepair = primaryRepair, repairWindow = repairWindow, requiredParent = requiredParent)
     saved <- store.loadC("candidate").flatMap(_.fold(Consequence.success(Option.empty[Saved]))(
       value => store.completedC(value).map(Some(_))))
   } yield saved
@@ -591,7 +592,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     dependencySourceScope: Option[GoalPhaseDependencySourceRevision.ScopeSuccessor] = None,
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
     reconstructionPrefixReuse: Option[GoalPhaseDevelopmentReconstruction.PrefixReuse] = None,
-    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    requiredParent: Option[O.Snapshot] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
     whole <- Consequence.success(controller.cursor == controller.plan.steps.size)
     inspection = if (whole) "PhaseInspection" else "InspectCandidate"
     _ <- if (controller.stage.toString == inspection &&
@@ -608,7 +610,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       sourceHistoryRecovery, dependencyAdmission = dependencyAdmission, dependencyChain = dependencyChain,
       sourceHistoryNormalization = sourceHistoryNormalization, dependencySourceDirection = dependencySourceDirection,
       dependencySourceScope = dependencySourceScope, primaryRepair = primaryRepair,
-      reconstructionPrefixReuse = reconstructionPrefixReuse, repairWindow = repairWindow)
+      reconstructionPrefixReuse = reconstructionPrefixReuse, repairWindow = repairWindow, requiredParent = requiredParent)
     complete <- store.loadC("candidate")
     reconstructed = _reconstructed_staging(store.dependencySourceDirection, store.from)
     selected <- complete match {
@@ -1218,7 +1220,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     val dependencySourceScope: Option[GoalPhaseDependencySourceRevision.ScopeSuccessor] = None,
     val primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
     val reconstructionPrefixReuse: Option[GoalPhaseDevelopmentReconstruction.PrefixReuse] = None,
-    val repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None) {
+    val repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    requiredParent: Option[O.Snapshot] = None) {
     val plan = controller.plan
     val whole = controller.cursor == plan.steps.size
     val scopeIdentity = if (whole) "phase:" + plan.phase else plan.steps(controller.cursor).identity
@@ -1349,6 +1352,10 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       }
     private def _reference(key: String) = WorkflowMechanicalTransition.Reference(from.identity.value +
       ":ordered-candidate:" + from.revision.value + ":" + key, "1")
+    private def _required_parent_c(parent: O.Snapshot): Consequence[Unit] =
+      if (requiredParent.forall(_ == parent)) Consequence.unit
+      else F.invalid("Candidate parent differs from the qualified protected history compatibility successor")
+
     def loadSourceC(source: String, key: String): Consequence[Option[Saved]] =
       adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(from.identity.value +
         ":ordered-candidate:" + source + ":" + key, "1"))(using core.executionContext).map(
@@ -1367,7 +1374,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             p.stagedPaths == p.selectedPaths.take(p.stagedPaths.size) && p.stagedPaths.size <= p.selectedPaths.size &&
             p.changedPaths.distinct == p.changedPaths &&
             (!whole || !controller.releaseRepairActive || pathsOwned(p.selectedPaths)) && pathsOwned(p.changedPaths))
-          B.parentC(base, p.continuation).flatMap(_ =>
+          B.parentC(base, p.continuation).flatMap(_required_parent_c).flatMap(_ =>
             if (primaryRepair.nonEmpty) reusedCaptureC(p) else Consequence.unit)
             .flatMap(_ => _evidence_c(p)).map(_ => Some(Saved(value.receipt.next, p)))
         else F.invalid("retained candidate crosses the actual source, Step or host path policy")
@@ -1375,6 +1382,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     def saveC(key: String, current: InstanceRecord, payload: Payload): Consequence[Saved] = for {
       _ <- if (current.currentProgression.contains(ProgressionReference("phase." + inspectionStage))) Consequence.unit
         else F.invalid("candidate preparation has no native unsuspended inspection frontier")
+      _ <- if (requiredParent.isEmpty) Consequence.unit
+        else B.parentC(base, payload.continuation).flatMap(_required_parent_c)
       saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _reference(key), current, current.revision,
         F.history(current, "phase." + (if (payload.candidate.nonEmpty) validationStage else inspectionStage),
           "ordered-candidate:" + key), TypedValue(codec.typeIdentity, payload)),
@@ -1435,6 +1444,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
           scopedDirty(actual.dirty, false) && (!whole || _phase_dirty_owned(plan, actual.dirty))) Consequence.unit
         else F.invalid("actual candidate crosses its original base, branch or selected Step ownership")
+      _ <- if (requiredParent.forall(_ == O.Snapshot(actual.head, actual.tree))) Consequence.unit
+        else F.invalid("Protected history compatibility requires its exact qualified successor commit")
       _ <- primaryRepair.fold(Consequence.unit) { saved =>
         val excluded = saved.fact.failure.excludedDirty
         if (GoalPhasePrerequisitePrimaryRepair.excludedUnchanged(actual.dirty, excluded))

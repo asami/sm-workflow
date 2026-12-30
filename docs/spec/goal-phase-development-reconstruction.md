@@ -160,6 +160,42 @@ qualifications read through the same native references and ignore the older
 result digest. A completed review prepared under the earlier format retains
 its native Phase frontier reference and can be adopted through the same route.
 
+### Review with a compatibility prerequisite
+
+When the original protected-history review stopped after a terminal check
+failure, the owning caller can propose a clean compatibility commit on the
+same repository and branch. Use the optional `compatibility` value on both
+`describeGoalPhaseProtectedHistoryReview` and
+`adoptGoalPhaseProtectedHistoryReview`. Supply the original stopped native
+review Session and revision (`priorReviewSessionId`, `priorReviewRevision`),
+the actual `successorHead` and `successorTree`, and the literal changed
+`paths`. The compatibility commit must be an immediate single-parent
+successor of the original protected-history base, with a clean index and
+worktree. Its exact regular-file delta must be disjoint from the protected
+predecessor inputs, documents and current Step ownership.
+
+The description retains the original history target and returns the exact
+`compatibility-review` input for a separately approved native StandaloneFix
+review. Its typed binding fixes the successor commit and selected checks
+before Start. The stopped earlier review must retain a completed TestOnly failure
+with complete output and the literal selected suites. The reviewer evaluates
+the original protected effects and the exact prerequisite delta on the clean
+successor. When every changed path is under `src/test/`, select only the
+original TestOnly binding and require actual nonempty test evidence. A
+successful original Compile remains attached to the original tree. Other
+eligible paths require the original Compile and TestOnly bindings on the
+successor. A failed compatibility check leaves its actual outcome for Human
+direction and incomplete evidence waits. The new independent review must
+accept all selected conditions before adoption.
+
+Adopt the exact description with the completed `reviewSessionId` and the same
+`compatibility` value. Adoption retains the original accepted predecessor
+tip, Phase base, Plan and counters. The next ordinary Advance verifies the
+qualified successor is still clean, then requests the current Step design
+against that source if its binding changed. Implementation submission and
+candidate capture retain that commit as the Step parent. Normal Step issuance,
+validation, independent review and closure continue on the same Phase Session.
+
 Earlier results remain attached to the candidates they actually qualified.
 The next Step receives the current accepted base and uses its own required
 checks and review. Whole-Phase validation and review still apply. The

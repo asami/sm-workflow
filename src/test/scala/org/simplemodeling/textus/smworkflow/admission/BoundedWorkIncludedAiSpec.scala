@@ -323,7 +323,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     entry match {
       case Entry.Fix =>
         val value = V.StandaloneFixInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, sources, false,
-          "code", "off", 10, adoption)
+          "code", "off", 10, adoption, compatibilityReview = None)
         value -> (NativeStandaloneFixStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.ReviewFix =>
         val value = V.StandaloneReviewFixInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, false,

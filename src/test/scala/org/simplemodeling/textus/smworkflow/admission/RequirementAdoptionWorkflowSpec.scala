@@ -66,7 +66,7 @@ final class RequirementAdoptionWorkflowSpec extends AnyWordSpec with GivenWhenTh
         NonEmptyVector.one("test"), NonEmptyVector.one(_condition), references, false, "documentation", "off", 10,
         if (kinds.size == 1) kinds.head else "combined", Vector.empty, None, Some(adoption), None)
       case Entry.Fix => V.StandaloneFixInput("sm-workflow", name, "Explain the adopted term", NonEmptyVector.one(_path),
-        NonEmptyVector.one("test"), NonEmptyVector.one(_condition), references, false, "documentation", "off", 10, Some(adoption))
+        NonEmptyVector.one("test"), NonEmptyVector.one(_condition), references, false, "documentation", "off", 10, Some(adoption), compatibilityReview = None)
     }
   }
   private def _prepare_c(entry: Entry, name: String, input: RecordPresentable): Consequence[Record] = {

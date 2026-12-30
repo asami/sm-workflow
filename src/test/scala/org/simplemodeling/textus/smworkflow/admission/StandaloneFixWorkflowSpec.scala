@@ -17,7 +17,7 @@ import RepositorySyncNativeMergeValidation as V
   * These do not assert installed delivery or execution of a real SBT process.
   * @since   Oct. 26, 2026
   *  version Nov.  6, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 30, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -174,6 +174,126 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
         state.stage shouldBe "Human"
         state.message should include(reason)
       }
+    }
+  }
+
+  "Standalone compatibility review" should {
+    "require a clean committed candidate and independent review after the exact positive TestOnly" in {
+      Given("a retained Compile proof and an exact successor TestOnly requirement")
+      val suite = T.TestOnlySuites(Vector("example.BehaviorSpec"))
+      val test = checks.last.copy(identity = "test-only", testOnlySuites = Some(suite))
+      val selection = Vector(test)
+      val committed = candidate.copy(paths = Vector.empty, diff = "")
+      val binding = S.CompatibilityReview(committed.head, committed.tree,
+        Vector(S.CompatibilityCheck(test.identity, test.workspaceIdentity, None, suite.classes)))
+      val request = input.copy(kind = S.compatibilityReviewKind, checks = Vector(test.identity),
+        reviewRequired = true, scalaLint = "off", compatibilityReview = Some(binding))
+      def _started_ = take(S.startC(request, "human", selection))
+
+      When("Start or candidate admission observes a changed check or committed source")
+      val otherworkspace = test.copy(managedWorkspace = Some("another-workspace"))
+      val othersuite = test.copy(testOnlySuites = Some(T.TestOnlySuites(Vector("example.OtherSpec"))))
+      val otherhead = committed.copy(head = "c" * 40)
+      val othertree = committed.copy(tree = "d" * 40)
+
+      Then("only the exact declared check and clean successor can proceed")
+      S.startC(request.copy(reviewRequired = false), "human", selection).isSuccess shouldBe false
+      S.startC(request.copy(compatibilityReview = None), "human", selection).isSuccess shouldBe false
+      S.startC(request.copy(checks = Vector(checks.head.identity)), "human", Vector(checks.head)).isSuccess shouldBe false
+      S.startC(request, "human", Vector(otherworkspace)).isSuccess shouldBe false
+      S.startC(request, "human", Vector(othersuite)).isSuccess shouldBe false
+      S.candidateC(_started_, candidate).isSuccess shouldBe false
+      S.candidateC(_started_, otherhead).isSuccess shouldBe false
+      S.candidateC(_started_, othertree).isSuccess shouldBe false
+
+      When("the selected TestOnly succeeds and the independent reviewer evaluates the required condition")
+      val initial = take(S.candidateC(_started_, committed))
+      val reviewed = observe(initial, receipt(test))
+      val work = S.Work("compatibility-review-fixture", "2", "Review", reviewed)
+      val result = S.Result("accept", "The original protected result applies to the successor", Vector.empty,
+        Vector(S.Condition("behavior", true, "Observed on the selected committed successor")), Vector.empty)
+      val reference = ContextReference("compatibility-review-fixture-result", "1")
+      val accepted = take(S.completedC(work, result, reference))
+
+      Then("validation only opens review, and the accepted review records the exact candidate and result")
+      reviewed.stage shouldBe "Review"
+      reviewed.selected shouldBe selection
+      accepted.stage shouldBe "Accepted"
+      accepted.priorReviewCandidate shouldBe Some(committed)
+      accepted.reviewReference shouldBe Some(reference)
+      accepted.commit shouldBe None
+
+      When("the independent review instead returns a concrete change request")
+      val repair = take(S.completedC(work, result.copy(outcome = "repair", findings = Vector("The fixture contract still differs")),
+        reference))
+      Then("the finding remains available to the Human with no source repair allocation")
+      repair.stage shouldBe "Human"
+      repair.findings shouldBe Vector("The fixture contract still differs")
+      repair.automaticCount shouldBe initial.automaticCount
+      repair.ordinaryCount shouldBe initial.ordinaryCount
+
+      When("the selected run fails, has zero tests, or lacks a complete result")
+      val failed = receipt(test, false, "[error] Fixture check failed")
+      val zero = receipt(test, false).copy(exitCode = Some(0), sbt = Some(T.Facts(test.kind,
+        T.Outcome.Unverified, None, Some("ZeroTests"))))
+      val incomplete = receipt(test, false).copy(sbt = Some(T.Facts(test.kind, T.Outcome.Incomplete, None, None)))
+
+      Then("each receipt is retained without issuing source repair or independent review")
+      Vector(failed -> "Human", zero -> "Human", incomplete -> "Wait").foreach { case (observed, stage) =>
+        val stopped = observe(initial, observed)
+        stopped.stage shouldBe stage
+        stopped.receipts shouldBe Vector(observed)
+        stopped.candidate shouldBe Some(committed)
+        stopped.automaticCount shouldBe initial.automaticCount
+        stopped.ordinaryCount shouldBe initial.ordinaryCount
+      }
+    }
+
+    "retain the selected Compile before TestOnly and stop a failed Compile for Human direction" in {
+      Given("a clean committed compatibility candidate requiring Compile and an exact test suite")
+      val compile = checks.head
+      val test = checks.last.copy(identity = "test-only",
+        testOnlySuites = Some(T.TestOnlySuites(Vector("example.BehaviorSpec"))))
+      val selection = Vector(compile, test)
+      val committed = candidate.copy(paths = Vector.empty, diff = "")
+      val binding = S.CompatibilityReview(committed.head, committed.tree, selection.map(check =>
+        S.CompatibilityCheck(check.identity, check.workspaceIdentity, None, check.testOnlySuites.toVector.flatMap(_.classes))))
+      val request = input.copy(kind = S.compatibilityReviewKind, checks = selection.map(_.identity),
+        reviewRequired = true, scalaLint = "off", compatibilityReview = Some(binding))
+      val initial = take(S.candidateC(take(S.startC(request, "human", selection)), committed))
+      S.startC(request.copy(checks = request.checks.reverse), "human", selection.reverse).isSuccess shouldBe false
+
+      When("Compile passes and the retained intent advances to the exact TestOnly")
+      val compilation = receipt(compile)
+      val compiled = observe(initial, compilation)
+      val intent = take(S.intentC(compiled))
+      val selectedtest = receipt(test)
+      val review = observe(compiled, selectedtest)
+
+      Then("it keeps Compile, admits only the selected following TestOnly, and opens independent review")
+      compiled.stage shouldBe "Validate"
+      compiled.receipts shouldBe Vector(compilation)
+      intent.pendingCheck shouldBe Some(test.identity)
+      S.observedC(intent, compilation).isSuccess shouldBe false
+      val othertest = selectedtest.copy(sbt = selectedtest.sbt.map(_.copy(
+        selection = Some(T.Selection(Vector("example.OtherSpec"), 1, 3L)))))
+      S.observedC(intent, othertest).isSuccess shouldBe false
+      review.stage shouldBe "Review"
+      review.receipts shouldBe Vector(compilation, selectedtest)
+      review.candidate shouldBe Some(committed)
+
+      When("the selected Compile returns a terminal failure instead")
+      val failure = receipt(compile, false, "[error] Incompatible source")
+      val stopped = observe(initial, failure)
+
+      Then("it retains the failed Compile without issuing TestOnly, repair, or review")
+      stopped.stage shouldBe "Human"
+      stopped.message should include ("compile")
+      stopped.receipts shouldBe Vector(failure)
+      stopped.pendingCheck shouldBe None
+      stopped.candidate shouldBe Some(committed)
+      stopped.automaticCount shouldBe initial.automaticCount
+      stopped.ordinaryCount shouldBe initial.ordinaryCount
     }
   }
 

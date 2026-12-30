@@ -354,6 +354,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       repairObservations.nonEmpty || reconstructionStoppedRepairReservation || stage == Stage.Repair ||
       (stage == Stage.Decision && decisionSource.contains(Stage.Repair))
 
+    private[admission] def adoptProtectedHistoryCompatibilityC(original: Snapshot, successor: Snapshot): Consequence[State] =
+      if (stage == Stage.Implementation && cursor == completed.size && cursor < plan.steps.size &&
+          candidateBase == original && validSnapshot(original) && validSnapshot(successor) &&
+          successor.head != original.head && successor.tree != original.tree && candidateParent.isEmpty &&
+          candidate.isEmpty && checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          decision.isEmpty && decisionSource.isEmpty && !documentDecision && repositoryReceipt.isEmpty &&
+          repairDirective.isEmpty && pendingRepair.isEmpty && heldPhaseRepair.isEmpty && !policyRepairPending &&
+          stepAdmission.isEmpty && releaseCommit.isEmpty && phaseReviewedCandidate.isEmpty && phaseRecordingPaths.isEmpty)
+        success(Stage.Implementation, newcandidateparent = Some(successor))
+      else invalid("Protected history compatibility requires the original unissued Implementation base and distinct successor")
+
     /** A new execution schedule may retire applicability without erasing commit ancestry.
       * The native owner proves the withdrawn WorkOrder, participant direction and source admission.
       */
