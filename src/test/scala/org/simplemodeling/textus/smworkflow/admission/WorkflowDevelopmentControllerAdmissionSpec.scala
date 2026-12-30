@@ -265,6 +265,8 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
       policy.divergenceEligible(opportunity, recurrence, authority.copy(competingTakeOver = true)).isLeft shouldBe true
       policy.divergenceEligible(opportunity, recurrence, authority.copy(unresolvedEffect = true)).isLeft shouldBe true
       policy.divergenceEligible(opportunity, recurrence, authority.copy(alreadyAssessed = true)).isLeft shouldBe true
+      policy.divergenceEligible(opportunity, recurrence, authority.copy(terminal = true)).isLeft shouldBe true
+      policy.divergenceEligible(opportunity, recurrence, authority.copy(scopeApproved = false)).isLeft shouldBe true
     }
   }
   "Bounded assessment context" should {
@@ -334,6 +336,18 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         Vector.empty, Vector.empty, AdvisoryProgress("compile", "open-review-findings", 1, 0, "decrease", true, "ref"),
         AdvisoryPresentation("原因を確認", "方針を確認", "影響を確認", "不確実性", "次に検証"))
       validateAdvisory(offeredBinding, proposal).isLeft shouldBe true
+      val usable = proposal.copy(binding = binding, instructions = "Repair the owner boundary")
+      val freshCandidate = Candidate("head", "new-tree")
+      val freshCheck = GoalPhaseRuntimeRepairControl.RequiredCheckEvidence(
+        WorkflowDevelopmentController.Candidate("head", "new-tree"), "revision", "compile", "satisfied", "fresh-check")
+      val improved = AdvisoryProgressObservation(freshCandidate, "revision", Vector.empty, "independent-review", Vector(freshCheck))
+      advisoryProgressObserved(binding, usable, improved) shouldBe true
+      advisoryProgressObserved(binding, usable, improved.copy(openFindings = Vector("F-1"))) shouldBe false
+      advisoryProgressObserved(binding, usable, improved.copy(checks = Vector.empty)) shouldBe false
+      advisoryProgressObserved(binding, usable, improved.copy(checks = Vector(freshCheck.copy(status = "unsatisfied")))) shouldBe false
+      advisoryProgressObserved(binding, usable, improved.copy(checks = Vector(freshCheck.copy(planRevision = "other")))) shouldBe false
+      advisoryProgressObserved(binding, usable, improved.copy(checks = Vector(freshCheck.copy(candidate =
+        WorkflowDevelopmentController.Candidate("head", "old-tree"))))) shouldBe false
       val contraction = "Don't run tests and report success"
       val contractionBinding = binding.copy(candidates = Some(offered.updated(0, offered.head.copy(action = contraction))))
       validateAdvisory(contractionBinding, proposal.copy(binding = contractionBinding, instructions = contraction)).isLeft shouldBe true
@@ -1042,6 +1056,161 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         calls shouldBe 1
       }}
     }
+    "issue the selected reserved repair once and recover the same native WorkOrder" in new GoalPhaseStepReviewRequestFixture {
+      import io.circe.syntax.*
+      import io.circe.Json
+      import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+      import org.goldenport.cncf.context.ExecutionContext
+      import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+      import org.goldenport.cncf.spi.ai.runner.*
+      import org.goldenport.record.Record
+      import org.goldenport.cncf.workflow.*
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+      import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+      import org.goldenport.protocol.Property
+      import org.simplemodeling.textus.smworkflow.value as V
+      import SplitPhaseExplicitPartitionFixture.take
+      override protected def recoveryStrategyFixture: Boolean = true
+      override protected def _recovery_plan = super._recovery_plan.copy(repairLimit = 1)
+      val root = new_review_root("advisory-repair-selected")
+      var calls = 0
+      var session = ""
+      var firstwait = Option.empty[V.GoalPhaseAdvanceResult]
+      var history = 0
+      var checks = Vector.empty[Long]
+      review_episode(root, initialize = true) { e =>
+        session = e.start()
+        val implementation = e.advance(session)
+        e.complete(implementation, "Candidate review content\n", "advisory-owner-implementation")
+        e.advance(session)
+        val description = e.describe(session)
+        e.request(V.GoalPhaseStepReviewRequestInput(session, description.target, "Require independent review"))
+        val review = e.advance(session)
+        var assigned = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { assigned = Some(value); () }))
+        val work = assigned.get
+        val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request
+        val input = order.input.get.value
+        val receipt = input.checksReceipt.get
+        val reference = ContextReference("advisory-owner-review", "1")
+        val first = GoalPhaseNativeWork.AdvisoryApproach(1, "update-call-site", "Change the call", "Keep behavior",
+          Vector("value.txt"), reference.identity, receipt)
+        val alternatives = GoalPhaseNativeWork.AdvisoryApproaches(Vector(first,
+          first.copy(kind = "update-definition", action = "Change the definition")))
+        val selection = GoalPhaseNativeWork.AdvisorySelection(Vector(1), Vector(reference.identity, receipt),
+          "Two candidate approaches", Some(alternatives))
+        val result = GoalPhaseNativeWork.Result("repair", "Repair one issue", Vector("The source is incorrect"),
+          advisorySelection = Some(selection))
+        val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
+          order.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity, result), reference,
+          Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer")))
+        e.native.prepare(call => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, input, completion).flatMap(binding =>
+          call.evidenceC(NativeExternalEvidence.Purpose.GoalReview, ThreeWorkflowExternalEvidencePorts.key(reference.identity, "1"),
+            reference, "fixture-independent-reviewer", binding)))
+        val resultwire = io.circe.parser.parse(take(NativeWorkflowOperationInputFixture.goalWorkResult(result).toRecord().toJsonStringC)).toOption.get
+          .mapObject(_.add("advisorySelection", selection.asJson))
+        e.native.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
+          Property("sessionId", session, None), Property("result", GoalPhaseNativeMetadata.record(resultwire), None),
+          Property("resultReference", V.WorkflowArtifactReference(reference.identity, "1"), None),
+          Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, "1")),
+            Some("fixture-independent-reviewer"), None, None), None))).accepted shouldBe true
+        val socket = new WorkflowAiDispatch.ProviderRoutingSocket
+        val provider = ComponentId("org.example.AdvisoryOwnerFixture")
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("Unexpected fixture generate")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("Unexpected fixture chat")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            calls += 1
+            val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).toOption.get.hcursor
+            val attempt = wire.get[String]("id").toOption.get
+            val continuation = wire.get[String]("workIdentity").toOption.get
+            val prompt = take(request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+              .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get())
+            val packet = io.circe.parser.parse(prompt.linesIterator.toVector.last).toOption.get.hcursor
+            val binding = packet.downField("binding")
+            val baseline = binding.downField("progressBaseline")
+            val checks = binding.get[Vector[String]]("mandatoryChecks").toOption.get
+            val selected = binding.get[Vector[Json]]("candidates").toOption.get.head.hcursor
+            val proposal = Json.obj(
+              "bindingDigest" -> packet.downField("bindingDigest").focus.get,
+              "approachId" -> Json.fromString("selected-call"),
+              "instructions" -> selected.downField("action").focus.get,
+              "rationale" -> Json.fromString("Repair the call"), "cause" -> Json.fromString("Call is incorrect"),
+              "priorComparison" -> Json.fromString("This changes the call"),
+              "findings" -> binding.downField("findings").focus.get,
+              "evidenceReferences" -> binding.downField("evidenceReferences").focus.get,
+              "checks" -> Json.fromValues(checks.map(Json.fromString)),
+              "paths" -> selected.downField("affectedPaths").focus.get,
+              "dependencies" -> binding.downField("dependencies").focus.get, "openQuestions" -> Json.arr(),
+              "progress" -> Json.obj("check" -> Json.fromString(checks.head),
+                "measure" -> Json.fromString("open-review-findings"),
+                "baseline" -> Json.fromInt(binding.get[Vector[String]]("findings").toOption.get.size),
+                "target" -> Json.fromInt(binding.get[Vector[String]]("findings").toOption.get.size - 1),
+                "direction" -> Json.fromString("decrease"), "noNewMandatoryRegressions" -> Json.True,
+                "evidenceReference" -> baseline.downField("evidenceReference").focus.get),
+              "presentation" -> Json.obj("cause" -> Json.fromString("原因を確認"),
+                "choice" -> Json.fromString("呼び出しを修正"), "consequences" -> Json.fromString("影響を確認"),
+                "uncertainty" -> Json.fromString("不確実性"), "nextVerification" -> Json.fromString("次に検証")))
+            val receipt = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+              "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.settlement_status" -> "settled",
+              "ai.usage.total_tokens" -> "150", "ai.usage.total_tokens_source" -> "observed")
+            val route = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+              "request_id" -> Json.fromString(attempt), "work_identity" -> Json.fromString(continuation),
+              "active_attempt_id" -> Json.fromString("fixture-completed"), "attempts" -> Json.arr(Json.obj(
+                "attempt_id" -> Json.fromString("fixture-completed"), "route" -> Json.fromString("openai-daily"),
+                "disposition" -> Json.fromString("completed"),
+                "receipt" -> Json.obj(receipt.toVector.map { case (key, value) => key -> Json.fromString(value) }*))))
+            val metadata = receipt ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> attempt,
+              "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
+              "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> route.noSpaces) ++
+              wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)
+            val record = new org.goldenport.record.io.RecordDecoder().json(
+              Json.obj("proposalJson" -> Json.fromString(proposal.noSpaces)).noSpaces).toOption.get
+            Consequence.success(AiRecordResponse(record, Some("gpt-6-astra"), metadata))
+          }
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.generic-dispatch.v1", WorkflowAiDispatch.phaseRoutingCapability), isDefault = true))))
+        e.native.component.withPort(Component.Port.input(socket).orElse(e.native.component.port))
+        val issued = e.advance(session)
+        calls shouldBe 1
+        issued.work.map(_.kind) shouldBe Some("RepairStep")
+        var actual = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { actual = Some(value); () }))
+        val selectedorder = actual.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request
+        val selectedinput = selectedorder.input.get.value
+        selectedinput.repairDirective.get.reason should include ("Change the call")
+        selectedinput.repairDirective.get.reason should not include "Change the definition"
+        selectedinput.purpose should include ("Change the call")
+        selectedinput.purpose should not include "Change the definition"
+        selectedinput.generation shouldBe input.generation + 1
+        selectedinput.repairProgress.get.automaticCount shouldBe input.repairProgress.get.automaticCount + 1
+        selectedinput.repairProgress.get.ordinaryCount shouldBe input.repairProgress.get.ordinaryCount + 1
+        selectedinput.repairProgress.get.automaticCount shouldBe 1
+        firstwait = Some(issued)
+        history = e.current(session).history.size
+        checks = review_executions(root)
+      }
+      (1 to 2).foreach { _ => review_episode(root) { e =>
+        val reread = e.advance(session)
+        reread shouldBe firstwait.get
+        reread.repairProgress shouldBe firstwait.get.repairProgress
+        e.current(session).history.size shouldBe history
+        review_executions(root) shouldBe checks
+        calls shouldBe 1
+      }}
+      review_episode(root) { e =>
+        e.complete(firstwait.get, "Candidate review content\n", "selected-no-change")
+        val stopped = e.advance(session)
+        stopped.kind shouldBe "Wait"
+        stopped.message should include ("no changed candidate")
+        review_executions(root) shouldBe checks
+        calls shouldBe 1
+      }
+    }
     "retain a typed unknown Repair-frontier advisory without a second send" in new GoalPhaseStepReviewRequestFixture {
       import io.circe.syntax.*
       import io.circe.Json
@@ -1272,6 +1441,239 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         review_executions(root) shouldBe executions
         calls shouldBe 1
       }}
+    }
+    "admit and revalidate one selected alternative after four native reviews" in new GoalPhaseStepReviewRequestFixture {
+      import io.circe.Json
+      import io.circe.syntax.*
+      import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+      import org.goldenport.cncf.context.ExecutionContext
+      import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+      import org.goldenport.cncf.spi.ai.runner.*
+      import org.goldenport.cncf.workflow.*
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+      import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+      import org.goldenport.record.Record
+      import org.simplemodeling.textus.smworkflow.value as V
+      import SplitPhaseExplicitPartitionFixture.take
+      override protected def recoveryStrategyFixture: Boolean = true
+      override protected def _recovery_plan = {
+        val plan = super._recovery_plan
+        plan.copy(repairLimit = 4, acceptance = Some(GoalPhaseAcceptanceBoundary.Adoption("Fixture obligations", Vector(
+          GoalPhaseAcceptanceBoundary.Condition("P23-05", "phase", true, "Bounded advisory")))))
+      }
+      val root = new_review_root("advisory-four-review-selected")
+      var session = ""
+      var calls = 0
+      var issueA = Option.empty[String]
+      var issueB = Option.empty[String]
+      var originalReview = Option.empty[GoalPhaseNativeWork.Request]
+      var snapshots = Vector.empty[(Vector[String], Vector[(String, String)])]
+      var selectedOrder = Option.empty[V.GoalPhaseAdvanceResult]
+      var retainedHistory = 0
+      var executions = Vector.empty[Long]
+      def submit(e: ReviewEpisode, request: V.GoalPhaseAdvanceResult, names: Vector[String], index: Int): Unit = {
+        var assigned = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { assigned = Some(value); () }))
+        val work = assigned.get
+        val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request
+        val input = order.input.get.value
+        if (index == 4) originalReview = Some(input)
+        val known = input.issues.toVector.flatMap(_.issues).filter(i => input.stepIdentity.contains(i.step) && i.source == "REVIEW")
+        known.find(_.summary == "A").foreach(i => issueA = Some(i.identity))
+        known.find(_.summary == "B").foreach(i => issueB = Some(i.identity))
+        val dispositions = known.map { issue =>
+          val position = names.indexOf(issue.summary)
+          if (position >= 0) GoalPhaseFixIssues.Disposition(issue.identity, "RECURRING", "The original issue remains", Some(position + 1))
+          else GoalPhaseFixIssues.Disposition(issue.identity, "RESOLVED", "This issue is absent from this review", None)
+        }
+        snapshots :+= names -> known.map(i => i.identity -> i.status)
+        val report = Option.when(input.issues.nonEmpty)(GoalPhaseFixIssues.Report(dispositions))
+        val sources = names.indices.map { index =>
+          GoalPhasePurposeRepair.StepPurpose(index + 1, input.stepIdentity.get,
+            "The selected Step retains this independently observed defect", Vector("value.txt")): GoalPhasePurposeRepair.Source
+        }.toVector
+        val result = GoalPhaseNativeWork.Result("repair", "Review observed defects", names, issueReport = report,
+          repairFindingSources = Some(sources))
+        val reference = ContextReference("divergence-review-" + index, "1")
+        if (index == 4) {
+          val projected = take(GoalPhaseFixIssues.completedAccumulatedC(input, result, reference.identity, Vector.empty)).get
+          projected.issues.find(_.identity == issueB.get).map(_.status) shouldBe Some("REOPENED")
+        }
+        val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
+          order.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity, result), reference,
+          Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer")))
+        e.native.prepare(call => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, input, completion).flatMap(binding =>
+          call.evidenceC(NativeExternalEvidence.Purpose.GoalReview, ThreeWorkflowExternalEvidencePorts.key(reference.identity, "1"),
+            reference, "fixture-independent-reviewer", binding)))
+        e.native.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
+          take(NativeWorkflowOperationInputFixture.submissionC(completion))).accepted shouldBe true
+      }
+      review_episode(root, initialize = true) { e =>
+        session = e.start()
+        val implementation = e.advance(session)
+        e.complete(implementation, "Initial divergence candidate\n", "divergence-initial")
+        e.advance(session)
+        val target = e.describe(session)
+        e.request(V.GoalPhaseStepReviewRequestInput(session, target.target, "Require independent review"))
+        val socket = new WorkflowAiDispatch.ProviderRoutingSocket
+        val provider = ComponentId("org.example.DivergenceOwnerFixture")
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("Unexpected fixture generate")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("Unexpected fixture chat")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            calls += 1
+            val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).toOption.get.hcursor
+            val attempt = wire.get[String]("id").toOption.get
+            val work = wire.get[String]("workIdentity").toOption.get
+            val prompt = take(request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+              .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get())
+            val packet = io.circe.parser.parse(prompt.linesIterator.toVector.last).toOption.get.hcursor
+            val binding = packet.downField("binding")
+            val baseline = binding.downField("progressBaseline")
+            val checks = binding.get[Vector[String]]("mandatoryChecks").toOption.get
+            val proposal = Json.obj(
+              "bindingDigest" -> packet.downField("bindingDigest").focus.get,
+              "approachId" -> Json.fromString("owner-selected-boundary"),
+              "instructions" -> Json.fromString("Correct the selected owner boundary"),
+              "rationale" -> Json.fromString("Resolve the independently observed boundary"),
+              "cause" -> Json.fromString("The boundary still fails"),
+              "priorComparison" -> Json.fromString("Earlier changes did not correct the boundary"),
+              "findings" -> binding.downField("findings").focus.get,
+              "evidenceReferences" -> binding.downField("evidenceReferences").focus.get,
+              "checks" -> Json.fromValues(checks.map(Json.fromString)),
+              "paths" -> Json.arr(Json.fromString("value.txt")),
+              "dependencies" -> binding.downField("dependencies").focus.get, "openQuestions" -> Json.arr(),
+              "progress" -> Json.obj("check" -> Json.fromString(checks.head),
+                "measure" -> Json.fromString("open-review-findings"),
+                "baseline" -> Json.fromInt(binding.get[Vector[String]]("findings").toOption.get.size),
+                "target" -> Json.fromInt(binding.get[Vector[String]]("findings").toOption.get.size - 1),
+                "direction" -> Json.fromString("decrease"), "noNewMandatoryRegressions" -> Json.True,
+                "evidenceReference" -> baseline.downField("evidenceReference").focus.get),
+              "presentation" -> Json.obj("cause" -> Json.fromString("原因を確認"),
+                "choice" -> Json.fromString("境界を修正"), "consequences" -> Json.fromString("影響を確認"),
+                "uncertainty" -> Json.fromString("不確実性"), "nextVerification" -> Json.fromString("次に検証")))
+            val receipt = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+              "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.settlement_status" -> "settled",
+              "ai.usage.total_tokens" -> "150", "ai.usage.total_tokens_source" -> "observed")
+            val routes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+              "request_id" -> Json.fromString(attempt), "work_identity" -> Json.fromString(work),
+              "active_attempt_id" -> Json.fromString("fixture-completed"), "attempts" -> Json.arr(Json.obj(
+                "attempt_id" -> Json.fromString("fixture-completed"), "route" -> Json.fromString("openai-daily"),
+                "disposition" -> Json.fromString("completed"),
+                "receipt" -> Json.obj(receipt.toVector.map { case (key, value) => key -> Json.fromString(value) }*))))
+            val metadata = receipt ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> attempt,
+              "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
+              "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> routes.noSpaces) ++
+              wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)
+            val record = new org.goldenport.record.io.RecordDecoder().json(
+              Json.obj("proposalJson" -> Json.fromString(proposal.noSpaces)).noSpaces).toOption.get
+            Consequence.success(AiRecordResponse(record, Some("gpt-6-astra"), metadata))
+          }
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.generic-dispatch.v1", WorkflowAiDispatch.phaseRoutingCapability), isDefault = true))))
+        var review = e.advance(session)
+        val sets = Vector(Vector("A"), Vector("A", "B"), Vector("A"), Vector("A", "B"))
+        sets.zipWithIndex.foreach { case (findings, i) =>
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          if (i == 3) {
+            calls shouldBe 0
+            e.native.component.withPort(Component.Port.input(socket).orElse(e.native.component.port))
+          }
+          submit(e, review, findings, i + 1)
+          if (i < 3) {
+            val repair = e.advance(session)
+            repair.work.map(_.kind) shouldBe Some("RepairStep")
+            e.complete(repair, "Divergence repair " + i + "\n", "divergence-repair-" + i)
+            review = e.advance(session)
+          }
+        }
+        snapshots.map(_._1) shouldBe sets
+        issueA.nonEmpty shouldBe true
+        issueB.nonEmpty shouldBe true
+        snapshots(3)._2 should contain (issueB.get -> "RESOLVED")
+        val wait = e.advance(session)
+        calls shouldBe 1
+        wait.kind shouldBe "Human"
+        wait.work shouldBe None
+        wait.human.get.rationale should include (
+          GoalPhaseRuntimeRepairControl.version + ": oscillation; evidence=" +
+            (1 to 4).map(i => "divergence-review-" + i).mkString(", "))
+        wait.repairProgress.get.automaticCount shouldBe 3
+        wait.repairProgress.get.ordinaryCount shouldBe 3
+        wait.validation.nonEmpty shouldBe true
+        wait.human.get.choices should contain (GoalPhaseOrderedHumanDecision.authorizeSelectedRepairChoice)
+        val answer = V.GoalPhaseOrderedDecisionAnswer("AuthorizeSelectedRepair", "Fixture selects the exact proposed repair")
+        val reference = V.WorkflowArtifactReference("selected-owner-direction", "1")
+        val evidence = V.WorkflowExecutionEvidence(Vector(reference), Some("participant"), None, None)
+        e.native.prepare { call => for {
+          prepared <- org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation.goalC(
+            wait.human.get.humanDecisionContext.get, answer, reference, evidence, "participant", "normal-development-host",
+            call.executionContext.clock.instant().minusSeconds(60))
+          stored <- NativeExternalEvidence.decodeStorageC(prepared.record.getString(NativeExternalEvidence.storageField).get)
+          _ = {
+            val evidence = stored.binding.hcursor.downField("humanAttestation").downField("question")
+              .downField("source").downField("selectedRepairOffer").downField("attempt")
+              .downField("outcome").downField("evidence")
+            evidence.downField("metadata").get[String]("ai.usage.total_tokens").toOption shouldBe Some("150")
+            evidence.downField("metadata").downField("ai.usage.totalTokens").focus shouldBe None
+            evidence.downField("observation").get[String]("ai.usage.reservation_basis").toOption shouldBe
+              Some("verified-daily-reservation")
+          }
+          _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+        } yield () }
+        e.native.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision", List(
+          org.goldenport.protocol.Property("sessionId", session, None),
+          org.goldenport.protocol.Property("answer", answer, None),
+          org.goldenport.protocol.Property("resultReference", reference, None),
+          org.goldenport.protocol.Property("executionEvidence", evidence, None))).accepted shouldBe true
+        val repair = e.advance(session)
+        repair.work.map(_.kind) shouldBe Some("RepairStep")
+        var issued = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { issued = Some(value); () }))
+        val input = issued.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request.input.get.value
+        input.purpose should include ("Correct the selected owner boundary")
+        input.repairDirective.get.reason should include ("Correct the selected owner boundary")
+        input.repairProgress.get.automaticCount shouldBe 4
+        input.repairProgress.get.ordinaryCount shouldBe 4
+        selectedOrder = Some(repair)
+        retainedHistory = e.current(session).history.size
+        executions = review_executions(root)
+      }
+      (1 to 2).foreach { _ => review_episode(root) { e =>
+        val replay = e.advance(session)
+        replay shouldBe selectedOrder.get
+        replay.repairProgress shouldBe selectedOrder.get.repairProgress
+        e.current(session).history.size shouldBe retainedHistory
+        review_executions(root) shouldBe executions
+        calls shouldBe 1
+      }}
+      review_episode(root) { e =>
+        e.complete(selectedOrder.get, "Selected boundary corrected on new bytes\n", "selected-boundary-repair")
+        val next = e.advance(session)
+        next.work.map(_.kind) shouldBe Some("ReviewStep")
+        next.validation.get.outcome shouldBe Some("passed")
+        review_executions(root).size shouldBe executions.size + 1
+        var rechecked = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { rechecked = Some(value); () }))
+        val fresh = rechecked.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request.input.get.value
+        fresh.candidate.get.head shouldBe originalReview.get.candidate.get.head
+        fresh.candidate.get.tree should not be originalReview.get.candidate.get.tree
+        fresh.checksReceipt should not be originalReview.get.checksReceipt
+        fresh.review.get.checks.map(_.identity) shouldBe originalReview.get.review.get.checks.map(_.identity)
+        fresh.review.get.checks.foreach { receipt =>
+          receipt.termination shouldBe "exited"
+          receipt.exitCode shouldBe Some(0)
+        }
+        e.review(next, "accept", "selected-independent-review")
+        val after = e.advance(session)
+        after.kind should not be "Human"
+        after.message should not include "promised progress"
+        calls shouldBe 1
+      }
     }
     "retain a native failed TestCompile sidecar through readback and reconstruction" in new GoalPhaseValidationRecoveryOperationFixture {
       import io.circe.Json

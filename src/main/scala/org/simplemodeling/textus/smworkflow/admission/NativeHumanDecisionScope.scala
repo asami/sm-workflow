@@ -10,7 +10,8 @@ import NativeExternalEvidence.Purpose
   * Native completion owns live state, result type and CAS.
   * @since   Oct.  8, 2026
   *  version Oct. 23, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeHumanDecisionScope {
@@ -24,6 +25,11 @@ private[smworkflow] object NativeHumanDecisionScope {
       participant <- text(body, "submittingParticipant")
       question <- at(body, "question").flatMap(questionTarget(_, purpose))
       answer <- at(body, "answer").flatMap(answerTarget(_, purpose))
+      _ <- if (purpose != Purpose.GoalHuman) Right(()) else {
+        val selected = answer.hcursor.get[String]("choice").contains(GoalPhaseOrderedHumanDecision.authorizeSelectedRepairChoice)
+        val offer = question.hcursor.downField("source").downField("selectedRepairOffer").focus.nonEmpty
+        Either.cond(!selected || offer, (), "selected repair direction requires its actual offered question")
+      }
     } yield Json.obj("componentInstance" -> Json.fromString(owner), "humanAttestation" -> Json.obj(
       "kind" -> Json.fromString(kind(purpose)),
       "submittingParticipant" -> Json.fromString(participant), "question" -> question, "answer" -> answer))
@@ -95,6 +101,31 @@ private[smworkflow] object NativeHumanDecisionScope {
           recovery.isEmpty && revision.isEmpty, (), "Human reconstruction crosses its actual Session/result source")
       } yield Some(GoalPhaseDevelopmentReconstruction.codec.encode(decoded))
     }
+    offer <- input("selectedRepairOffer") match {
+      case None => Right(None)
+      case Some(value) => for {
+        decoded <- value.as[GoalPhaseOrderedHumanDecision.SelectedRepairOffer].left.map(_.message)
+        proposal <- GoalPhaseStrategicTaskDesign.advisoryReplay(decoded.attempt).flatMap(
+          _.toRight("selected repair has no completed proposal"))
+        b = proposal.binding
+        _ <- Either.cond(decoded.participant == decoded.attempt.intent.participant &&
+          b.opportunity.owner == "GoalPhaseWorkflow" &&
+          fields("instanceIdentity").flatMap(_.asString).contains(b.opportunity.session) &&
+          plan("identity").flatMap(_.asString).contains(b.planIdentity) &&
+          plan("revision").flatMap(_.asString).contains(b.planRevision) && step.contains(decoded.step) &&
+          candidate.hcursor.get[String]("head").contains(b.candidate.head) &&
+          candidate.hcursor.get[String]("tree").contains(b.candidate.tree) &&
+          reference.hcursor.get[String]("identity").contains(decoded.requestingResultIdentity) &&
+          reference.hcursor.get[String]("revision").contains(decoded.requestingResultRevision) &&
+          currentprogress.contains(summon[io.circe.Encoder[GoalPhaseRepairProgress.Snapshot]].apply(decoded.progress)) &&
+          decoded.generation >= 0 && Vector(decoded.originalStop, decoded.participant, decoded.step,
+            b.opportunity.sequence, b.opportunity.trigger, decoded.attempt.intent.attempt,
+            decoded.attempt.intent.continuation, decoded.attempt.intent.requestReference).forall(_exact) &&
+          GoalPhaseRepairProgress.validateC(decoded.progress).isSuccess &&
+          decoded.progress.automaticCount < decoded.progress.effectiveLimit.getOrElse(decoded.progress.limit) &&
+          revision.isEmpty && recovery.isEmpty && reconstruction.isEmpty, (), "selected repair offer crosses its Human source")
+      } yield Some(summon[io.circe.Encoder[GoalPhaseOrderedHumanDecision.SelectedRepairOffer]].apply(decoded))
+    }
     assigned = fields.add("stepIdentity", step.map(Json.fromString).getOrElse(Json.Null))
       .add("generation", Json.fromLong(generation)).add("selectedPlan", Json.fromJsonObject(plan))
       .add("originalBase", base).add("candidate", candidate)
@@ -106,7 +137,8 @@ private[smworkflow] object NativeHumanDecisionScope {
     val revised = revision.fold(progress)(value => progress.add("planRevision", value))
     val recovered = recovery.fold(revised)(value => revised.add("sourceHistoryRecovery", value))
     val reconstructed = reconstruction.fold(recovered)(value => recovered.add("developmentReconstruction", value))
-    observations.fold(reconstructed)(value => reconstructed.add("result", value))
+    val selectedOffer = offer.fold(reconstructed)(value => reconstructed.add("selectedRepairOffer", value))
+    observations.fold(selectedOffer)(value => selectedOffer.add("result", value))
   }
 
   private def repositorySource(input: JsonObject): Either[String, Json] = for {
@@ -125,8 +157,10 @@ private[smworkflow] object NativeHumanDecisionScope {
   private def answerTarget(input: JsonObject, purpose: Purpose): Either[String, Json] = for {
     reference <- at(input, "reference").flatMap(referenceTarget)
     choice <- text(input, "choice")
-    stepDeferral = purpose == Purpose.GoalHuman && choice == GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice
-    fields <- strings(input, Vector("worker", "choice") ++ Option.when(stepDeferral)("rationale"))
+    needsRationale = purpose == Purpose.GoalHuman && Set(GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice,
+      GoalPhaseOrderedHumanDecision.authorizeSelectedRepairChoice)(choice)
+    fields <- strings(input, Vector("worker", "choice") ++ Option.when(needsRationale)("rationale"))
+    _ <- Either.cond(!needsRationale || fields("rationale").flatMap(_.asString).exists(_exact), (), "Human rationale is absent")
     resolutions <- if (purpose != Purpose.RepositoryHuman || choice != "ProvideResolution") Right(Vector.empty[Json])
       else input("resolutions").flatMap(_.asArray).toRight("Human resolutions must be an array").flatMap(
         _.foldLeft[Either[String, Vector[Json]]](Right(Vector.empty))((prior, value) => for {

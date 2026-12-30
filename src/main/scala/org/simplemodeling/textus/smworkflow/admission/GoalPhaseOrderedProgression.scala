@@ -252,6 +252,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class DecisionResumptionAdmitted(evidence: String) extends Event
   /** Host-verified consent for one exhausted positive Step repair window only. */
   final case class RepairContinuationAdmitted(evidence: String) extends Event
+  /** A separately attested alternative uses the original remaining allowance;
+    * unlike renewal this event never resets observations or counters. */
+  final case class SelectedRepairAdmitted(evidence: String, original: RepairDirective,
+    selected: RepairDirective, candidate: Snapshot, expectedGeneration: Long,
+    expectedRepairs: Int, expectedOrdinaryRepairs: Int) extends Event
   final case class RepairWindowHoldAdmitted(evidence: String) extends Event
   private[admission] val repairWindowHeldMessage =
     "The Release repair window is renewed at zero. The pending repair remains held until explicit direction."
@@ -589,6 +594,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         reason = Some(trend.getOrElse(repairControl.map(c => c.policy + ": runtime repair budget exhausted; " +
           "selected=" + c.selectedLimit + "; effective=" + c.effectiveLimit + "; evidence=" + reference).getOrElse(legacyreason))))
     }
+
+    /** Replace guidance only inside the owner's already reserved repair batch.
+      * The native owner authenticates the review and the selected proposal. */
+    private[admission] def _admit_reserved_alternative_c(original: RepairDirective,
+        selected: RepairDirective): Consequence[State] =
+      if (stage == Stage.Repair && generation > 0 && repairs > 0 && repairs <= effectiveRepairLimit &&
+          repairDirective.contains(original) && _valid_directive(original) && _valid_directive(selected) &&
+          selected.findings == original.findings && pendingRepair.isEmpty && !policyRepairPending &&
+          closureIntent.isEmpty && decision.isEmpty)
+        success(Stage.Repair, newDirective = Some(selected))
+      else invalid("selected alternative requires the original reserved repair")
 
     /** Policy adoption neither reserves a batch nor opens a continuation window. */
     private[admission] def adoptRepairPolicyC(choice: String, evidence: String,
@@ -1368,6 +1384,18 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newDirective = pendingRepair, newPendingRepair = None, newHeldPhaseRepair = pendingRepair,
           reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty)
+      case SelectedRepairAdmitted(evidence, original, selected, selectedCandidate, expectedGeneration,
+          expectedRepairs, expectedOrdinaryRepairs) if stage == Stage.Decision && text(evidence) &&
+          !documentDecision && !policyRepairPending && !phaseWide && pendingRepair.contains(original) &&
+          _valid_directive(original) && _valid_directive(selected) && selected.findings == original.findings &&
+          candidate.contains(selectedCandidate) && checksReceipt.nonEmpty && closureIntent.isEmpty &&
+          decisionSource.contains(Stage.Review) && repairControl.flatMap(_.stop).nonEmpty &&
+          generation == expectedGeneration && repairs == expectedRepairs && ordinaryRepairs == expectedOrdinaryRepairs &&
+          repairs < effectiveRepairLimit && generation < Long.MaxValue =>
+        R.admitBatchC(repairs, ordinaryRepairs, effectiveRepairLimit).flatMap(counts =>
+          success(Stage.Repair, newGeneration = generation + 1, newRepairs = counts.automatic,
+            newOrdinaryRepairs = counts.ordinary, newDirective = Some(selected), newPendingRepair = None,
+            newpolicypending = false, reason = None, clear = true))
       case RepairContinuationAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           !documentDecision && effectiveRepairLimit > 0 &&
           (repairs >= effectiveRepairLimit || repairControl.flatMap(_.stop).nonEmpty) &&
