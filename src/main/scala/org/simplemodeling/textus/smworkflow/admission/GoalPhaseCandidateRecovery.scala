@@ -29,7 +29,8 @@ import GoalPhaseStagePrelaunchRecovery as P
   * Old process settlement remains unknown; no completed effect is replayed.
   * @since   Oct. 22, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseCandidateRecovery {
@@ -255,7 +256,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
     t.inspection.selectedPaths != null && t.inspection.selectedPaths.nonEmpty &&
     t.inspection.selectedPaths.distinct == t.inspection.selectedPaths && t.inspection.stagedPaths.isEmpty &&
     t.inspection.candidate.isEmpty && t.inspection.changedPaths.isEmpty && t.inspection.diff.isEmpty && t.inspection.stepEvidence.isEmpty &&
-    GoalPhaseNativeCandidateBoundary.parentC(t.controller.tip, t.inspection.continuation).isSuccess &&
+    C.parentC(t.controller.tip, t.inspection).isSuccess &&
     t.candidatePaths != null && t.candidatePaths.distinct == t.candidatePaths && t.managementPaths != null &&
     t.managementPaths.distinct == t.managementPaths && (t.candidatePaths ++ t.managementPaths).forall(RepositorySyncNativeConflictInput.relative) &&
     t.controller.plan.steps(t.controller.cursor).ownedPaths.forall(t.candidatePaths.contains) &&
@@ -305,7 +306,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
           t.inspection.dependency.isEmpty && t.inspection.dependencyOrigin.isEmpty &&
           t.inspection.dependencySourceStages.isEmpty && t.inspection.dependencySourceCapture.isEmpty &&
           t.inspection.dependencySourceGuard.isEmpty &&
-          GoalPhaseNativeCandidateBoundary.parentC(t.controller.tip, t.inspection.continuation).toOption.exists(parent =>
+          C.parentC(t.controller.tip, t.inspection).toOption.exists(parent =>
             P.valid(stage, t.root, t.branch, parent, t.inspection.selectedPaths, t.inspection.selectedPaths.take(index))) &&
           stage.intentIdentity == _identity(t, "stage-intent-" + index) && stage.selection == "goal-path-" + ordinal &&
           BigInt(stage.intentRecordRevision) == next && t.frontierRevision ==
@@ -474,7 +475,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
       selected = "goal-path-" + ordinal
       rejected <- P.retainedC(session, core, from, staged._1, index, selected)
       frontier = rejected.getOrElse(staged._1)
-      parent <- GoalPhaseNativeCandidateBoundary.parentC(controller.tipSnapshot, inspected._2.continuation)
+      parent <- C.parentC(controller.tipSnapshot, inspected._2)
       recorded <- captured match {
         case Some(stage) => Consequence.success(stage.repository -> stage.files)
         case None => P.observeC(core, d.target.root.toString, d.target.localBranch, parent,

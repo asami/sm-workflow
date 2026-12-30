@@ -23,7 +23,7 @@ import GoalPhasePartialCommitClosure as P
   * storage and an intent without a recorded result is never automatically rerun.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeClosure {
@@ -353,6 +353,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
     dependencyPreconditions: () => Consequence[Unit], candidate: Option[GoalPhaseNativeCandidate.Saved],
     beforenewcommit: Option[(String, Vector[String]) => Consequence[Unit]]) {
     private val _owned_paths = controller.plan.steps(controller.cursor).ownedPaths
+    private def _qualified_fixtures_c(dirty: Vector[G.DirtyPath]): Consequence[Unit] =
+      candidate.fold(Consequence.unit)(saved => GoalPhaseNativeCandidate.requireQualifiedFixturesC(saved.payload, dirty))
     private def _existing_progress_c: Consequence[Unit] = for {
       selected <- candidate.map(Consequence.success).getOrElse(F.invalid("existing work has no exact supplemented candidate"))
       _ <- GoalPhaseCommittedStepWork.authenticateC(session, core, selected, controller)
@@ -645,6 +647,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
     def recheckRecoveryC(progress: Progress): Consequence[Unit] = for {
       _ <- progress.recovery.fold(Consequence.unit) { saved => for {
       actual <- R.observeC(d, core, input, ordinal)
+      _ <- if (saved.payload.choice == "CompletePartialCommit") _qualified_fixtures_c(actual.dirty) else Consequence.unit
       _ <- if (actual == saved.payload.target.observation) Consequence.unit
         else F.invalid("closure recovery Git observation or physical selection drifted before its new effect")
       _ <- R.choiceC(saved.payload.target, saved.payload.choice)
@@ -803,6 +806,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       root <- G.rootC(core)
       native <- G.inspectC(core)
       actual = native.observed
+      _ <- _qualified_fixtures_c(actual.dirty)
       _ <- CommitHygiene.partialDiagnostic(actual.dirty, actual.dirty.filter(p =>
         scope.contains(p.path) && CommitHygiene.supported(p.path) && p.index != ' ').map(_.path))
         .fold(Consequence.unit)(F.invalid(_))
@@ -825,6 +829,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       admitted <- admitChangesC(progress.failed, differences)
       _ <- beforenewcommit.fold(Consequence.unit)(_(index, admitted.map(_.path)))
       after <- G.observeC(core)
+      _ <- _qualified_fixtures_c(after.dirty)
       afterindex <- G.indexTreeC(core)
       afterroot <- G.rootC(core)
       _ <- if (afterroot == root && afterindex == index && after.branch == actual.branch && after.head == input.parent.head && after.tree == input.parent.tree &&

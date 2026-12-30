@@ -93,6 +93,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       value.lineage.zipWithIndex.forall { (commit, index) =>
         !commit.parents.exists(value.lineage.take(index).map(_.identity).contains)
       }
+
+  private[admission] def protectedStepContinuationValid(anchor: Snapshot, value: CandidateContinuation): Boolean =
+    continuationValid(anchor, value) && value.lineage.zip(value.lineage.drop(1)).forall { (next, previous) =>
+      next.parents == Vector(previous.identity) && next.tree != previous.tree
+    }
   final case class Commit(identity: String, parent: String, tree: String)
   object Commit {
     given Encoder[Commit] = deriveEncoder
@@ -434,6 +439,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           stepAdmission.isEmpty && releaseCommit.isEmpty && phaseReviewedCandidate.isEmpty && phaseRecordingPaths.isEmpty)
         success(Stage.Implementation, newcandidateparent = Some(successor))
       else invalid("Protected history compatibility requires the original unissued Implementation base and distinct successor")
+
+    /** The native candidate owner binds the anchor to the retained compatibility review. */
+    private[admission] def protectedCandidateObservedC(value: Snapshot, anchor: Snapshot,
+      proof: CandidateContinuation): Consequence[State] =
+      if (stage == Stage.InspectCandidate && !phaseWide && cursor == completed.size && candidate.isEmpty &&
+          validSnapshot(value) && protectedStepContinuationValid(anchor, proof) &&
+          value.head == proof.parent.head && value.tree != proof.parent.tree && value.tree != anchor.tree)
+        success(Stage.Validation, newCandidate = Some(value), newcandidateparent = Some(proof.parent),
+          newreplanbases = _replan_bases.filterNot(_.prefix == cursor) :+ ReplanBase(cursor, anchor))
+      else invalid("Protected Step candidate differs from its qualified anchor, checkpoint or pending delta")
 
     /** A new execution schedule may retire applicability without erasing commit ancestry.
       * The native owner proves the withdrawn WorkOrder, participant direction and source admission.
@@ -1440,6 +1455,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       newstepsuppression: Option[Vector[String]] = stepFixCheckSuppression,
       newphasesuppression: Option[Vector[String]] = phaseFixCheckSuppression,
       newHeldPhaseRepair: Option[RepairDirective] = heldPhaseRepair,
+      newreplanbases: Vector[ReplanBase] = _replan_bases,
       clear: Boolean = false): Consequence[State] = Consequence.success(new State(plan, nextStage,
       cursor, newGeneration, newRepairs, base, completed, if (clear) None else newCandidate,
       if (clear) None else newChecks, if (clear) None else newReview,
@@ -1455,7 +1471,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral,
       stepFixCheckSuppression = if (clear) None else newstepsuppression,
       phaseFixCheckSuppression = if (clear) None else newphasesuppression, heldPhaseRepair = newHeldPhaseRepair,
-      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures))
+      _replan_bases = newreplanbases, _accepted_step_closures = _accepted_step_closures))
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {
@@ -1606,7 +1622,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   private def path(value: String) = text(value) && !value.startsWith("/") && !value.contains("\\") &&
     value.split("/", -1).forall(p => p.nonEmpty && p != "." && p != ".." && p != ".git")
   private def oid(value: String) = value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")
-  private def validSnapshot(value: Snapshot) = value != null && oid(value.head) && oid(value.tree)
+  private[admission] def validSnapshot(value: Snapshot): Boolean = value != null && oid(value.head) && oid(value.tree)
   private def _valid_directive(value: RepairDirective) = value != null && text(value.reason) &&
     value.findings != null && value.findings.nonEmpty && value.findings.forall(text)
   private def validCommit(value: Commit) = value != null && oid(value.identity) && oid(value.parent) && oid(value.tree)

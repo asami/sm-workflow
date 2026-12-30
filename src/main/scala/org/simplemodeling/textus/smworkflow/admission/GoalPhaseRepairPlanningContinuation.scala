@@ -84,8 +84,9 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
           .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted candidate continuation"))
         protectedpaths = (state.plan.steps.take(index + 1).flatMap(_.ownedPaths) ++
           candidates.take(index + 1).flatMap(_.changedPaths)).distinct
-      } yield retained :+ AcceptedPredecessor(accepted.closed.commit, proof, protectedpaths, candidate.sourceRevision.toLongOption,
-        accepted.closed.partialCompletion)
+      } yield if (candidate.qualifiedStepBase.nonEmpty) retained
+        else retained :+ AcceptedPredecessor(accepted.closed.commit, proof, protectedpaths, candidate.sourceRevision.toLongOption,
+          accepted.closed.partialCompletion)
     }
   } yield predecessors
 

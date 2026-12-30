@@ -35,7 +35,7 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -888,7 +888,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       case Some(saved) => if (saved.payload == payload) Consequence.unit
         else F.invalid("Retained Step Admission candidate association differs from its original checks or proof")
       case None => for {
-        _ <- GoalPhaseAdmissionResumeCandidate.currentC(d, core, selected, state, captured)
+        _ <- GoalPhaseAdmissionResumeCandidate.currentC(d, core, selected, state, captured, reassessment.payload.candidate)
         appended <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
           _reference(successor, resumeKey), from, from.revision, entry, TypedValue(codec.typeIdentity, payload)),
           ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
@@ -904,7 +904,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       case None => Consequence.unit
       case Some(reuse) => for {
         _ <- _admission_reuse_candidate_c(candidate, controller, saved.payload, reuse)
-        _ <- GoalPhaseAdmissionResumeCandidate.currentC(d, core, candidate, controller, reuse.proof)
+        _ <- GoalPhaseAdmissionResumeCandidate.currentC(d, core, candidate, controller, reuse.proof, reuse.originalCandidate)
       } yield ()
     }
 
@@ -1222,10 +1222,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private def _selected_candidate_current_c(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
     controller: O.State, failed: Saved, parent: O.Snapshot): Consequence[Unit] =
     failed.payload.admissionReuse match {
-      case Some(reuse) => GoalPhaseAdmissionResumeCandidate.currentC(d, core, candidate, controller, reuse.proof)
+      case Some(reuse) => GoalPhaseAdmissionResumeCandidate.currentC(d, core, candidate, controller, reuse.proof, reuse.originalCandidate)
       case None => for {
         root <- G.rootC(core)
         actual <- G.observeC(core)
+        _ <- GoalPhaseNativeCandidate.requireQualifiedFixturesC(candidate.payload, actual.dirty)
         index <- G.indexTreeC(core)
         _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
             actual.head == parent.head && actual.tree == parent.tree && index == failed.payload.candidate.tree &&
@@ -2529,6 +2530,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
         else F.invalid("native validation candidate parent differs from its retained proof")
       root <- G.rootC(core)
       actual <- G.observeC(core)
+      _ <- GoalPhaseNativeCandidate.requireQualifiedFixturesC(candidate.payload, actual.dirty)
       tree <- G.indexTreeC(core)
       scoped = candidate.payload.selectedPaths
       _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
@@ -2551,6 +2553,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       _ <- if (B.pathsOwned(paths.map(_.value), scoped) && (!whole || plan.phasePathsOwned(paths.map(_.value)))) Consequence.unit
         else F.invalid("native validation includes an unrelated index delta")
       after <- G.observeC(core)
+      _ <- GoalPhaseNativeCandidate.requireQualifiedFixturesC(candidate.payload, after.dirty)
       index <- G.indexTreeC(core)
       afterroot <- G.rootC(core)
       _ <- if (afterroot == root && after.branch == actual.branch && after.head == parent.head && after.tree == parent.tree &&

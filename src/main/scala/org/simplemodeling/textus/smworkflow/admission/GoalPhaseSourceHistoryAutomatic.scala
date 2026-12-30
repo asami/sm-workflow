@@ -24,7 +24,8 @@ import GoalPhaseSourceHistoryRecovery as R
 /** Same-authority mechanical selection has its own provenance. A caller's
   * finite transport observation is a fact, never a Human answer or File result.
   * @since   Nov.  6, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
@@ -176,7 +177,8 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
   def retainedC(session: F.Session, d: F.Declaration, core: ActionCall.Core, original: InstanceRecord,
     controller: O.State, documentpolicy: Option[GoalPhaseDocumentProgress.Policy], recordingpaths: Vector[String],
     completedcandidates: Vector[GoalPhaseNativeCandidate.Payload], human: Option[H.Source] = None,
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Option[Saved]] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[Option[Saved]] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     mechanical <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(original.identity.value +
       ":ordered-source-history-automatic:" + original.revision.value, "1"))(using core.executionContext)
@@ -200,7 +202,7 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
       case Some((next, payload)) => for {
         selected <- codec.decode(codec.encode(payload)).fold(F.invalid, Consequence.success)
         recovery <- R._captured_target_c(session, d, core, original, controller, documentpolicy, recordingpaths,
-          completedcandidates, selected.target.recovery, primaryRepair)
+          completedcandidates, selected.target.recovery, primaryRepair, protectedStep)
         previous <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(selected.target.frontierRevision.toLong))
         expected = N.Target(recovery, previous.revision.value.toString, previous.causation.value, N.policy,
           human.map(question => N.Question(H.identity(question).value, previous.revision.value.toString)))

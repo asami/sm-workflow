@@ -218,6 +218,37 @@ accepted facts, while an operation about to check, review or commit rechecks
 the current candidate HEAD, parent tree and global index. This adds no CML
 stage, semantic assignment, generation increment, repair charge or consent.
 
+An issued Step with an admitted protected-history compatibility successor can
+continue through typed candidate inspection when a Step-owned checkpoint and
+pending Step changes follow that successor. Each descendant commit must have
+one parent, change at least one path, and stay within the selected Step and
+registered primary paths. The runtime checks each edge, so changing and later
+restoring a qualified fixture still fails admission. The qualified fixture
+paths must remain clean through inspection, validation, live review checks and
+Step commit. Existing Git
+observations reject replacement history and require the qualified repository
+and branch.
+
+The mixed candidate has a pending index delta against the checkpoint and a
+nonempty net Step diff against the qualified successor. For overlapping
+committed and pending edits, review sees the final staged change against that
+successor once. The checkpoint is the physical parent for staging checks and
+Step closure. The successful Step evidence records the combined diff, while
+the original predecessor and compatibility review stay in history. Later
+Step planning and whole-Phase review reuse that accepted evidence. The sparse
+`qualifiedStepBase` candidate field binds the successor snapshot and exact
+fixture paths for the mixed path. Whole-Phase capture and checks carry those
+paths in the retained Step evidence and require them to be clean in the
+current worktree and index.
+Direct-successor records keep their original encoding. Clean committed-only
+work follows its separate qualification contract.
+
+An admitted ADMISSION planning association preserves the exact pending tree
+delta between the original checked index and its actual commit parent. The
+associated candidate keeps the original combined review diff. Closure checks
+the original pending paths and the authorized closure changes against the
+actual index.
+
 Unrelated unstaged tracked, untracked and ignored files may coexist with a
 candidate. Every unmerged entry, unsupported status, cross-ownership rename or
 foreign staged index delta is rejected before the first selected staging

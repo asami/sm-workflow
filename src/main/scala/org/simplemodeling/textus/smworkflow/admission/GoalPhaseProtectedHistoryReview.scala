@@ -5,7 +5,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
-import org.goldenport.cncf.processexecution.GitObjectId
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -17,13 +17,19 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
+import GoalPhaseNativeCandidateBoundary as B
+import RepositorySyncManagedGitObservation as G
 import RepositorySyncNativeMergeValidation as R
 import StandaloneFixExecution as S
+import WorkflowManagedProcessExecution as E
 import WorkflowSbtValidation.{Kind, Outcome}
 import StandaloneFixExecution.given
 
 /** Qualification of an immutable protected history gap by an independent native
   * review of the actual committed source. Earlier Step receipts remain unchanged.
+  * @since   Dec. 27, 2026
+  * @version Dec. 30, 2026
+  * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseProtectedHistoryReview {
   val describeOperation = "describeGoalPhaseProtectedHistoryReview"
@@ -131,8 +137,11 @@ private[smworkflow] object GoalPhaseProtectedHistoryReview {
     _text(value.priorReviewSession) && value.priorReviewRevision > 0 &&
       GitObjectId.parseC(value.candidate.head).toOption.exists(_.value == value.candidate.head) &&
       GitObjectId.parseC(value.candidate.tree).toOption.exists(_.value == value.candidate.tree) &&
-      value.paths.nonEmpty && value.paths.size <= 32 && value.paths.distinct == value.paths &&
-      value.paths.forall(path => _text(path) && GoalPhasePurposeRepair.path(path))
+      _valid_fixture_paths(value.paths)
+
+  private def _valid_fixture_paths(paths: Vector[String]): Boolean =
+    paths != null && paths.nonEmpty && paths.size <= 32 && paths.distinct == paths &&
+      paths.forall(path => _text(path) && GoalPhasePurposeRepair.path(path))
 
   def effect(value: GoalPhaseRepairPlanningContinuation.ProtectedSourceChange): Json = Json.obj(
     "closing" -> value.closing.asJson, "parent" -> value.parent.asJson,
@@ -150,6 +159,58 @@ private[smworkflow] object GoalPhaseProtectedHistoryReview {
 
   private[admission] def appliesToPlan(target: Target, plan: O.Plan): Boolean =
     target.plan == plan || O.currentInventoryPathsC(target.plan, plan, target.step).isSuccess
+
+  final case class QualifiedStepBase(snapshot: O.Snapshot, fixturePaths: Vector[String]) derives Codec.AsObject {
+    def valid: Boolean = O.validSnapshot(snapshot) && _valid_fixture_paths(fixturePaths)
+    def disjointPaths(paths: Vector[String]): Boolean = paths.forall(_outside_fixtures)
+    def fixturesUnchanged(dirty: Vector[G.DirtyPath]): Boolean = !dirty.exists(row =>
+      !_outside_fixtures(row.path) || row.renamedFrom.exists(path => !_outside_fixtures(path)))
+    private def _outside_fixtures(path: String): Boolean =
+      !fixturePaths.exists(fixture => B.covers(fixture, path) || B.covers(path, fixture))
+  }
+
+  /** Constructed only from the compatibility target recovered by the native owner. */
+  final class StepSource private[GoalPhaseProtectedHistoryReview] (val qualified: QualifiedStepBase,
+    val root: String, val branch: String, val ownedPaths: Vector[String], val registeredPaths: Vector[String]) {
+    def pathsAllowed(paths: Vector[String]): Boolean =
+      B.pathsOwned(paths, ownedPaths) && B.pathsOwned(paths, registeredPaths) && qualified.disjointPaths(paths)
+
+    def continuationC(core: ActionCall.Core, actual: G.Observed): Consequence[Option[O.CandidateContinuation]] = for {
+      _ <- if (actual.branch == branch && qualified.fixturesUnchanged(actual.dirty)) Consequence.unit
+        else F.invalid("Protected history compatibility requires its qualified branch and unchanged fixture paths")
+      proof <- B.continuationC(core, qualified.snapshot, actual)
+      _ <- proof.fold(Consequence.unit) { selected => for {
+        _ <- if (O.protectedStepContinuationValid(qualified.snapshot, selected)) Consequence.unit
+          else F.invalid("Protected history compatibility requires a linear Step checkpoint after the qualified successor commit")
+        _ <- if (actual.dirty.exists(row => row.index != '!' && B.touches(row, ownedPaths)) &&
+            B.stepChangesWithinSelection(actual.dirty, ownedPaths, registeredPaths)) Consequence.unit
+          else F.invalid("Protected history compatibility requires pending Step work within the registered paths after its qualified successor commit")
+        _ <- selected.lineage.zip(selected.lineage.drop(1)).foldLeft(Consequence.unit) {
+          case (prior, (next, previous)) => for {
+            _ <- prior
+            before <- GitObjectId.parseC(previous.tree)
+            after <- GitObjectId.parseC(next.tree)
+            changes <- E.executeGitC(core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+            paths = changes.map(_.path.value)
+            _ <- if (paths.nonEmpty && pathsAllowed(paths)) Consequence.unit
+              else F.invalid("Protected history compatibility checkpoint has empty, unowned or qualified fixture changes after the qualified successor commit")
+          } yield ()
+        }
+      } yield () }
+    } yield proof
+
+  }
+
+  def stepSourceC(target: Target, session: F.Session, controller: O.State, d: F.Declaration): Consequence[StepSource] =
+    (target.compatibility, controller.plan.steps.lift(controller.cursor)) match {
+      case (Some(compatibility), Some(step)) if target.session == session.current.identity.value &&
+          target.participant == session.participantIdentity && target.step == step.identity &&
+          target.root == d.target.root.toString && target.branch == d.target.localBranch &&
+          appliesToPlan(target, controller.plan) =>
+        Consequence.success(new StepSource(QualifiedStepBase(compatibility.candidate, compatibility.paths),
+          target.root, target.branch, step.ownedPaths, d.candidatePaths))
+      case _ => F.invalid("Protected history compatibility no longer binds the active Step Plan, repository or participant")
+    }
 
   def describe(target: Target, prior: Option[PriorChecks]): V.GoalPhaseProtectedHistoryReviewDescriptionResult =
     V.GoalPhaseProtectedHistoryReviewDescriptionResult(target.session,

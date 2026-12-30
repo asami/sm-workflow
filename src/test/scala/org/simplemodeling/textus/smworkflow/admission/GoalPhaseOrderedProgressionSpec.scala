@@ -1004,6 +1004,80 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
       closed.repairs shouldBe 0
     }
 
+    "accept a checked protected Step checkpoint as part of the Step lineage" in {
+      import GoalPhaseNativeCandidate as C
+      import GoalPhaseRepairPlanningContinuation as P
+
+      Given("an accepted predecessor and a differently based protected Step with pending changes")
+      val first = close(initial, oid('c'), oid('d'))
+      val qualified = Snapshot(oid('e'), oid('f'))
+      val implementation = take(first.adoptProtectedHistoryCompatibilityC(first.tipSnapshot, qualified))
+      val ready = take(implementation.acceptC(SemanticCompleted(work(implementation), "Current Step implementation completed")))
+      val parent = Snapshot(oid('1'), oid('2'))
+      val snapshot = Snapshot(parent.head, oid('3'))
+      val proof = CandidateContinuation(parent, Vector(HistoryCommit(parent.head, parent.tree, Vector(qualified.head)),
+        HistoryCommit(qualified.head, qualified.tree, Vector(first.tipSnapshot.head))))
+      val paths = Vector("src/two.scala")
+      val qualification = GoalPhaseProtectedHistoryReview.QualifiedStepBase(qualified, Vector("src/test/Compatibility.scala"))
+      val candidate = C.Payload("12", "S2", paths, paths, Some(snapshot), paths,
+        Some("combined checked Step diff"), Some(proof), qualifiedStepBase = Some(qualification))
+      val legacy = C.Payload("3", "S1", Vector("src/one.scala"), Vector("src/one.scala"),
+        Some(Snapshot(base.head, first.tipSnapshot.tree)), Vector("src/one.scala"), Some("first accepted Step diff"))
+
+      When("the protected source proof and ordinary checks and review lead to Step closure")
+      val seen = take(C.observedStateC(ready, candidate, None))
+      val checked = take(seen.acceptC(ChecksObserved(snapshot, plan.steps(1).checks, "checkpoint-checks", true)))
+      val reviewed = take(checked.acceptC(ReviewAdmitted(work(checked), snapshot,
+        "checkpoint-checks", "checkpoint-review", ReviewOutcome.Accept)))
+      val pending = take(reviewed.acceptC(ClosureIntentSaved(snapshot, "checkpoint-close")))
+      val commit = Commit(oid('4'), parent.head, snapshot.tree)
+      val closed = take(pending.acceptC(StepCommitObserved("checkpoint-close", commit)))
+
+      Then("the accepted prefix carries the logical predecessor, effective base, commit parent and checked tree")
+      closed.stage shouldBe Stage.PhaseInspection
+      closed.tipSnapshot shouldBe Snapshot(commit.identity, commit.tree)
+      closed.completed.take(1) shouldBe first.completed
+      val prefix = take(C.acceptedCandidatesC(closed, Vector(legacy, candidate)))
+      prefix.last shouldBe AcceptedStep(closed.completed.last, first.tipSnapshot, qualified, parent, Some(snapshot.tree))
+      take(P.acceptedPredecessorsC(closed, Vector(legacy, candidate))) shouldBe empty
+      C.scopedPhaseEvidence(closed, Vector(legacy, candidate)) shouldBe true
+      C.codec.decode(C.codec.encode(candidate)) shouldBe Right(candidate)
+      C.codec.encode(legacy).hcursor.downField("payload").downField("qualifiedStepBase").succeeded shouldBe false
+
+      Given("whole-Phase evidence assembled from the exact accepted Step candidates")
+      val steps = Vector(legacy, candidate).zip(prefix).map { (payload, accepted) =>
+        C.StepEvidence(payload.step, payload.candidate.get, payload.changedPaths, payload.diff.get,
+          accepted.closed.commit, Vector.empty, qualifiedStepBase = payload.qualifiedStepBase)
+      }
+      val phase = C.Payload("20", "phase:" + plan.phase, Vector.empty, Vector.empty, Some(closed.tipSnapshot),
+        steps.flatMap(_.changedPaths), Some(steps.map(_.diff).mkString("\n")), stepEvidence = Some(steps))
+      val dirty = Vector(RepositorySyncManagedGitObservation.DirtyPath(' ', 'M', qualification.fixturePaths.head, None))
+
+      When("the retained Phase evidence is decoded and checked against the accepted prefix and current status")
+      C.codec.decode(C.codec.encode(phase)) shouldBe Right(phase)
+      take(C.retainedEvidenceC(phase, closed, Vector(legacy, candidate), Vector.empty)) shouldBe ()
+      C.retainedEvidenceC(phase.copy(stepEvidence = Some(steps.updated(1,
+        steps(1).copy(qualifiedStepBase = None)))), closed, Vector(legacy, candidate), Vector.empty).isSuccess shouldBe false
+
+      Then("only status changes affecting the recorded fixtures block the corresponding effects")
+      C.requireQualifiedFixturesC(candidate, dirty).isSuccess shouldBe false
+      C.requireQualifiedFixturesC(phase, dirty).isSuccess shouldBe false
+      C.requireQualifiedFixturesC(legacy, dirty).isSuccess shouldBe true
+      C.requireQualifiedFixturesC(phase, Vector.empty).isSuccess shouldBe true
+
+      When("a crossed qualified tree, a merge edge or an absent pending delta replaces the retained proof")
+      val crossed = candidate.copy(qualifiedStepBase = Some(qualification.copy(snapshot = qualified.copy(tree = oid('5')))))
+      val merged = proof.copy(lineage = proof.lineage.updated(0,
+        proof.lineage.head.copy(parents = Vector(qualified.head, first.tipSnapshot.head))))
+      val emptypending = candidate.copy(candidate = Some(parent))
+
+      Then("none can be replayed as the accepted Step checkpoint")
+      P.acceptedPredecessorsC(closed, Vector(legacy, crossed)).isSuccess shouldBe false
+      C.observedStateC(ready, candidate.copy(continuation = Some(merged)), None).isSuccess shouldBe false
+      C.observedStateC(ready, emptypending, None).isSuccess shouldBe false
+      pending.acceptC(StepCommitObserved("checkpoint-close", commit.copy(parent = qualified.head))).isSuccess shouldBe false
+    }
+
     "retain a verified parent through decisions and refresh and clear it when a repair discards the candidate" in {
       Given("a proven integrated first candidate and a complete unchanged selected Plan")
       val ready = take(initial.acceptC(SemanticCompleted(work(initial), "Ready")))

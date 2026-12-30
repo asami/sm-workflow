@@ -23,7 +23,7 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct. 21, 2026
   *  version Oct. 26, 2026
   *  version Nov.  8, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseSourceHistoryRecovery {
@@ -147,7 +147,7 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     value.intentRecordRevision == value.frontierRevision &&
     value.intentIdentity == _history_identity(value, "intent", value.intentIndex) &&
     value.inspection != null && value.intent != null &&
-    GoalPhaseNativeCandidateBoundary.parentC(value.controllerTip, value.inspection.continuation).isSuccess &&
+    GoalPhaseNativeCandidate.parentC(value.controllerTip, value.inspection).isSuccess &&
     value.inspection.sourceRevision == value.sourceRevision && value.inspection.step == value.step &&
     value.inspection.stagedPaths.isEmpty && value.inspection.candidate.isEmpty &&
     value.inspection.changedPaths.isEmpty && value.inspection.diff.isEmpty && value.inspection.stepEvidence.isEmpty &&
@@ -272,8 +272,9 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   def currentTargetC(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[RecoveryTarget] = for {
-    target <- _target_c(session, d, core, from, controller, documentPolicy, recordingPaths, completedCandidates, primaryRepair)
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[RecoveryTarget] = for {
+    target <- _target_c(session, d, core, from, controller, documentPolicy, recordingPaths, completedCandidates, primaryRepair, protectedStep)
     _ <- if (session.current.revision.value.toString == target.frontierRevision) Consequence.unit
       else F.invalid("source history recovery requires the exact unresolved current frontier")
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
@@ -288,8 +289,9 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   def historicalTargetC(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[RecoveryTarget] = for {
-    current <- _target_c(session, d, core, from, controller, documentPolicy, recordingPaths, completedCandidates, primaryRepair)
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[RecoveryTarget] = for {
+    current <- _target_c(session, d, core, from, controller, documentPolicy, recordingPaths, completedCandidates, primaryRepair, protectedStep)
     frontier <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(current.frontierRevision.toLong))
     identity = org.goldenport.cncf.workflow.ContinuationIdentity(frontier.identity.value + ":ordered-human:" + frontier.revision.value)
     questions <- session.storage.bindDecisionC(GoalPhaseOrderedHumanDecision.completionOperation,
@@ -323,7 +325,7 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
                 original <- input.sourceHistoryRecovery.map(Consequence.success).getOrElse(
                   F.invalid("completed source history Human has no captured recovery target"))
                 actual <- _captured_target_c(session, d, core, from, controller, documentPolicy,
-                  recordingPaths, completedCandidates, original, primaryRepair)
+                  recordingPaths, completedCandidates, original, primaryRepair, protectedStep)
               } yield actual
             }
           } yield saved
@@ -338,13 +340,14 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   private[admission] def _captured_target_c(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
     controller: O.State, documentpolicy: Option[GoalPhaseDocumentProgress.Policy], recordingpaths: Vector[String],
     completedcandidates: Vector[GoalPhaseNativeCandidate.Payload], captured: RecoveryTarget,
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[RecoveryTarget] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[RecoveryTarget] = for {
     _ <- if (validTarget(captured) && d.candidatePaths != null &&
         d.candidatePaths.startsWith(captured.candidatePaths) && d.candidatePaths.distinct == d.candidatePaths &&
         d.candidatePaths.forall(RepositorySyncNativeConflictInput.relative)) Consequence.unit
       else F.invalid("historical source history recovery requires an append-only candidate path declaration")
     actual <- _target_c(session, d.copy(candidatePaths = captured.candidatePaths), core, from, controller,
-      documentpolicy, recordingpaths, completedcandidates, primaryRepair)
+      documentpolicy, recordingpaths, completedcandidates, primaryRepair, protectedStep)
     _ <- if (actual == captured) Consequence.unit
       else F.invalid("historical source history recovery differs from its complete captured target")
   } yield actual
@@ -352,7 +355,8 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   private[admission] def _target_c(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[RecoveryTarget] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[RecoveryTarget] = for {
     release <- Consequence.success(releaseInspection(controller))
     _ <- if ((release || (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size)) &&
         from.suspension.isEmpty && from.currentProgression.contains(ProgressionReference("phase." + controller.stage.toString)) &&
@@ -361,7 +365,7 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     original <- GoalPhaseNativeHistory.prefixC(session.current, from.revision)
     _ <- if (original == from) Consequence.unit else F.invalid("source history recovery original source is not its exact history prefix")
     inspection <- GoalPhaseNativeCandidate.recoveryInspectionC(session, d, core, from, controller,
-      documentPolicy, recordingPaths, completedCandidates, primaryRepair)
+      documentPolicy, recordingPaths, completedCandidates, primaryRepair, protectedStep)
     inspected <- _adjacent_c(session.current, from, inspection.record, "ordered-candidate:inspection")
     prepared <- GoalPhaseNativeScalaCleanup.finishedAfterC(session.current, inspected)
     stopped <- _stopped_c(session, core, from, prepared)
@@ -441,7 +445,8 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   def retainedC(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Option[Resumed]] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[Option[Resumed]] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     retained <- adapter.loadRetainedC(_reference(from))(using core.executionContext)
     result <- retained match {
@@ -449,7 +454,7 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
       case Some(value) => for {
         direction <- codec.decode(codec.encode(value.receipt.payload.value)).fold(F.invalid, Consequence.success)
         actual <- _captured_target_c(session, d, core, from, controller, documentPolicy, recordingPaths,
-          completedCandidates, direction.target, primaryRepair)
+          completedCandidates, direction.target, primaryRepair, protectedStep)
         _ <- if (direction.target == actual && direction.participant == session.participantIdentity) Consequence.unit
           else F.invalid("retained source history recovery crosses its exact admitted target or participant")
         intent <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(actual.intentRecordRevision.toLong))

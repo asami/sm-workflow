@@ -29,7 +29,8 @@ import D.given
   * Historical uncertainty and every completed effect remain immutable.
   * @since   Oct. 22, 2026
   *  version Oct. 25, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseCandidateObservationContinuation {
@@ -197,7 +198,7 @@ private[smworkflow] object GoalPhaseCandidateObservationContinuation {
   def validRepository(original: R.RecoveryTarget, snapshot: RepositorySnapshot): Boolean = snapshot != null &&
     snapshot.root == original.root && snapshot.branch == original.branch &&
     Vector(snapshot.head, snapshot.tree, snapshot.indexTree).forall(_object) &&
-    B.parentC(original.controller.tip, original.inspection.continuation).toOption.exists(p => p.head == snapshot.head && p.tree == snapshot.tree) &&
+    C.parentC(original.controller.tip, original.inspection).toOption.exists(p => p.head == snapshot.head && p.tree == snapshot.tree) &&
     snapshot.dirty != null && snapshot.dirty.forall(p => p != null && p.index != null && p.index.length == 1 && p.worktree != null &&
       p.worktree.length == 1 && RepositorySyncNativeConflictInput.relative(p.path) &&
       p.renamedFrom != null && p.renamedFrom.forall(RepositorySyncNativeConflictInput.relative)) &&
@@ -256,7 +257,7 @@ private[smworkflow] object GoalPhaseCandidateObservationContinuation {
     root <- G.rootC(core)
     before <- G.observeC(core)
     index <- G.indexTreeC(core)
-    parent <- B.parentC(original.controller.tip, original.inspection.continuation)
+    parent <- C.parentC(original.controller.tip, original.inspection)
     objectid <- GitObjectId.parseC(parent.head)
     pending <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.PendingPaths(objectid)).flatMap(_.valueC)
     after <- G.observeC(core)
