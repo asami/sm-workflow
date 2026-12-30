@@ -266,6 +266,236 @@ private[smworkflow] object WorkflowDevelopmentController {
       missingActiveOccurrences = missingActiveOccurrences)
   }
 
+  /** Assessment context is advisory and never changes the owner's admission or verdict. */
+  final case class ContextBinding(candidate: Candidate, component: String, owner: String, session: String,
+    plan: String, step: String, request: String, continuation: String, assessment: String,
+    sequence: String, trigger: String, scope: String, evidenceRevision: String,
+    checksReceipt: String = "", allowedChecks: Vector[String] = Vector.empty)
+  enum ContextAvailability { case Supplied, Available, Unavailable }
+  final case class ContextItem(id: String, criterion: String, reference: String, contentDigest: String,
+    required: Boolean, availability: ContextAvailability, content: Option[String])
+  final case class ContextLimits(inputBytes: Long, outputBytes: Long, inputTokens: Long, outputTokens: Long,
+    turns: Int, totalBytes: Long, totalTokens: Long, maxCostMicros: Long)
+  /** Unknown usage is kept unknown; reserved capacity is not released speculatively. */
+  final case class ContextUsage(fetchedBytes: Long, preparedBytes: Long, estimatedInputTokens: Long,
+    reservedInputTokens: Long, sentBytes: Option[Long],
+    returnedBytes: Option[Long], inputTokens: Option[Long], outputTokens: Option[Long], costMicros: Option[Long],
+    reservedOutputBytes: Long, reservedOutputTokens: Long, reservedCostMicros: Long)
+  final case class ContextTurn(id: String, predecessor: String, requested: Vector[String],
+    supplied: Vector[ContextItem], fetchedBytes: Long, sentBytes: Option[Long], returnedBytes: Option[Long],
+    inputTokens: Option[Long], outputTokens: Option[Long], costMicros: Option[Long],
+    reserveOutputBytes: Long, reserveOutputTokens: Long, reserveCostMicros: Long)
+  final case class ContextTransition(turn: ContextTurn, digest: String)
+  final case class ContextState(binding: ContextBinding, manifest: Vector[ContextItem], encoded: String,
+    digest: String, limits: ContextLimits, usage: ContextUsage, transitions: Vector[ContextTransition],
+    instructions: String = "")
+  enum ContextDecision { case Ready, Requesting, Refused }
+  final case class ContextResult(decision: ContextDecision, state: Option[ContextState], reason: String,
+    unresolved: Vector[String])
+
+  private def contextDigest(value: String): String = GoalPhaseApiReview.diffDigest(value)
+  private def contextStateDigest(instructions: String, encoded: String, limits: ContextLimits): String =
+    contextDigest(io.circe.Json.arr(io.circe.Json.fromString(instructions), io.circe.Json.fromString(encoded),
+      io.circe.Json.fromValues(Vector(limits.inputBytes, limits.outputBytes, limits.inputTokens, limits.outputTokens,
+        limits.turns.toLong, limits.totalBytes, limits.totalTokens, limits.maxCostMicros).map(io.circe.Json.fromLong))).noSpaces)
+  private def contextBindingValid(b: ContextBinding): Boolean = b != null && valid(b.candidate) &&
+    Vector(b.component, b.owner, b.session, b.plan, b.step, b.request, b.continuation, b.assessment,
+      b.sequence, b.trigger, b.scope, b.evidenceRevision).forall(text) && b.checksReceipt != null &&
+    b.allowedChecks != null && b.allowedChecks.forall(text) && b.allowedChecks.distinct == b.allowedChecks
+  private def contextItemValid(i: ContextItem): Boolean = i != null && text(i.id) && text(i.criterion) &&
+    text(i.reference) && text(i.contentDigest) && i.availability != null && i.content != null &&
+    (i.availability match {
+      case ContextAvailability.Supplied => i.content.exists(s => s != null && contextDigest(s) == i.contentDigest)
+      case _ => i.content.isEmpty
+    })
+  private def contextLimitsValid(l: ContextLimits): Boolean = l != null && l.inputBytes > 0 && l.outputBytes > 0 &&
+    l.inputTokens > 0 && l.outputTokens > 0 && l.turns > 0 && l.totalBytes > 0 && l.totalTokens > 0 && l.maxCostMicros >= 0
+  private def contextSum(a: Long, b: Long): Option[Long] =
+    if (a < 0 || b < 0 || a > Long.MaxValue - b) None else Some(a + b)
+  private def contextOptionalSum(a: Option[Long], b: Option[Long]): Option[Long] =
+    for (x <- a; y <- b; z <- contextSum(x, y)) yield z
+  private def contextEncode(binding: ContextBinding, items: Vector[ContextItem]): String = {
+    import io.circe.Json
+    def str(s: String): Json = Json.fromString(s)
+    val b = Vector(binding.candidate.head, binding.candidate.tree, binding.component, binding.owner, binding.session,
+      binding.plan, binding.step, binding.request, binding.continuation, binding.assessment,
+      binding.sequence, binding.trigger, binding.scope, binding.evidenceRevision, binding.checksReceipt) ++
+      binding.allowedChecks.sorted
+    val bodies = items.flatMap(i => i.content.map(value => i.contentDigest -> value)).distinct.sortBy(_._1)
+    Json.obj("binding" -> Json.fromValues(b.map(str)), "manifest" -> Json.fromValues(items.map { i =>
+      Json.obj("id" -> str(i.id), "criterion" -> str(i.criterion), "reference" -> str(i.reference),
+        "digest" -> str(i.contentDigest), "required" -> Json.fromBoolean(i.required),
+        "availability" -> str(i.availability.toString))
+    }), "bodies" -> Json.fromValues(bodies.map { case (digest, value) =>
+      Json.obj("digest" -> str(digest), "content" -> str(value))
+    })).noSpaces
+  }
+  private def contextUnresolved(items: Vector[ContextItem]): Vector[String] =
+    items.filter(i => i.required && i.availability != ContextAvailability.Supplied).map(_.id).sorted
+  private def contextResult(state: ContextState): ContextResult = {
+    val unresolved = contextUnresolved(state.manifest)
+    val unavailable = state.manifest.exists(i => i.required && i.availability == ContextAvailability.Unavailable)
+    ContextResult(if (unavailable) ContextDecision.Refused else if (unresolved.nonEmpty) ContextDecision.Requesting
+      else ContextDecision.Ready, Some(state), if (unavailable) "required-evidence-unavailable" else "", unresolved)
+  }
+  /** Project the owner's S03 assessment without promoting historical observations into active facts. */
+  def projectAssessment(binding: ContextBinding, inventory: FindingInventory, assessment: Assessment,
+    active: Set[OccurrenceKey]): Either[String, Vector[ContextItem]] = {
+    if (!contextBindingValid(binding) || inventory == null || assessment == null || active == null)
+      Left("assessment-binding-unavailable")
+    else {
+      def key(k: FindingKey): String = Vector(k.owner, k.namespace, k.identity).mkString("/")
+      def occurrence(o: OccurrenceKey): String = Vector(o.source, o.revision, o.findingRef,
+        o.check.getOrElse(""), o.attempt.getOrElse("")).mkString("|")
+      def item(id: String, criterion: String, reference: String, body: String, unavailable: Boolean): ContextItem =
+        ContextItem(id, criterion, reference, contextDigest(body), true,
+          if (unavailable) ContextAvailability.Unavailable else ContextAvailability.Supplied,
+          if (unavailable) None else Some(body))
+      val activeFindings = inventory.findings.flatMap(f => f.occurrences.filter(o => active(o.key)).map(f.key -> _))
+      val stale = activeFindings.exists { case (_, o) => o.variants.exists(v =>
+        !v.candidate.contains(binding.candidate) || !v.planRevision.contains(binding.plan)) }
+      if (stale) Left("active-assessment-evidence-stale")
+      else {
+        val proposals = assessment.proposals.map { p =>
+          val refs = p.sourceRefs.sorted
+          val body = io.circe.Json.obj("finding" -> io.circe.Json.fromString(key(p.key)),
+            "disposition" -> io.circe.Json.fromString(p.disposition.toString),
+            "rationale" -> io.circe.Json.fromValues(p.rationale.sorted.map(io.circe.Json.fromString)),
+            "references" -> io.circe.Json.fromValues(refs.map(io.circe.Json.fromString)),
+            "prerequisites" -> io.circe.Json.fromValues(p.prerequisites.map(key).sorted.map(io.circe.Json.fromString)),
+            "blockers" -> io.circe.Json.fromValues(p.blockers.map(key).sorted.map(io.circe.Json.fromString)),
+            "requiredBy" -> io.circe.Json.fromValues(p.requiredBy.map(key).sorted.map(io.circe.Json.fromString))).noSpaces
+          item("finding:" + key(p.key), "finding:" + key(p.key), refs.headOption.getOrElse("unavailable:" + key(p.key)), body,
+            unavailable = false)
+        }
+        val occurrences = activeFindings.map { case (k, o) =>
+          val locator = occurrence(o.key)
+          val body = io.circe.Json.obj("finding" -> io.circe.Json.fromString(key(k)),
+            "occurrence" -> io.circe.Json.fromString(locator),
+            "references" -> io.circe.Json.fromValues(o.variants.flatMap(_.sourceRefs).distinct.sorted.map(io.circe.Json.fromString))).noSpaces
+          item("occurrence:" + key(k) + ":" + locator, "finding:" + key(k), o.key.findingRef, body, unavailable = false)
+        }
+        val checks = assessment.requiredChecks.map { c =>
+          val body = io.circe.Json.obj("identity" -> io.circe.Json.fromString(c.identity),
+            "scope" -> io.circe.Json.fromString(c.scope), "status" -> io.circe.Json.fromString(c.status),
+            "reference" -> c.reference.fold(io.circe.Json.Null)(io.circe.Json.fromString)).noSpaces
+          item("required:" + c.scope + ":" + c.identity, c.identity, c.reference.getOrElse("unavailable:" + c.identity),
+            body, unavailable = false)
+        }
+        val occurrenceGaps = activeFindings.collect { case (k, o) if o.incomplete =>
+          "incomplete-occurrence:" + key(k) + ":" + occurrence(o.key) }
+        val checkGaps = assessment.requiredChecks.filter(c => c.status != "satisfied" || c.reference.isEmpty)
+          .map(c => "unresolved-required:" + c.scope + ":" + c.identity)
+        val proposalGaps = assessment.proposals.filter(_.sourceRefs.isEmpty).map(p => "missing-finding-reference:" + key(p.key))
+        val gaps = occurrenceGaps ++ checkGaps ++ proposalGaps ++ assessment.missingEdges.map(e => "missing:" + key(e.from) + ":" + key(e.to)) ++
+          assessment.disputedEdges.map(e => "disputed:" + key(e.from) + ":" + key(e.to)) ++
+          assessment.unidentified.map(o => "unidentified:" + occurrence(o.key)) ++
+          assessment.missingActiveOccurrences.map(o => "missing-active:" + occurrence(o)) ++
+          assessment.decisionReasons.map("decision:" + _)
+        val missing = gaps.distinct.sorted.map(id => item(id, id, "unavailable:" + id, id, unavailable = true))
+        val all = proposals ++ occurrences ++ checks ++ missing
+        if (all.map(_.id).distinct.size != all.size) Left("ambiguous-assessment-identities")
+        else Right(all.sortBy(i => (i.criterion, i.reference, i.id)))
+      }
+    }
+  }
+
+  /** The owner must authenticate manifest entries before calling. Unknown or conflicting evidence never establishes coverage. */
+  def prepareContext(binding: ContextBinding, manifest: Vector[ContextItem], limits: ContextLimits,
+    instructions: String = ""): ContextResult = {
+    if (!contextBindingValid(binding) || manifest == null || instructions == null || !contextLimitsValid(limits) ||
+        !manifest.nonEmpty || !manifest.forall(contextItemValid) || manifest.map(_.id).distinct.size != manifest.size)
+      ContextResult(ContextDecision.Refused, None, "invalid-binding-manifest-or-limits", Vector.empty)
+    else {
+      val items = manifest.sortBy(i => (i.criterion, i.reference, i.id))
+      val encoded = contextEncode(binding, items)
+      val bytes = contextInputBytes(instructions, encoded)
+      val estimated = (bytes + 2L) / 3L
+      if (bytes > limits.inputBytes || bytes > limits.totalBytes || estimated > limits.inputTokens || estimated > limits.totalTokens)
+        ContextResult(ContextDecision.Refused, None, "initial-envelope-exceeds-limit", contextUnresolved(items))
+      else contextResult(ContextState(binding, items, encoded, contextStateDigest(instructions, encoded, limits), limits,
+        ContextUsage(0, bytes, estimated, 0, Some(0), Some(0), Some(0), Some(0), Some(0), 0, 0, 0), Vector.empty, instructions))
+    }
+  }
+  private[admission] def contextInputBytes(instructions: String, encoded: String): Long =
+    instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong +
+      encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong
+
+  private[admission] def contextStateValid(state: ContextState): Boolean =
+    state != null && contextBindingValid(state.binding) && state.manifest != null &&
+      state.instructions != null && state.encoded != null && contextLimitsValid(state.limits) &&
+      state.encoded == contextEncode(state.binding, state.manifest) &&
+      contextStateDigest(state.instructions, state.encoded, state.limits) == state.digest
+
+  /** Each turn is bound to the exact predecessor; replay has no new effect or charge. */
+  def advanceContext(state: ContextState, binding: ContextBinding, turn: ContextTurn,
+    limits: ContextLimits): ContextResult = {
+    def refuse(reason: String): ContextResult = ContextResult(ContextDecision.Refused, Option(state), reason,
+      Option(state).map(s => contextUnresolved(s.manifest)).getOrElse(Vector.empty))
+    if (state == null || !contextBindingValid(binding) || binding != state.binding || turn == null ||
+        !contextLimitsValid(limits) || limits != state.limits || !text(turn.id) || !text(turn.predecessor) || turn.requested == null ||
+        turn.supplied == null || turn.sentBytes == null || turn.returnedBytes == null || turn.inputTokens == null ||
+        turn.outputTokens == null || turn.costMicros == null) return refuse("invalid-or-crossed-context")
+    if (!contextStateValid(state))
+      return refuse("invalid-prior-state")
+    state.transitions.find(_.turn.id == turn.id) match {
+      case Some(previous) if previous.turn == turn && previous.digest == state.digest => return contextResult(state)
+      case Some(_) => return refuse("conflicting-or-stale-replay")
+      case None => ()
+    }
+    if (state.usage.sentBytes.isEmpty || state.usage.returnedBytes.isEmpty || state.usage.inputTokens.isEmpty ||
+        state.usage.outputTokens.isEmpty || state.usage.costMicros.isEmpty) return refuse("prior-dispatch-uncertain")
+    if (turn.predecessor != state.digest) return refuse("stale-predecessor")
+    if (state.transitions.size >= limits.turns) return refuse("turn-limit-exhausted")
+    if (turn.requested.isEmpty || turn.requested.distinct.size != turn.requested.size ||
+        turn.supplied.map(_.id).distinct.size != turn.supplied.size || turn.supplied.map(_.id).toSet != turn.requested.toSet ||
+        !turn.supplied.forall(contextItemValid) || !turn.supplied.forall(_.availability == ContextAvailability.Supplied))
+      return refuse("invalid-or-no-progress-request")
+    val previous = state.manifest.map(i => i.id -> i).toMap
+    if (!turn.supplied.forall { value => previous.get(value.id).exists { old =>
+      old.availability == ContextAvailability.Available && old.copy(availability = value.availability, content = value.content) == value
+    }}) return refuse("unauthorized-or-conflicting-evidence")
+    val numeric = Vector(turn.fetchedBytes, turn.reserveOutputBytes, turn.reserveOutputTokens, turn.reserveCostMicros) ++
+      turn.sentBytes.toVector ++ turn.returnedBytes.toVector ++ turn.inputTokens.toVector ++ turn.outputTokens.toVector ++ turn.costMicros.toVector
+    if (numeric.exists(_ < 0) || (turn.sentBytes.contains(0L) &&
+        (turn.inputTokens.exists(_ != 0L) || turn.returnedBytes.exists(_ != 0L) ||
+          turn.outputTokens.exists(_ != 0L) || turn.costMicros.exists(_ != 0L))) || turn.fetchedBytes > limits.inputBytes || turn.reserveOutputBytes > limits.outputBytes || turn.reserveOutputTokens > limits.outputTokens ||
+        turn.returnedBytes.exists(_ > turn.reserveOutputBytes) || turn.outputTokens.exists(_ > turn.reserveOutputTokens) ||
+        turn.costMicros.exists(_ > turn.reserveCostMicros)) return refuse("invalid-usage-or-reservation")
+    val updates = turn.supplied.map(i => i.id -> i).toMap
+    val items = state.manifest.map(i => updates.getOrElse(i.id, i))
+    val encoded = contextEncode(binding, items)
+    val bytes = contextInputBytes(state.instructions, encoded)
+    val estimate = (bytes + 2L) / 3L
+    val u = state.usage
+    val totals = for {
+      fetched <- contextSum(u.fetchedBytes, turn.fetchedBytes)
+      prepared <- contextSum(u.preparedBytes, bytes)
+      output <- contextSum(u.reservedOutputBytes, turn.reserveOutputBytes)
+      outTokens <- contextSum(u.reservedOutputTokens, turn.reserveOutputTokens)
+      cost <- contextSum(u.reservedCostMicros, turn.reserveCostMicros)
+      combined <- contextSum(prepared, output)
+      inputEstimate <- contextSum(u.estimatedInputTokens, estimate)
+      inputReserved <- contextSum(u.reservedInputTokens,
+        if (turn.sentBytes.contains(0L)) 0L else math.max(estimate, turn.inputTokens.getOrElse(limits.inputTokens)))
+      tokenTotal <- contextSum(math.max(inputEstimate, inputReserved), outTokens)
+    } yield (fetched, prepared, output, outTokens, cost, combined, tokenTotal, inputEstimate, inputReserved)
+    if (bytes > limits.inputBytes || estimate > limits.inputTokens || turn.sentBytes.exists(x => x != 0L && x != bytes) ||
+        turn.inputTokens.exists(_ > limits.inputTokens) || totals.isEmpty || totals.exists(t =>
+          t._1 > limits.totalBytes || t._6 > limits.totalBytes || t._7 > limits.totalTokens || t._5 > limits.maxCostMicros))
+      return refuse("aggregate-or-turn-limit-exceeded")
+    val (fetched, prepared, output, outTokens, cost, _, _, inputEstimate, inputReserved) = totals.get
+    val observed = Vector((u.sentBytes, turn.sentBytes), (u.returnedBytes, turn.returnedBytes),
+      (u.inputTokens, turn.inputTokens), (u.outputTokens, turn.outputTokens), (u.costMicros, turn.costMicros))
+    if (observed.exists { case (Some(a), Some(b)) => contextSum(a, b).isEmpty; case _ => false })
+      return refuse("usage-overflow")
+    val usage = ContextUsage(fetched, prepared, inputEstimate, inputReserved, contextOptionalSum(u.sentBytes, turn.sentBytes),
+      contextOptionalSum(u.returnedBytes, turn.returnedBytes), contextOptionalSum(u.inputTokens, turn.inputTokens),
+      contextOptionalSum(u.outputTokens, turn.outputTokens), contextOptionalSum(u.costMicros, turn.costMicros), output, outTokens, cost)
+    val digest = contextStateDigest(state.instructions, encoded, limits)
+    contextResult(ContextState(binding, items, encoded, digest, limits, usage, state.transitions :+ ContextTransition(turn, digest), state.instructions))
+  }
+
   final case class RepairCounts(automatic: Int, ordinary: Int)
 
   /** Calculate the next window after the owner has authenticated a distinct

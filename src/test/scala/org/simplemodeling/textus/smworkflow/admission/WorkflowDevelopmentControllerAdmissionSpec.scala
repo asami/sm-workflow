@@ -14,6 +14,251 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
 final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with Matchers {
+  "Bounded assessment context" should {
+    "capture issued selections and reject another same-tree review and receipt" in new GoalPhaseStepReviewRequestFixture {
+      import WorkflowDevelopmentController.*
+      import SplitPhaseExplicitPartitionFixture.take
+      import io.circe.syntax.*
+      import org.goldenport.cncf.workflow.*
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+      import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+      import org.goldenport.protocol.Property
+      import org.simplemodeling.textus.smworkflow.value as V
+      import GoalPhaseNativeWork as W
+      override protected def recoveryStrategyFixture: Boolean = true
+      override protected def _recovery_plan = {
+        val plan = super._recovery_plan
+        val conditions = Vector(
+          GoalPhaseAcceptanceBoundary.Condition("P23-04", "phase", true, "Bounded compact context"),
+          GoalPhaseAcceptanceBoundary.Condition("P23-06", "phase", true, "Explicit missing evidence"),
+          GoalPhaseAcceptanceBoundary.Condition("P23-09", "phase", true, "Unrelated phase condition"))
+        plan.copy(steps = plan.steps.updated(0, plan.steps.head.copy(
+          purpose = plan.steps.head.purpose + " Checklist: P23-04, P23-06.")),
+          acceptance = Some(GoalPhaseAcceptanceBoundary.Adoption("Fixture usage", conditions)))
+      }
+      val root = new_review_root("assessment-owner-selection")
+      review_episode(root, initialize = true) { e =>
+        val session = e.start()
+        val implement = e.advance(session)
+        implement.work.map(_.kind) shouldBe Some("ImplementStep")
+        e.complete(implement, "Candidate review content\n", "assessment-implementation")
+        e.advance(session)
+        val description = e.describe(session)
+        e.request(V.GoalPhaseStepReviewRequestInput(session, description.target, "Require independent review"))
+        val review = e.advance(session)
+        review.work.map(_.kind) shouldBe Some("ReviewStep")
+        var first = Option.empty[GoalPhaseApiReview.IssuedAssessmentSelection]
+        e.native.prepare(call => for {
+          reference <- WorkflowRetainedWork.confirmedC(review.issuedWorkContext.get, call.core)
+          issued <- GoalPhaseApiReview.captureAssessmentSelectionC(reference.resource, "review", call.core)
+        } yield { first = Some(issued); () })
+
+        // Ask the existing review owner for its ordinary scope follow-up: no new validation effect.
+        var retained = Option.empty[WorkflowInteraction[W.Request, Nothing]]
+        e.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { retained = Some(value); () }))
+        val work = retained.get
+        val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]].request
+        val result = W.Result("decision-needed", "Review the complete issued scope", Vector.empty,
+          reviewFollowup = Some(GoalPhaseReviewFollowup.Request("review-scope")))
+        val reference = ContextReference("assessment-review-scope", "1")
+        val reviewer = "fixture-independent-reviewer"
+        val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
+          order.context.snapshot, TypedValue(W.resultCodec.typeIdentity, result), reference, Vector.empty,
+          ExecutionEvidence(Vector(reference), Some(reviewer)))
+        e.native.prepare(call => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, order.input.get.value, completion)
+          .flatMap(binding => call.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+            ThreeWorkflowExternalEvidencePorts.key(reference.identity, "1"), reference, reviewer, binding)))
+        val wire = io.circe.parser.parse(take(NativeWorkflowOperationInputFixture.goalWorkResult(result).toRecord().toJsonStringC)).toOption.get
+        val raw = wire.mapObject(_.add("reviewFollowup", result.reviewFollowup.get.asJson))
+        e.native.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
+          Property("sessionId", session, None), Property("result", GoalPhaseNativeMetadata.record(raw), None),
+          Property("resultReference", V.WorkflowArtifactReference(reference.identity, "1"), None),
+          Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, "1")),
+            Some(reviewer), None, None), None))).accepted shouldBe true
+        val followup = e.advance(session)
+        followup.work.map(_.kind) shouldBe Some("ReviewStep")
+        followup.issuedWorkContext.get.continuationId should not be review.issuedWorkContext.get.continuationId
+        val saved = e.retainedChecks(take(GoalPhaseStepReviewRequest.targetC(description.target)))
+        e.native.prepare(call => for {
+          ref <- WorkflowRetainedWork.confirmedC(followup.issuedWorkContext.get, call.core)
+          second <- GoalPhaseApiReview.captureAssessmentSelectionC(ref.resource, "review", call.core)
+        } yield {
+          val original = first.get
+          val criterionIds = original.request.collection.request.requirements.map(_.identity)
+          criterionIds shouldBe Vector("P23-04", "P23-06")
+          second.request.collection.request.requirements.map(_.identity) shouldBe criterionIds
+          val selectedStep = review.work.get.selectedPlan.steps.find(_.identity == original.step).get
+          val captured = review.work.get.selectedPlan.effectiveAcceptance
+          GoalPhaseApiReview.assessmentConditionsC(selectedStep.copy(purpose = "Checklist: P23-04, UNKNOWN."), captured)
+            .isSuccess shouldBe false
+          GoalPhaseApiReview.assessmentConditionsC(selectedStep.copy(purpose = "Checklist: P23-04, ."), captured)
+            .isSuccess shouldBe false
+          second.candidate shouldBe original.candidate
+          def binding(issued: GoalPhaseApiReview.IssuedAssessmentSelection) = ContextBinding(issued.candidate,
+            issued.component, issued.owner, issued.session, issued.plan, issued.step, issued.continuation,
+            issued.continuation, "assessment", "sequence", "trigger", "scope", issued.revision,
+            issued.checksReceipt, issued.allowedChecks)
+          val route = GoalPhaseBoundedContext.Budget(100000, 0, 100000, 100)
+          val limits = ContextLimits(100000, 1000, 99000, 100, 3, 300000, 300000, 0)
+          val inventory = findingInventory(Vector.empty)
+          val assessment = Assessment(Vector.empty, Vector.empty, Vector.empty, Vector.empty, Vector.empty)
+          def prepare(issued: GoalPhaseApiReview.IssuedAssessmentSelection, selectedBinding: ContextBinding,
+              request: GoalPhaseBoundedContext.FirstRequest) =
+            GoalPhaseApiReview.prepareAssessmentContext(issued, selectedBinding, issued.candidate, issued.selectionCandidate,
+              request, "review", route, Vector.empty, limits, inventory, assessment, Set.empty)
+          prepare(second, binding(original), second.request).reason shouldBe "crossed-or-unavailable-selection"
+          val own = prepare(second, binding(second), second.request)
+          if (own.decision == ContextDecision.Refused) own.reason shouldBe "selection-unavailable-or-unclosable"
+          else {
+            own.decision shouldBe ContextDecision.Ready
+            val packet = own.state.get.manifest.find(_.id == "selected-evidence").get.content.get
+            packet should include ("P23-04")
+            packet should include ("P23-06")
+            packet should not include "P23-09"
+            val smallerRoute = GoalPhaseBoundedContext.Budget(80000, 0, 70000, 100)
+            val addition = ContextItem("follow-up", "criterion", "ref", GoalPhaseApiReview.diffDigest("more"), true,
+              ContextAvailability.Available, None)
+            val routeState = GoalPhaseApiReview.prepareAssessmentContext(second, binding(second), second.candidate,
+              second.selectionCandidate, second.request, "review", smallerRoute, Vector(addition), limits,
+              inventory, assessment, Set.empty).state.get
+            routeState.limits.inputBytes shouldBe 80000L
+            routeState.limits.inputTokens shouldBe 69900L
+            val turn = ContextTurn("next", routeState.digest, Vector(addition.id),
+              Vector(addition.copy(availability = ContextAvailability.Supplied, content = Some("more"))),
+              4, Some(0), Some(0), Some(0), Some(0), Some(0), 0, 0, 0)
+            val successor = advanceContext(routeState, binding(second), turn, routeState.limits).state.get
+            successor.limits shouldBe routeState.limits
+            val changedLimits = routeState.limits.copy(inputBytes = limits.inputBytes)
+            advanceContext(routeState.copy(limits = changedLimits), binding(second), turn.copy(predecessor = routeState.digest),
+              changedLimits).reason shouldBe "invalid-prior-state"
+          }
+          // The issued review and its selected validation are different retained revisions.
+          val actual = saved.payload
+          val control = WorkflowRetainedSnapshot.withGoalValidation(saved, call.core, review)
+          val publicRef = control.retainedMaterials.find(_.fieldName == "validation").get.reference
+          val validationRef = take(WorkflowRetainedSnapshot.fromPublicC(publicRef))
+          validationRef.identity shouldBe original.checksReceipt
+          validationRef.instanceRevision should not be original.revision
+          val selectedCheck = original.allowedChecks.head
+          val expected = WorkflowRetainedSnapshot.AssessmentValidationBinding(validationRef,
+            actual.candidate.head, actual.candidate.tree, actual.step, actual.sourceRevision, selectedCheck)
+          val range = V.WorkflowRetainedCaptureRange(selectedCheck, "stdout", 0L, 1, None)
+          val capture = take(WorkflowRetainedSnapshot.readAssessmentRangeC(publicRef.resource, expected, range, 1, call.core))
+          val bytes = java.util.Base64.getDecoder.decode(capture.hcursor.get[String]("contentBase64").toOption.get)
+          val content = new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
+          val item = ContextItem("issued-range", "criterion",
+            GoalPhaseApiReview.assessmentRangeLocator(publicRef.resource, range),
+            GoalPhaseApiReview.diffDigest(content), true, ContextAvailability.Available, None)
+          val connected = GoalPhaseApiReview.prepareAssessmentContext(original, binding(original), original.candidate,
+            original.selectionCandidate, original.request, "review", route, Vector(item), limits,
+            inventory, assessment, Set.empty).state.get
+          val collected = take(GoalPhaseApiReview.collectAssessmentRangeC(connected, connected.digest, "read", item.id,
+            publicRef.resource, expected, range, call.core))
+          collected.decision shouldBe ContextDecision.Ready
+          val crossed = expected.copy(reference = validationRef.copy(identity = validationRef.identity + "-other"))
+          GoalPhaseApiReview.collectAssessmentRangeC(connected, connected.digest, "crossed", item.id,
+            publicRef.resource, crossed, range, call.core).isSuccess shouldBe false
+          GoalPhaseApiReview.collectAssessmentRangeC(connected, connected.digest, "stale", item.id,
+            publicRef.resource, expected.copy(candidateHead = "stale"), range, call.core).isSuccess shouldBe false
+          val check = second.request.collection.items.find(_.identity.startsWith("check:")).get
+          val foreignCheck = check.copy(identity = check.identity + "-foreign-receipt")
+          val crossedReceipt = second.request.copy(collection = second.request.collection.copy(
+            items = second.request.collection.items.map(item => if (item == check) foreignCheck else item)))
+          prepare(second, binding(second), crossedReceipt).reason shouldBe "crossed-or-unavailable-selection"
+          ()
+        })
+      }
+    }
+
+    "charge instructions on every successor and enforce the frozen route limit" in {
+      import WorkflowDevelopmentController.*
+      val binding = ContextBinding(Candidate("head", "tree"), "component", "owner", "session", "plan", "step",
+        "request", "continuation", "assessment", "sequence", "trigger", "scope", "revision")
+      val instructions = "指示" * 80
+      val text = "evidence"
+      val available = ContextItem("a", "criterion", "ref", GoalPhaseApiReview.diffDigest(text), true,
+        ContextAvailability.Available, None)
+      val generous = ContextLimits(10000, 1000, 10000, 1000, 3, 30000, 30000, 0)
+      val base = prepareContext(binding, Vector(available), generous, instructions).state.get
+      val turn = ContextTurn("turn", base.digest, Vector("a"),
+        Vector(available.copy(availability = ContextAvailability.Supplied, content = Some(text))),
+        text.length.toLong, Some(0), Some(0), Some(0), Some(0), Some(0), 0, 0, 0)
+      val next = advanceContext(base, binding, turn, generous).state.get
+      val exact = contextInputBytes(instructions, next.encoded)
+      val route = generous.copy(inputBytes = exact)
+      val routeState = prepareContext(binding, Vector(available), route, instructions).state.get
+      advanceContext(routeState, binding, turn.copy(predecessor = routeState.digest), route).decision shouldBe ContextDecision.Ready
+      val small = route.copy(inputBytes = exact - 1)
+      val smallState = prepareContext(binding, Vector(available), small, instructions).state.get
+      advanceContext(smallState, binding, turn.copy(predecessor = smallState.digest), small).reason shouldBe "aggregate-or-turn-limit-exceeded"
+      next.usage.preparedBytes shouldBe base.usage.preparedBytes + exact
+      advanceContext(routeState.copy(instructions = "changed"), binding,
+        turn.copy(predecessor = routeState.digest), route).reason shouldBe "invalid-prior-state"
+    }
+
+    "preserve a bound failed check as evidence while keeping its obligation open" in {
+      import WorkflowDevelopmentController.*
+      val binding = ContextBinding(Candidate("head", "tree"), "component", "GoalPhaseWorkflow", "session",
+        "plan", "step", "request", "continuation", "assessment", "sequence", "trigger", "scope", "revision")
+      val inventory = findingInventory(Vector.empty)
+      val assessment = Assessment(Vector.empty, Vector.empty,
+        Vector(RequiredObservation("compile", "unsatisfied", Some("validation-reference"), "check")),
+        Vector.empty, Vector("required check failed or unevaluated"))
+      val rows = projectAssessment(binding, inventory, assessment, Set.empty).toOption.get
+      val check = rows.find(_.id == "required:check:compile").get
+      check.availability shouldBe ContextAvailability.Supplied
+      check.content.get should include ("unsatisfied")
+      check.content.get should include ("validation-reference")
+      rows.find(_.id == "unresolved-required:check:compile").get.availability shouldBe ContextAvailability.Unavailable
+    }
+
+    "advance from the exact predecessor, refuse stale and crossed evidence, and retain unknown usage" in {
+      import WorkflowDevelopmentController.*
+      val binding = ContextBinding(Candidate("head", "tree"), "component", "GoalPhaseWorkflow", "session",
+        "plan", "step", "request", "continuation", "assessment", "sequence", "trigger", "scope", "revision")
+      val limits = ContextLimits(10000, 1000, 10000, 1000, 3, 30000, 30000, 20)
+      def item(id: String, value: String, state: ContextAvailability) = ContextItem(id, "criterion", "ref-" + id,
+        GoalPhaseApiReview.diffDigest(value), true, state,
+        Option.when(state == ContextAvailability.Supplied)(value))
+      val a = item("a", "first", ContextAvailability.Available)
+      val b = item("b", "second", ContextAvailability.Available)
+      val initial = prepareContext(binding, Vector(b, a), limits)
+      initial.decision shouldBe ContextDecision.Requesting
+      val s0 = initial.state.get
+      prepareContext(binding, Vector(a, b), limits).state.get.encoded shouldBe s0.encoded
+      val turn1 = ContextTurn("turn-1", s0.digest, Vector("a"),
+        Vector(item("a", "first", ContextAvailability.Supplied)), 5, Some(0), Some(0), Some(0), Some(0), Some(0), 10, 10, 0)
+      val r1 = advanceContext(s0, binding, turn1, limits)
+      r1.decision shouldBe ContextDecision.Requesting
+      val s1 = r1.state.get
+      val encodedSize = s1.encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong
+      val observed = turn1.copy(sentBytes = Some(encodedSize), inputTokens = Some(500L))
+      val observedState = advanceContext(s0, binding, observed, limits).state.get
+      observedState.usage.inputTokens shouldBe Some(500L)
+      observedState.usage.reservedInputTokens should be >= 500L
+      val tightTokens = limits.copy(totalTokens = s0.usage.estimatedInputTokens + 100L)
+      val tokenState = prepareContext(binding, Vector(a, b), tightTokens).state.get
+      val costly = observed.copy(predecessor = tokenState.digest, inputTokens = Some(tightTokens.totalTokens + 1L))
+      advanceContext(tokenState, binding, costly, tightTokens).reason shouldBe "aggregate-or-turn-limit-exceeded"
+      advanceContext(s1, binding, turn1, limits).state.get shouldBe s1
+      val turn2 = ContextTurn("turn-2", s1.digest, Vector("b"),
+        Vector(item("b", "second", ContextAvailability.Supplied)), 6, None, None, None, None, None, 10, 10, 1)
+      val r2 = advanceContext(s1, binding, turn2, limits)
+      r2.decision shouldBe ContextDecision.Ready
+      r2.state.get.usage.sentBytes shouldBe None
+      r2.state.get.usage.reservedCostMicros shouldBe 1L
+      advanceContext(r2.state.get, binding, turn1, limits).reason shouldBe "conflicting-or-stale-replay"
+      advanceContext(s1, binding.copy(candidate = Candidate("other", "tree")), turn2, limits).reason shouldBe "invalid-or-crossed-context"
+      advanceContext(s1, binding, turn2.copy(predecessor = s0.digest), limits).reason shouldBe "stale-predecessor"
+      advanceContext(s1, binding, turn2.copy(supplied = Vector(item("b", "wrong", ContextAvailability.Supplied))), limits).reason shouldBe "unauthorized-or-conflicting-evidence"
+      advanceContext(s1, binding, turn2, limits.copy(totalBytes = s1.usage.preparedBytes)).reason shouldBe "invalid-or-crossed-context"
+      val tight = limits.copy(totalBytes = s0.usage.preparedBytes + 1)
+      val tightState = prepareContext(binding, Vector(a, b), tight).state.get
+      advanceContext(tightState, binding, turn1.copy(predecessor = tightState.digest), tight).reason shouldBe "aggregate-or-turn-limit-exceeded"
+      prepareContext(binding, Vector(a.copy(availability = ContextAvailability.Unavailable)), limits).decision shouldBe ContextDecision.Refused
+    }
+  }
+
   "Shared repair admission" should {
     "retain admitted review occurrences through native completion and two reopenings" in new GoalPhaseStepReviewRequestFixture {
       import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
@@ -186,7 +431,50 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         val index = history.indexWhere(_.causation.value == "ordered-validation:check-intent-0")
         index should be > 0
         source = history(index - 1).revision.value.toString
-        val actual = e.retained(session, source, "validation").get.payload
+        val savedValidation = e.retained(session, source, "validation").get
+        val actual = savedValidation.payload
+        e.prepare { call =>
+          import WorkflowDevelopmentController.*
+          import org.simplemodeling.textus.smworkflow.value as V
+          val control = WorkflowRetainedSnapshot.withGoalValidation(savedValidation, call.core, repairRequest)
+          val publicRef = control.retainedMaterials.find(_.fieldName == "validation").get.reference
+          val resource = publicRef.resource
+          val ranges = Vector(V.WorkflowRetainedCaptureRange("test-compile", "stdout", 0L, 1, None),
+            V.WorkflowRetainedCaptureRange("test-compile", "stdout", 1L, 1, None))
+          for {
+            ref <- WorkflowRetainedSnapshot.fromPublicC(publicRef)
+            expected = WorkflowRetainedSnapshot.AssessmentValidationBinding(ref, actual.candidate.head,
+              actual.candidate.tree, actual.step, actual.sourceRevision, "test-compile")
+            first <- WorkflowRetainedSnapshot.readAssessmentRangeC(resource, expected, ranges(0), 2, call.core)
+            second <- WorkflowRetainedSnapshot.readAssessmentRangeC(resource, expected, ranges(1), 2, call.core)
+            _ = WorkflowRetainedSnapshot.readAssessmentRangeC(resource, expected.copy(candidateHead = "wrong"),
+              ranges(0), 2, call.core).isSuccess shouldBe false
+            _ <- {
+              def content(value: io.circe.Json): String = new String(java.util.Base64.getDecoder.decode(
+                value.hcursor.get[String]("contentBase64").toOption.get), java.nio.charset.StandardCharsets.UTF_8)
+              val contents = Vector(content(first), content(second))
+              contents.foreach(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length shouldBe 1)
+              val binding = ContextBinding(Candidate(actual.candidate.head, actual.candidate.tree), ref.componentInstance,
+                ref.owner, ref.sessionId, "plan", actual.step, "request", "continuation", "assessment", "sequence",
+                "trigger", "scope", ref.instanceRevision, ref.identity, Vector("test-compile"))
+              val limits = ContextLimits(10000, 1000, 10000, 1000, 3, 30000, 30000, 0)
+              val entries = ranges.zipWithIndex.map { (range, index) => ContextItem("range-" + index,
+                "criterion", GoalPhaseApiReview.assessmentRangeLocator(resource, range),
+                GoalPhaseApiReview.diffDigest(contents(index)), true, ContextAvailability.Available, None) }
+              val initial = prepareContext(binding, entries, limits).state.get
+              for {
+                firstResult <- GoalPhaseApiReview.collectAssessmentRangeC(initial, initial.digest, "turn-1", "range-0",
+                  resource, expected, ranges(0), call.core)
+                firstState = firstResult.state.get
+                replay <- GoalPhaseApiReview.collectAssessmentRangeC(firstState, initial.digest, "turn-1", "range-0",
+                  resource, expected, ranges(0), call.core)
+                _ = replay.state.get shouldBe firstState
+                secondResult <- GoalPhaseApiReview.collectAssessmentRangeC(firstState, firstState.digest, "turn-2", "range-1",
+                  resource, expected, ranges(1), call.core)
+              } yield { secondResult.decision shouldBe ContextDecision.Ready; () }
+            }
+          } yield ()
+        }
         payload = Some(actual)
         actual.receipts.last.exitCode shouldBe Some(1)
         actual.receipts.last.sbt.get.kind shouldBe WorkflowSbtValidation.Kind.TestCompile
