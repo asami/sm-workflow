@@ -325,3 +325,107 @@ reopened qualification belongs to S10; matched live comparison belongs to S11.
 No extra tests or effects were run to produce this record. Other owner-specific
 cases and exact counters stay explicitly unavailable until their retained
 records are found; missing observations do not imply zero or successful closure.
+
+### S02 source boundary observed
+
+At the S02 base, `GoalPhaseNativeValidation.scala:3049-3067` turns an
+admitted failed receipt into a display directive before calling
+`RepairableChecksObserved`. Its own comment states that the failed check and
+raw output are not a complete typed finding catalog. Likewise,
+`GoalPhaseNativeReview.scala:315-318` passes review findings through a
+string-valued directive. The ordered controller cannot recover authenticated
+finding IDs or severity from those strings. Missing fields must stay incomplete;
+message text and positions cannot supply identities. The structured ReviewFix
+origin still has finding IDs at `StandaloneFixExecution.scala:350-357`, before
+formatting them for the existing repair control.
+
+A retained GoalPhase inventory also needs to survive the fixed state projection
+in `GoalPhasePrerequisitePublicationRecovery.scala:424`, the corresponding
+host recovery field list, and the repair-progress comparison. Those files and
+the native GoalPhase producers are outside the issued S02 paths. This is a
+source-scope dependency, not a completed implementation or validation result.
+
+The adopted S02 inventory subsequently added the two native producer paths.
+The current unvalidated candidate retains compact validation and admitted review
+metadata in the replayed ordered state, alongside their original native
+references; the full payload and result remain in their existing owner records.
+No additional effect or issue record is written. Its
+inventory projection treats check-only failures and missing review namespaces
+as unidentified, references the full native input for inspection, and does not
+infer severity or criterion links. The standalone ReviewFix projection uses
+its original typed review reference, while RepositorySync's failed-validation
+projection checks its retained candidate and receipt. These are source-level
+changes and fixture specifications, not installed qualification. A legacy
+request-free review has no authenticated Session namespace or report revision;
+a structured empty result and unavailable observations remain distinguishable
+by the retained metadata and source input. A purpose-driven RepositorySync failure requires its
+own source-bound projection and has not yet been qualified here.
+
+The publication recovery comparison, its host field list, and repair-progress
+comparison still need coordinated treatment of the reconstructed evidence.
+Any comparison representation must stay compact and refer back to authenticated
+native source records rather than serialize complete payloads or requests into
+a new recovery snapshot. No Compile, test, independent review or publication
+has been executed for this S02 candidate.
+
+The subsequent S02 source candidate adds compact owner-input comparison to the
+publication recovery representation and its host shape check, and compares the
+retained inputs at the repair-window successor. RepositorySync request capture
+now consults the projected inventory for both ordinary and Purpose branches;
+Purpose interrupted checks retain an interruption occurrence rather than a
+failed-receipt claim. A producer-to-recovery fixture was added. These changes
+have not been compiled or executed. Current reconstruction still lacks complete
+attempt, diagnostic, criterion and dependency attribution, standalone owner
+consumption and a full recovery/legacy round trip. An admitted empty review retains its own owner record and differs from an
+older source with no record; its fixture and legacy recovery round trip remain
+unexecuted and must not be treated as qualified compatibility.
+The admitted review's issued revision is retained separately from the report
+reference when available. Its category is not a severity and no per-finding
+criterion or dependency is inferred from a general plan or selected check.
+Remaining missing source bindings include actual validation attempt identity,
+carried execution origins, typed lint finding IDs, per-finding criterion and
+dependency links, amended standalone conditions and prior candidate attribution.
+Standalone issued work now includes original review references selected through
+the projected finding inventory; broader check and amended-condition owner
+projection still remains incomplete. The
+Purpose interruption has not been exercised by a retained end-to-end fixture.
+
+The failed-check projection also carries the selected check dependency and the
+latest retained new-attempt reference where supplied, together with compact
+dependency-execution bindings. Those fields remain separate from per-finding
+links; no missing attribution is manufactured. No runtime checks were run.
+The standalone ReviewFix issue path now rejects a projection that omits an
+admitted finding or original reference and issues those references from the
+inventory. Applicable GoalPhase required criteria are captured separately from
+per-finding links. Dependency executions are compact structured metadata.
+Neither change has been executed or independently reviewed. The unimplemented
+owner cases and richer attribution above remain open.
+
+The later shared standalone Work projection carries the selected check objects,
+receipt positions, any managed attempt or external capture association, its
+original candidate when supplied, Task dependency labels, effective and due
+conditions, and ordered amendment records. Issue consumes receipt-source and
+amendment references from that projection after checking the selected-check
+prefix and amendment chain. Earlier observations remain tied to their original
+candidate; they do not acquire per-finding criterion or dependency links.
+Prior review text lacking typed finding IDs stays unidentified. A shared Work
+fixture now exercises a failed receipt, a historical external association,
+amendment and task scope, and original ReviewFix identity. This is authored
+source evidence, not an executed or installed qualification. Remaining limits
+include unavailable stable IDs, severity and individual condition/dependency
+bindings when the owner record does not supply them, and the unexecuted
+Purpose and full recovery integration scenarios.
+
+The S02 continuation now has authored changes to use one owner issue
+accumulation for live completion and retained reconstruction, retain report
+ordinals independently of ancillary observations, and scope compiler sidecar
+locators to the failed check. Historical native and host recovery can compare a
+saved controller without finding inputs only after the native saved-direction
+boundary; fresh targets still require the current shape. These changes and the
+new fixture have not been compiled, run, independently reviewed or admitted.
+The earlier finding-input shape was candidate-only and was not installed or
+published. Pure fixtures now cover owner-issued recurring and distinct new IDs,
+repeated projection, ancillary separation and check-bound sidecar locators.
+Full installed ordinary Submit plus two-reconstruction traces, actual tool
+sidecar round trips and other public entry-point scenarios remain for S10. The previously retained 508
+validation cases remain evidence for their original candidate only.

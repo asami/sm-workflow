@@ -3108,6 +3108,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- completionOperationalEvidenceC(retained, core, includeApprovalSpans = false)
     } yield result._1
 
+    /** Read the controller reconstructed from authenticated native history. */
+    private[admission] def reconstructedControllerC(retained: F.Session, core: ActionCall.Core): Consequence[O.State] = for {
+      initial <- _initial_cursor_c(retained)
+      located <- _walk_c(retained, initial, None, None, None, core, historyonly = true)
+      controller <- located match {
+        case Frontier(cursor) => Consequence.success(cursor.controller)
+        case Paused(cursor, _, _) => Consequence.success(cursor.controller)
+        case Human(_, _, cursor) => Consequence.success(cursor.controller)
+        case Work(prepared) => Consequence.success(prepared.controller)
+        case LocatedRecording(source, _) => Consequence.success(source.controller)
+        case _ => F.invalid("Native history has no reconstructable ordered controller")
+      }
+    } yield controller
+
     private[admission] def completionOperationalEvidenceC(retained: F.Session, core: ActionCall.Core,
       includeApprovalSpans: Boolean = true): Consequence[(Metrics.Repairs, Comparison.NativeOperations)] = for {
       initial <- _initial_cursor_c(retained)
@@ -4362,10 +4376,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                           prepared.dependencyChain.activePhaseCapture, prepared.dependencyChain.activePhaseSource,
                           prepared.dependencyChain.historicalPhase, prepared.dependencyChain.developmentSelections)
                       }
-                    state <- _completed_state_c(prepared.copy(dependencyChain = authenticated), value.completion.result)
-                    findings <- N.accumulateC(cursor.findings, prepared.input, value.completion.result)
-                    issues <- GoalPhaseFixIssues.completedAccumulatedC(prepared.input, value.completion.result.result.value,
-                      value.completion.result.resultReference.identity, prepared.adoptedDeferral)
+                    transition <- _completed_transition_c(prepared.copy(dependencyChain = authenticated), value.completion.result)
+                    state = transition.state
+                    findings = transition.findings
+                    issues = transition.issues
                     priorreviews <- GoalPhaseNativeReview.retainPriorC(cursor.priorReviews, _semantic_admission_request(prepared),
                       value.completion.result, prepared.sourcehistoryfailedrepair.map(_ -> prepared.controller))
                     next <- GoalPhaseNativeHistory.completionC(source.current, pending,
@@ -10410,8 +10424,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               else Consequence.unit
             _ <- GoalPhaseNativeReview.retainPriorC(Vector.empty, _semantic_admission_request(plan), submitted,
               plan.sourcehistoryfailedrepair.map(_ -> plan.controller))
-            state <- _completed_state_c(plan, submitted)
-            next <- _completed_c(plan, submitted, state)
+            transition <- _completed_transition_c(plan, submitted)
+            next <- _completed_c(plan, submitted, transition.state)
             ownership <- _stage_external_review_c(draft, nativeReview, call)
             _ = if (plan.input.kind == "TriageStep") admittedTriage = Some(plan.input)
           } yield {
@@ -10496,7 +10510,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else F.invalid("caller route observation crosses its issued Session, continuation, revision, work or caller")
     }
 
-  private def _completed_state_c(plan: Prepared, submitted: ContinuationResult[S.Result]): Consequence[O.State] = for {
+  private final case class CompletionTransition(state: O.State, issues: Option[GoalPhaseFixIssues.State],
+    findings: N.State)
+
+  private def _completed_transition_c(plan: Prepared, submitted: ContinuationResult[S.Result]): Consequence[CompletionTransition] = for {
     _ <- _caller_route_binding_c(plan, submitted)
     _ <- GoalPhaseReviewFollowup.admitC(plan.input.kind, submitted.result.value)
     _ <- GoalPhaseWorkClassification.admitAssessmentC(plan.input, submitted.result.value.contextAssessment)
@@ -10504,13 +10521,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     dependency <- _dependency_admission_c(plan, submitted.result.value, retained = true)
     _ <- if (dependency == submitted.result.value.dependencyAdmission) Consequence.unit
       else F.invalid("retained completion changed its adopted dependency validation obligation")
-    _ <- GoalPhaseFixIssues.admitAccumulatedC(plan.input, submitted.result.value, plan.adoptedDeferral)
-    _ <- N.accumulateC(plan.findings, plan.input, submitted)
+    issues <- GoalPhaseFixIssues.completedAccumulatedC(plan.input, submitted.result.value,
+      submitted.resultReference.identity, plan.adoptedDeferral)
+    findings <- N.accumulateC(plan.findings, plan.input, submitted)
     next <- if (plan.input.kind == "TriageStep")
       GoalPhaseStepTriage.completedC(plan.input, submitted.result.value, submitted.resultReference, plan.controller)
     else if (_is_review(plan.input))
       GoalPhaseNativeReview.completedRequestC(plan.input, submitted.result.value, submitted.resultReference.identity,
-        plan.controller, plan.reviewContext, plan.usedReviewFollowups)
+        plan.controller, plan.reviewContext, plan.usedReviewFollowups, issues)
     else if (Set("declined", "blocked")(submitted.result.value.outcome)) for {
       _ <- S.admitProviderStopC(plan.input, submitted.result.value)
       state <- if (submitted.result.value.outcome == "blocked")
@@ -10532,7 +10550,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case _ => F.invalid("work has no controller-assigned semantic frontier")
       } else plan.controller.acceptC(O.NativeFailure(submitted.result.value.summary))
     } yield stage
-  } yield next
+  } yield CompletionTransition(next, issues, findings)
 
   // The issued snapshot pins the workspace. The repaired candidate is still
   // unobserved until the native InspectCandidate stage after semantic admission.

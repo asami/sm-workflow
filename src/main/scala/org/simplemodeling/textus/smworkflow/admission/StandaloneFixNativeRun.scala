@@ -400,7 +400,7 @@ private[smworkflow] object BoundedWorkReconstruction {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -2555,8 +2555,24 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       else Consequence.success(None)
     deliveryReevaluation <- if (payload.state.stage == "DeliveryAcceptance")
       DelegateTaskDeliveryContinuation.workC(store, payload, core) else Consequence.success(None)
-    work = S.Work(from.identity.value, from.revision.value.toString, payload.state.stage, payload.state,
-      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation).referenceValidation
+    sourceWork = S.Work(from.identity.value, from.revision.value.toString, payload.state.stage, payload.state,
+      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation)
+    applicability <- sourceWork.findingApplicabilityC
+    work = sourceWork.referenceValidation
+    inventory = sourceWork.findingInventory
+    inventoryreferences = payload.state.input.reviewOrigin.toVector.flatMap { origin =>
+      val source = origin.originalReview
+      val namespace = source.identity + "@" + source.revision
+      val ids = inventory.findings.collect {
+        case finding if finding.key.owner == "ReviewFix" && finding.key.namespace == namespace => finding.key.identity
+      }.toSet
+      if (ids.isEmpty) Vector.empty else Vector(source) ++ origin.findings.filter(f => ids(f.identity)).flatMap(_.sourceReferences)
+    }.distinct
+    _ <- if (payload.state.input.reviewOrigin.forall { origin =>
+      val expected = StandaloneReviewFix.references(origin).toSet
+      val observed = inventory.findings.map(_.key.identity).toSet
+      observed == origin.findings.map(_.identity).toSet && inventoryreferences.toSet == expected
+    }) Consequence.unit else invalid("ReviewFix inventory differs from its admitted findings or original references")
     semanticreferences = payload.delegateSemanticContinuation.toVector.filter { direction =>
       val reference = direction.target.hcursor.downField("original").downField("resultReference")
       payload.state.semanticReference.exists(actual => reference.get[String]("identity").contains(actual.identity) &&
@@ -2566,8 +2582,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       "Use the current adopted conditions for this work. Reassess amended conditions and preserve applicable work and evidence. Earlier reviews still record their original criteria. ").getOrElse("")
     bundle = ContextBundle(RequirementAdoption.callerInstruction(payload.state.input).getOrElse("") +
       TaskComposition.instruction(payload.state).getOrElse("") + amendedConditions + (if (reviewReevaluation) "Independently reevaluate the current candidate against the original purpose and all retained evidence, including the original Review result and Human clarification. Read reviewReevaluation.originalWork through WorkflowRetainedWorkService.readWorkflowRetainedWork for the exact original work and issued context; reviewReevaluation.originalResult and clarification are resolved from native completion and admitted direction. Do not treat a prior review repair as the sole scope or accept an earlier verdict automatically. " else "") + "Return only the assigned semantic result within the adopted objective and ownership. DeliveryAcceptance evaluates retained later conditions against actual validation, publication and application evidence; it is read-only and must not repeat implementation, validation, commit or publication. Conditions not assigned to submission remain false during Implement/Repair/Review and require genuine evidence before DeliveryAcceptance accepts. Native runtime owns validation, limits and acceptance. Review is independent and read-only; never execute commands or commit." + (if (reviewReevaluation) "" else " If a prior review exists, judge only its retained findings, repair delta against priorReviewCandidate and affected meaning; preserve settled scope and applicable successful checks.") + " Review-origin input retains the original review/context/findings: repair only these findings and affected meaning, return exact reviewDispositions and never repeat the original whole-repository review.",
-      (payload.state.input.sourceReferences ++ payload.state.input.reviewOrigin.toVector.flatMap(StandaloneReviewFix.references) ++
-        payload.state.evidenceReferences ++ semanticreferences).distinct,
+      (payload.state.input.sourceReferences ++ inventoryreferences ++ applicability.receipts.map(_.source) ++
+        applicability.amendments.map(_.reference) ++ payload.state.evidenceReferences ++ semanticreferences).distinct,
       payload.supersededWork.toVector.map(id => ContextReference(id, "1")),
       ContextSnapshot(from.definition.workflowRevision.value, evidenceRevision = Some(work.sourceRevision)))
     continuation = Continuation(StateMachineRunIdentity(from.identity.value),

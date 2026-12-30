@@ -31,7 +31,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -56,6 +56,42 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
     _ <- if (action == WorkflowDevelopmentController.Next.Repair) Consequence.unit
       else N.invalid("Failed validation did not admit repair")
   } yield ()
+
+  /** Project only the supplied retained merge basis. The validation-failure
+    * branch first checks the actual failed candidate and receipt. */
+  private[admission] def findingInventoryC(source: Source): Consequence[WorkflowDevelopmentController.FindingInventory] = for {
+    _ <- source.basis.validationFailure match {
+      case Some(identity) if source.basis.validated.payload.purposes.nonEmpty =>
+        val progress = source.basis.validated.payload.purposes.get
+        val input = source.basis.input
+        val matchedCandidate = progress.candidate.exists(candidate => candidate.parent == input.localTip &&
+          candidate.parent == input.remoteTip && candidate.tree == input.indexTree)
+        val matchedCheck = progress.receipts.lastOption.exists(receipt => receipt.identity == identity &&
+          receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) && input.checks.lastOption.contains(receipt))
+        val interrupted = progress.interruption.nonEmpty && input.interruption.nonEmpty && input.selectedChecks.contains(identity)
+        if (matchedCandidate && (matchedCheck || interrupted)) Consequence.unit
+        else N.invalid("Purpose repair inventory crosses the retained candidate or check")
+      case Some(identity) => failedCandidateAdmissionC(source.basis.validated, source.basis.input, identity)
+      case None => Consequence.unit
+    }
+  } yield {
+    val c = WorkflowDevelopmentController
+    val input = source.basis.input
+    val candidate = Some(c.Candidate(input.localTip, input.indexTree))
+    val reviewed = source.basis.reviewContext.toVector.flatMap { review =>
+      review.findings.map { finding =>
+        c.FindingEvidence(Some(c.FindingKey("RepositorySync", input.instanceIdentity,
+          finding.identity)), c.OccurrenceKey(review.reference.identity, review.reference.revision, finding.identity, None, None),
+          candidate, None, None, Vector(review.reference.identity, input.validatedRevision), Vector.empty, Vector.empty)
+      }
+    }
+    val validation = source.basis.validationFailure.toVector.map { identity =>
+      val occurrence = if (input.interruption.nonEmpty) "interrupted-check" else "failed-receipt"
+      c.FindingEvidence(None, c.OccurrenceKey(input.instanceIdentity, input.validatedRevision, occurrence, Some(identity), None),
+        candidate, None, None, Vector(input.instanceIdentity + "@" + input.validatedRevision), Vector.empty, Vector.empty)
+    }
+    c.findingInventory(reviewed ++ validation)
+  }
 
   private final case class LintProposal(input: M.Request, result: M.Result)
   private val _lint_proposal_codec = new WorkflowResultJsonV1.PayloadCodec[LintProposal] {
@@ -892,6 +928,9 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       inventory: Option[RepositorySyncRepairInventory.Scope] = None): Consequence[M.Request] =
       if (source.basis.validated.payload.purposes.nonEmpty) for {
       _ <- policy.validateC
+      projected <- findingInventoryC(source)
+      _ <- if (projected.findings.map(_.key.identity).toSet == source.basis.findings.map(_.identity).toSet) Consequence.unit
+        else N.invalid("Purpose repair findings differ from the admitted inventory")
       progress = source.basis.validated.payload.purposes.get
       findings = source.basis.findings
       previous = inventory.orElse(source.correction.flatMap(_.direction.target.inventory))
@@ -919,6 +958,9 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       _ <- M.admitRequestC(input, selectedpolicy)
     } yield input else for {
       _ <- policy.validateC
+      projected <- findingInventoryC(source)
+      _ <- if (projected.findings.map(_.key.identity).toSet == source.basis.findings.map(_.identity).toSet) Consequence.unit
+        else N.invalid("Merge repair findings differ from the admitted inventory")
       findings = source.basis.findings
       _ <- RepositorySyncNativeMergeValidation.preconditionsC(source.store, source.basis.validated)
       scope = inventory.orElse(source.correction.flatMap(_.direction.target.inventory))
