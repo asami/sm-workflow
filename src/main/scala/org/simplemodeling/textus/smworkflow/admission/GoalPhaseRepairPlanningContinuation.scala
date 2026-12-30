@@ -7,6 +7,7 @@ import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitTreeC
 import GoalPhaseNativeCandidateBoundary as B
 import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
+import GoalPhaseNativeCandidate as C
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 
@@ -18,7 +19,7 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
   final case class AcceptedPredecessor(commit: O.Commit, continuation: O.CandidateContinuation,
-    protectedPaths: Vector[String], candidateRevision: Option[Long])
+    protectedPaths: Vector[String], candidateRevision: Option[Long], partialCompletion: Option[O.StepCommitChain] = None)
   final case class ProtectedSourceChange(closing: O.Commit, parent: O.Snapshot, commit: O.HistoryCommit,
     files: Vector[GitTreeChange])
   final case class AdoptedDocumentRevision(previous: O.Plan, revised: O.Plan,
@@ -68,28 +69,25 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   } yield proof
 
   /** The native replay supplies the candidate that was actually checked and closed. */
-  def acceptedPredecessorsC(state: O.State,
-    candidates: Vector[GoalPhaseNativeCandidate.Payload]): Consequence[Vector[AcceptedPredecessor]] = {
-    val gaps = state.completed.indices.filterNot(index =>
-      O.acceptedPredecessorValid(state.completed(index), O.acceptedStepPredecessor(state, index)))
-    if (gaps.isEmpty) Consequence.success(Vector.empty)
-    else if (candidates.map(_.step) != state.completed.map(_.step))
-      F.invalid("Step strategy has no ordered retained predecessor candidates")
-    else gaps.foldLeft(Consequence.success(Vector.empty[AcceptedPredecessor])) { (previous, index) => for {
-      retained <- previous
-      closed = state.completed(index)
-      candidate = candidates(index)
-      anchor = O.acceptedStepPredecessor(state, index)
-      proof <- candidate.continuation.filter(proof =>
-        O.validStepAcceptance(closed) && closed.partialCompletion.isEmpty && closed.qualifiedCheckpoint.isEmpty &&
-          candidate.committedWork.isEmpty && O.continuationValid(anchor, proof) &&
-          closed.commit.parent == proof.parent.head &&
-          candidate.candidate.contains(O.Snapshot(closed.commit.parent, closed.commit.tree)))
-        .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted candidate continuation"))
-      protectedpaths = (state.plan.steps.take(index + 1).flatMap(_.ownedPaths) ++
-        candidates.take(index + 1).flatMap(_.changedPaths)).distinct
-    } yield retained :+ AcceptedPredecessor(closed.commit, proof, protectedpaths, candidate.sourceRevision.toLongOption) }
-  }
+  def acceptedPredecessorsC(state: O.State, candidates: Vector[C.Payload]): Consequence[Vector[AcceptedPredecessor]] = for {
+    prefix <- O.acceptedPrefixC(state)
+    gaps = prefix.zipWithIndex.filter { (accepted, _) =>
+      accepted.closed.qualifiedCheckpoint.isEmpty && accepted.admittedParent != accepted.effectiveAnchor
+    }
+    _ <- if (gaps.isEmpty || candidates.map(_.step) == prefix.map(_.closed.step)) Consequence.unit
+      else F.invalid("Step strategy has no ordered retained predecessor candidates")
+    predecessors <- gaps.foldLeft(Consequence.success(Vector.empty[AcceptedPredecessor])) {
+      case (previous, (accepted, index)) => for {
+        retained <- previous
+        candidate = candidates(index)
+        proof <- candidate.continuation.filter(_ => C.acceptedCandidateValid(candidate, accepted))
+          .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted candidate continuation"))
+        protectedpaths = (state.plan.steps.take(index + 1).flatMap(_.ownedPaths) ++
+          candidates.take(index + 1).flatMap(_.changedPaths)).distinct
+      } yield retained :+ AcceptedPredecessor(accepted.closed.commit, proof, protectedpaths, candidate.sourceRevision.toLongOption,
+        accepted.closed.partialCompletion)
+    }
+  } yield predecessors
 
   def requireQualifiedC(outstanding: Vector[ProtectedSourceChange]): Consequence[Unit] =
     outstanding match {
@@ -124,9 +122,7 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       G.commitC(core, commit.identity).flatMap(actual =>
         if (actual.tree == commit.tree && actual.parents == commit.parents) Consequence.unit
         else F.invalid("Step strategy history differs from the retained Git lineage"))))
-    actual <- G.commitC(core, value.commit.identity)
-    _ <- if (actual.parents == Vector(value.continuation.parent.head) && actual.tree == value.commit.tree) Consequence.unit
-      else F.invalid("Step strategy predecessor differs from its accepted Git commit")
+    _ <- _accepted_commit_c(core, value)
     lineage <- _first_parent_lineage_c(core, value.continuation)
     // The closed successor already qualified its exact candidate on this
     // parent. The gap must preserve previously accepted work and the selected
@@ -152,6 +148,21 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       } yield (used ++ revision, nextimpacts)
     }
   } yield assessed._2
+
+  private def _accepted_commit_c(core: ActionCall.Core, value: AcceptedPredecessor): Consequence[Unit] = for {
+    _ <- value.partialCompletion match {
+      case None if value.commit.parent == value.continuation.parent.head => Consequence.unit
+      case Some(chain) if O.validStepCommitChain(chain) && chain.originalParent == value.continuation.parent &&
+          chain.completion == value.commit =>
+        G.commitC(core, chain.partial.identity).flatMap(actual =>
+          if (actual.parents == Vector(chain.partial.parent) && actual.tree == chain.partial.tree) Consequence.unit
+          else F.invalid("Step strategy predecessor differs from its accepted partial Git commit"))
+      case _ => F.invalid("Step strategy predecessor differs from its admitted parent or partial completion")
+    }
+    actual <- G.commitC(core, value.commit.identity)
+    _ <- if (actual.parents == Vector(value.commit.parent) && actual.tree == value.commit.tree) Consequence.unit
+      else F.invalid("Step strategy predecessor differs from its accepted Git commit")
+  } yield ()
 
   private def _first_parent_lineage_c(core: ActionCall.Core,
     proof: O.CandidateContinuation): Consequence[Vector[O.HistoryCommit]] = {

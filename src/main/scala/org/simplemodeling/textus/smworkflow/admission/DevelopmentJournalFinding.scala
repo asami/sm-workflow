@@ -23,7 +23,8 @@ import GoalPhaseOrderedProgression as O
   * Storage is the current call's fixed declared Journal, never a file fallback.
   * @since   Oct. 20, 2026
   *  version Oct. 27, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DevelopmentJournalFinding {
@@ -34,14 +35,22 @@ private[smworkflow] object DevelopmentJournalFinding {
   final case class Context(repositoryIdentity: String, phaseIdentity: String, sessionIdentity: String,
     sourceRevision: String, planIdentity: String, planRevision: String, eligibilityStage: String,
     stepIdentity: Option[String], originalBase: O.Snapshot, completed: Vector[O.ClosedStep],
-    candidate: Option[O.Snapshot], checksReceipt: Option[String], reviewEvidence: Option[String])
+    candidate: Option[O.Snapshot], checksReceipt: Option[String], reviewEvidence: Option[String],
+    acceptedStepBases: Option[Vector[O.AcceptedStepBase]] = None)
   object Context {
     private given Encoder[O.Snapshot] = deriveEncoder
     private given Decoder[O.Snapshot] = deriveDecoder
     private given Encoder[O.Commit] = deriveEncoder
     private given Decoder[O.Commit] = deriveDecoder
-    given Encoder[Context] = deriveEncoder
-    given Decoder[Context] = deriveDecoder
+    given Encoder[Context] = deriveEncoder[Context].mapJson(_.mapObject(_.filter {
+      case ("acceptedStepBases", value) => !value.isNull
+      case _ => true
+    }))
+    private val _decoder: Decoder[Context] = deriveDecoder
+    given Decoder[Context] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
+      if (!cursor.downField("acceptedStepBases").focus.exists(_.isNull) &&
+          value.acceptedStepBases.forall(_.nonEmpty)) Right(value)
+      else Left(io.circe.DecodingFailure("Finding accepted Step bases must be omitted or nonempty", cursor.history))))
   }
   final case class FindingEntry(identity: String, revision: String, kind: String,
     sourceReference: ContextReference, sourceKind: String, observation: R.Observation,
@@ -69,7 +78,8 @@ private[smworkflow] object DevelopmentJournalFinding {
     Context(controller.plan.repository, controller.plan.phase, source.from.identity.value,
       source.from.revision.value.toString, controller.plan.identity, controller.plan.revision,
       controller.stage.toString, if (controller.stage == O.Stage.PhaseClosing) None else controller.completed.lastOption.map(_.step),
-      controller.base, controller.completed, controller.candidate, controller.checksReceipt, controller.reviewEvidence)
+      controller.base, controller.completed, controller.candidate, controller.checksReceipt, controller.reviewEvidence,
+      Option.when(controller.acceptedStepBases.nonEmpty)(controller.acceptedStepBases))
   }
   def identity(source: ContextReference, observationIdentity: String): String = _prefix +
     Base64.getUrlEncoder.withoutPadding.encodeToString(Json.arr(Json.fromString(source.identity),
@@ -97,17 +107,9 @@ private[smworkflow] object DevelopmentJournalFinding {
         value.sourceRevision.toLongOption.exists(n => n > 0 && n.toString == value.sourceRevision) &&
         value.stepIdentity != null && value.stepIdentity.forall(_exact) && _snapshot(value.originalBase) &&
         value.completed != null && value.completed.nonEmpty && value.completed.forall(c => c != null &&
-          _exact(c.step) && O.validStepAcceptance(c) && c.commit != null &&
+          _exact(c.step) && c.commit != null &&
           Vector(c.commit.identity, c.commit.parent, c.commit.tree).forall(_oid)) &&
-        value.completed.map(_.step).distinct.size == value.completed.size &&
-        value.completed.map(_.commit.identity).distinct.size == value.completed.size &&
-        value.completed.zipWithIndex.forall { (closed, index) =>
-          val predecessor = if (index == 0) value.originalBase else {
-            val previous = value.completed(index - 1).commit
-            O.Snapshot(previous.identity, previous.tree)
-          }
-          O.acceptedPredecessorValid(closed, predecessor)
-        } &&
+        value.acceptedStepBases != null && value.acceptedStepBases.forall(bases => bases != null && bases.nonEmpty) &&
         value.candidate != null && value.candidate.forall(_snapshot) && value.checksReceipt != null &&
         value.checksReceipt.forall(_exact) && value.reviewEvidence != null && value.reviewEvidence.forall(_exact) &&
         (value.stepIdentity match {
@@ -116,7 +118,8 @@ private[smworkflow] object DevelopmentJournalFinding {
             value.checksReceipt.nonEmpty && value.reviewEvidence.nonEmpty
         })
     } catch { case NonFatal(_) => false }
-    if (valid) Consequence.unit else Consequence.stateConflict("Finding eligibility context is invalid")
+    if (valid) O.resolveAcceptedPrefixC(value.originalBase, value.completed, value.acceptedStepBases.toVector.flatten).map(_ => ())
+    else Consequence.stateConflict("Finding eligibility context is invalid")
   }
   def entryC(context: Context, pending: N.Pending, now: Instant): Consequence[FindingEntry] = {
     if (context == null || pending == null || pending.sourceReference == null || pending.observation == null ||

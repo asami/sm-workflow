@@ -16,7 +16,8 @@ import GoalPhaseOrderedProgression as O
   * Source references and these pure values grant no native-history or effect authority.
   * @since   Oct. 18, 2026
   *  version Oct. 27, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFindingRecording {
@@ -49,12 +50,14 @@ private[smworkflow] object GoalPhaseFindingRecording {
   final case class Request(instanceIdentity: String, sourceRevision: String, batchIdentity: String,
     selectedPlan: O.Plan, originalBase: O.Snapshot, completed: Vector[O.ClosedStep],
     stepIdentity: Option[String], items: Vector[Item], requiredIssues: Option[GoalPhaseFixIssues.State],
-    repairProgress: Option[GoalPhaseRepairProgress.Snapshot])
+    repairProgress: Option[GoalPhaseRepairProgress.Snapshot],
+    acceptedStepBases: Option[Vector[O.AcceptedStepBase]] = None)
   object Request {
-    given Encoder[Request] = deriveEncoder[Request].mapJson(_omit(_, Set("stepIdentity", "requiredIssues", "repairProgress")))
+    given Encoder[Request] = deriveEncoder[Request].mapJson(_omit(_,
+      Set("stepIdentity", "requiredIssues", "repairProgress", "acceptedStepBases")))
     given Decoder[Request] = _decoder(deriveDecoder[Request], Set("instanceIdentity", "sourceRevision", "batchIdentity",
-      "selectedPlan", "originalBase", "completed", "stepIdentity", "items", "requiredIssues", "repairProgress"),
-      Set("stepIdentity", "requiredIssues", "repairProgress"))(validateRequestC(_).isSuccess)
+      "selectedPlan", "originalBase", "completed", "stepIdentity", "items", "requiredIssues", "repairProgress",
+      "acceptedStepBases"), Set("stepIdentity", "requiredIssues", "repairProgress", "acceptedStepBases"))(validateRequestC(_).isSuccess)
   }
   final case class SavedSection(file: String, section: String)
   object SavedSection {
@@ -102,18 +105,12 @@ private[smworkflow] object GoalPhaseFindingRecording {
     _ <- GoalPhaseRepairProgress.validateOptionC(value.repairProgress)
     _ <- _check(value.originalBase != null && _oid(value.originalBase.head) && _oid(value.originalBase.tree) &&
       value.completed != null && value.completed.size <= value.selectedPlan.steps.size &&
-      value.completed.forall(c => c != null && c.commit != null && _exact(c.step) && O.validStepAcceptance(c) &&
+      value.completed.forall(c => c != null && c.commit != null && _exact(c.step) &&
         Vector(c.commit.identity, c.commit.parent, c.commit.tree).forall(_oid)) &&
       value.completed.map(_.step) == value.selectedPlan.steps.take(value.completed.size).map(_.identity) &&
-      value.completed.map(_.commit.identity).distinct.size == value.completed.size &&
-      value.completed.zipWithIndex.forall { (closed, index) =>
-        val predecessor = if (index == 0) value.originalBase else {
-          val previous = value.completed(index - 1).commit
-          O.Snapshot(previous.identity, previous.tree)
-        }
-        O.acceptedPredecessorValid(closed, predecessor)
-      },
+      value.acceptedStepBases != null && value.acceptedStepBases.forall(bases => bases != null && bases.nonEmpty),
       "completed Steps must form the selected ordered commit prefix")
+    _ <- O.resolveAcceptedPrefixC(value.originalBase, value.completed, value.acceptedStepBases.toVector.flatten).map(_ => ())
     _ <- _check(value.items != null && value.items.nonEmpty && value.items.size <= 256 && value.items.forall(_item) &&
       value.items.map(i => _key(i.sourceReference, i.observation.identity)).distinct.size == value.items.size,
       "assigned items must be finite nonempty and uniquely source-keyed")
@@ -233,7 +230,7 @@ private[smworkflow] object GoalPhaseFindingRecording {
   private def _invalid[A](reason: String): Consequence[A] = Consequence.stateConflict("GoalPhase finding recording: " + reason)
   private def _omit(value: Json, optional: Set[String]): Json = value.mapObject(_.filter((key, value) => !optional(key) || !value.isNull))
   private def _null_optional(value: Json): Boolean = value.asObject.exists(_.toVector.exists { (key, nested) =>
-    (Set("stepIdentity", "requiredIssues", "repairProgress", "workClassification", "phaseReviewClassification",
+    (Set("stepIdentity", "requiredIssues", "repairProgress", "acceptedStepBases", "workClassification", "phaseReviewClassification",
       "acceptance", "effectiveAcceptance", "usage", "sourceIdentity", "latestDisposition", "movement", "previousStatus")(key) && nested.isNull) ||
       _null_optional(nested)
   }) || value.asArray.exists(_.exists(_null_optional))

@@ -20,7 +20,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * They are not native receipts, real commit evidence or production review proof.
   * @since   Oct. 20, 2026
   *  version Oct. 24, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -105,6 +106,40 @@ final class DevelopmentJournalFindingSpec extends AnyWordSpec with Matchers with
   }
 
   "Finding identity and immutable content" should {
+    "bind Step and Phase Finding records to the admitted parent in an otherwise unchanged prefix" in {
+      Given("a closed Step with a distinct admitted Git parent and an unchanged checked commit tree")
+      val parent = O.Snapshot("5" * 40, "6" * 40)
+      val closed = _context.completed.head
+      val descendant = closed.copy(commit = closed.commit.copy(parent = parent.head))
+      val sparse = O.AcceptedStepBase(0, _context.originalBase, parent)
+      val context = _context.copy(completed = Vector(descendant), acceptedStepBases = Some(Vector(sparse)))
+      val phase = context.copy(eligibilityStage = "PhaseClosing", stepIdentity = None,
+        candidate = Some(O.Snapshot(descendant.commit.identity, descendant.commit.tree)),
+        checksReceipt = Some("checked"), reviewEvidence = Some(_source.identity))
+      val phasepending = _pending.copy(sourceKind = "ReviewPhase", stepIdentity = None)
+
+      When("the Step and Phase contexts are stored and the same commit tree is presented with a different parent")
+      val entries = Vector(take(K.entryC(context, _pending, Instant.EPOCH)),
+        take(K.entryC(phase, phasepending, Instant.EPOCH)))
+      val stored = entries.map(value => take(K.encodeStorageC(value)))
+      val restored = stored.zip(entries).map((raw, value) => take(K.decodeStorageC(raw, value.identity)))
+      val wrongparent = phase.copy(completed = Vector(closed))
+
+      Then("both accepted contexts round trip, while missing, crossed or noncanonical sparse bases refuse")
+      restored shouldBe entries
+      stored.foreach(_ should include ("acceptedStepBases"))
+      take(K.encodeStorageC(_entry)) should not include "acceptedStepBases"
+      K.entryC(wrongparent, phasepending, Instant.EPOCH).isSuccess shouldBe false
+      K.entryC(context.copy(acceptedStepBases = None), _pending, Instant.EPOCH).isSuccess shouldBe false
+      K.validateContextC(context.copy(acceptedStepBases = Some(Vector(sparse, sparse)))).isSuccess shouldBe false
+      K.validateContextC(_context.copy(acceptedStepBases = Some(Vector(
+        sparse.copy(admittedParent = _context.originalBase))))).isSuccess shouldBe false
+      Vector("null", "[]").foreach { value =>
+        val raw = take(K.encodeStorageC(_entry)).replace("\"reviewEvidence\":null", "\"reviewEvidence\":null,\"acceptedStepBases\":" + value)
+        K.decodeStorageC(raw, _entry.identity).isSuccess shouldBe false
+      }
+    }
+
     "frame the exact review source revision and observation identity reversibly" in {
       Given("a delimiter-rich Unicode review source and an admitted observation identity")
       val key = K.identity(_source, _observation.identity)

@@ -17,7 +17,7 @@ import GoalPhaseNativeFindingRecording as N
 /** Native intent/result owner for automatic immutable Finding recording.
   * A missing terminal receipt is unknown and never authorizes another append.
   * @since   Oct. 20, 2026
-  * @version Oct. 20, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeJournalFinding {
@@ -88,6 +88,7 @@ private[smworkflow] object GoalPhaseNativeJournalFinding {
         adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
         payload = Payload(source.from.revision.value.toString, K.context(source),
           Policy(policy.storeName, policy.collection.print), source.findings.pending, None)
+        _ <- K.validateContextC(payload.context)
         _ <- if (_valid(payload)) Consequence.unit else F.invalid("automatic Finding intent is invalid")
         prepared <- _save_c(adapter, d, core, source.from, source.from, "intent", payload)
         _ <- _ack_c(acknowledge, "goal-journal-findings-prepared")

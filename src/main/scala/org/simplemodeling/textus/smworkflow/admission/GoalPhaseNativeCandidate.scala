@@ -947,6 +947,9 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         store.from.causation.value == "ordered-whole-phase-candidate-recovery:" + target.sourceRevision &&
         store.session.current == store.from) Consequence.unit
       else F.invalid("whole-Phase remaining observation crosses its exact independent direction or controller")
+    prefix <- acceptedCandidatesC(store.controller, target.completedCandidates)
+    _ <- if (target.acceptedStepBases == GoalPhaseWholePhaseCandidateRecovery.recoveryStepBases(store.controller, prefix))
+      Consequence.unit else F.invalid("whole-Phase remaining observation crosses its admitted Step bases")
     existing <- store.loadC("observation-intent")
     saved <- existing match {
       case Some(value) => Consequence.success(value)
@@ -1172,6 +1175,54 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       _ <- retainedEvidenceC(payload, controller, completedCandidates, managementPaths)
     } yield Some(new DeferralPredecessors(controller))
 
+  private def _closed_candidate_valid(payload: Payload, closed: O.ClosedStep, legacyintermediate: Boolean): Boolean =
+    payload.step == closed.step && (closed.qualifiedCheckpoint match {
+        case None =>
+          val parent = closed.partialCompletion.fold(closed.commit.parent)(_.originalParent.head)
+          payload.committedWork.isEmpty && payload.candidate.exists(value =>
+            (value.head == parent || (legacyintermediate && value.head == closed.commit.parent)) &&
+            value.tree != null && value.tree.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})"))
+        case Some(proof) =>
+          payload.candidate.contains(proof.parent) &&
+            payload.committedWork.exists(work => GoalPhaseCommittedStepWork.bound(payload, work) && work.continuation == proof &&
+              O.qualifiedCheckpointValid(work.acceptedTip, proof, closed.commit))
+      })
+
+  /** Historical partial targets may name the intermediate commit in their candidate.
+    * Native reconstruction separately binds the original checked candidate.
+    */
+  private[admission] def acceptedCandidateShapeValid(payload: Payload, closed: O.ClosedStep,
+    ownedPaths: Vector[String], legacyPartialParent: Boolean): Boolean =
+    _closed_candidate_valid(payload, closed, legacyPartialParent) && payload.selectedPaths == payload.stagedPaths &&
+      payload.stepEvidence.isEmpty && payload.changedPaths.distinct == payload.changedPaths &&
+      payload.diff.nonEmpty &&
+      (closed.qualifiedCheckpoint.isEmpty || (workPaths(payload).nonEmpty && workDiff(payload).exists(_.trim.nonEmpty))) &&
+      B.pathsOwned((payload.selectedPaths ++ workPaths(payload)).distinct, ownedPaths)
+
+  private[admission] def acceptedCandidateParentValid(payload: Payload, accepted: O.AcceptedStep): Boolean =
+    B.parentC(accepted.effectiveAnchor, payload.continuation).toOption.contains(accepted.admittedParent) &&
+      payload.committedWork.forall(_.acceptedTip == accepted.effectiveAnchor)
+
+  private[admission] def acceptedCandidateValid(payload: Payload, accepted: O.AcceptedStep): Boolean =
+    _closed_candidate_valid(payload, accepted.closed, false) && acceptedCandidateParentValid(payload, accepted) &&
+      accepted.checkedTree.exists(tree => payload.candidate.exists(_.tree == tree))
+
+  private[admission] def acceptedCandidatesC(controller: O.State, candidates: Vector[Payload]): Consequence[Vector[O.AcceptedStep]] =
+    for {
+      prefix <- O.acceptedPrefixC(controller)
+      _ <- if (candidates.size == prefix.size &&
+          prefix.map(_.closed.step) == controller.plan.steps.take(prefix.size).map(_.identity) &&
+          candidates.zip(prefix).forall { (candidate, accepted) =>
+            acceptedCandidateValid(candidate, accepted)
+          }) Consequence.unit
+        else F.invalid("whole-Phase evidence lacks the exact ordered accepted Step candidates and closure bases")
+    } yield prefix
+
+  private[admission] def scopedPhaseEvidence(controller: O.State, completedCandidates: Vector[Payload]): Boolean =
+    controller.cursor == controller.plan.steps.size &&
+      (controller.releaseRepairActive || controller.acceptedStepBases.nonEmpty ||
+        completedCandidates.exists(_.continuation.nonEmpty) || controller.completed.exists(_.partialCompletion.nonEmpty))
+
   /** Retained receipt structure is checked independently of current Git authority. */
   private[admission] def retainedEvidenceC(payload: Payload, controller: O.State,
     completedCandidates: Vector[Payload], managementPaths: Vector[String]): Consequence[Unit] = payload.stepEvidence match {
@@ -1180,30 +1231,27 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       F.invalid("partial-chain whole-Phase history requires its retained Step evidence")
     case None => Consequence.unit // Legacy ordinary receipts retain their original full-diff interpretation.
     case Some(values) if controller.cursor == controller.plan.steps.size &&
-        (payload.continuation.nonEmpty || controller.releaseRepairActive || completedCandidates.exists(_.continuation.nonEmpty) ||
-          controller.completed.exists(_.partialCompletion.nonEmpty)) && values.size == controller.completed.size &&
-        completedCandidates.size == values.size && values.zipWithIndex.forall { (value, index) =>
-          val actual = completedCandidates(index)
-          val closed = controller.completed(index)
-          value.step == closed.step && value.commit == closed.commit && value.partialCompletion == closed.partialCompletion &&
-            value.qualifiedCheckpoint == closed.qualifiedCheckpoint && {
-              val predecessor = O.acceptedStepPredecessor(controller, index)
-              O.acceptedPredecessorValid(closed, predecessor) ||
-                (O.validStepAcceptance(closed) && closed.partialCompletion.isEmpty && closed.qualifiedCheckpoint.isEmpty &&
-                  actual.continuation.exists(proof => O.continuationValid(predecessor, proof) &&
-                    actual.candidate.exists(_.head == proof.parent.head) && closed.commit.parent == proof.parent.head))
-            } && actual.step == closed.step &&
-            actual.candidate.contains(value.candidate) && workPaths(actual) == value.changedPaths && workDiff(actual).contains(value.diff) &&
-            B.pathsOwned(value.eofCorrections, controller.plan.steps(index).ownedPaths) &&
-            (value.eofCorrections.isEmpty == (value.candidate.tree == closed.commit.tree))
-        } =>
-      val accepted = values.flatMap(value => value.changedPaths ++ value.eofCorrections).distinct
-      if (payload.changedPaths.take(accepted.size) == accepted &&
+        (payload.continuation.nonEmpty || scopedPhaseEvidence(controller, completedCandidates)) &&
+        values.size == controller.completed.size => for {
+      prefix <- acceptedCandidatesC(controller, completedCandidates)
+      _ <- if (values.zipWithIndex.forall { (value, index) =>
+            val actual = completedCandidates(index)
+            val closed = prefix(index).closed
+            value.step == closed.step && value.commit == closed.commit && value.partialCompletion == closed.partialCompletion &&
+              value.qualifiedCheckpoint == closed.qualifiedCheckpoint &&
+              actual.candidate.contains(value.candidate) && workPaths(actual) == value.changedPaths && workDiff(actual).contains(value.diff) &&
+              B.pathsOwned(value.eofCorrections, controller.plan.steps(index).ownedPaths) &&
+              (value.eofCorrections.isEmpty == (value.candidate.tree == closed.commit.tree))
+          }) Consequence.unit
+        else F.invalid("whole-Phase retained Step evidence differs from actual successful replay")
+      accepted = values.flatMap(value => value.changedPaths ++ value.eofCorrections).distinct
+      _ <- if (payload.changedPaths.take(accepted.size) == accepted &&
           payload.changedPaths.drop(accepted.size).forall(path =>
             (if (controller.releaseRepairActive) controller.plan.phasePathsOwned(Vector(path))
               else managementPaths.contains(path)) && payload.stagedPaths.exists(_covers(_, path))) &&
           values.forall(value => payload.diff.exists(_.contains(value.diff)))) Consequence.unit
-      else F.invalid("whole-Phase evidence changes exact successful Step facts or includes imported work")
+        else F.invalid("whole-Phase evidence changes exact successful Step facts or includes imported work")
+    } yield ()
     case _ => F.invalid("whole-Phase retained Step evidence differs from actual successful replay")
   }
 
@@ -1271,8 +1319,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             path.index != 'D' && path.worktree != 'D')) Consequence.unit
         else F.invalid("Release source history crosses the original unstaged candidate or affected file")
     } yield ()
-    val scopedPhase = whole && (controller.releaseRepairActive || completedCandidates.exists(_.continuation.nonEmpty) ||
-      controller.completed.exists(_.partialCompletion.nonEmpty))
+    val scopedPhase = scopedPhaseEvidence(controller, completedCandidates)
     def reusePrefixC: Consequence[Vector[String]] = for {
       prefix <- _reuse_prefix_c
       affected <- sourceHistoryNormalization match {
@@ -1322,12 +1369,11 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     def phaseEvidenceC(descendant: Boolean = false): Consequence[Option[Vector[StepEvidence]]] =
       if (!whole || (!scopedPhase && !descendant)) Consequence.success(None)
       else for {
-        _ <- if (completedCandidates.size == controller.completed.size &&
-            completedCandidates.map(_.step) == controller.completed.map(_.step)) Consequence.unit
-          else F.invalid("whole-Phase evidence has no exact successful ordered Step candidates")
-        evidence <- completedCandidates.zip(controller.completed).foldLeft(Consequence.success(Vector.empty[StepEvidence])) {
-          case (prior, (payload, closed)) => for {
+        prefix <- acceptedCandidatesC(controller, completedCandidates)
+        evidence <- completedCandidates.zip(prefix).foldLeft(Consequence.success(Vector.empty[StepEvidence])) {
+          case (prior, (payload, accepted)) => for {
             values <- prior
+            closed = accepted.closed
             snapshot <- payload.candidate.map(Consequence.success).getOrElse(F.invalid("successful Step lost its actual candidate"))
             before <- GitObjectId.parseC(snapshot.tree)
             after <- GitObjectId.parseC(closed.commit.tree)

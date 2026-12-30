@@ -105,6 +105,23 @@ review references, and the available Phase candidate/check/review context. Recor
 time comes from the current runtime clock. No actor, provider, authentication or
 Evidence claim is inferred from these business values.
 
+The ordered Step closure supplies the accepted prefix for both automatic
+Findings and clerical recording. Each Step retains its logical predecessor,
+effective anchor after any structural replan, and actual admitted Git parent.
+An independently admitted Git commit can therefore be the literal parent of a
+Step whose logical predecessor is an earlier accepted Step. The private
+recording context carries sparse closure bases only when a relationship differs
+from the legacy chain. Legacy ordinary, partial and qualified checkpoint
+records keep their original encoding and retain their original parent rules.
+Native replay matches the recorded prefix and any sparse bases against the
+actual closure history. A matching tree with a different unadmitted parent
+does not establish an accepted prefix, for either Step or Phase recording.
+Native replay retains the exact checked candidate tree for each closed Step,
+including when preparation or partial completion produces a different final
+tree. New whole-Phase evidence after a structural replan uses the accepted
+Step diffs from the revised prefix, so a retired Step or an imported change
+does not become part of the evidence merely because it remains in Git history.
+
 One row contains the complete versioned `developmentJournalPayload` plus bounded
 queryable kind, repository, Phase, session, source identity/revision, recording
 time and immutable revision fields. No mapping, index or outbox is added.
