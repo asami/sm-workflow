@@ -116,3 +116,212 @@ remaining blockers and accepted outcomes per eligible case. Report unknown
 cost as unavailable. Compare a real installed strategy-to-repair result with
 the baseline. Independently check known defects and negative controls.
 Retain evidence under the task's evidence store and link it from acceptance.
+
+## S01 baseline at 88876bf93141f5553ebc678b8bbbb2adc307c024
+
+This is a source trace, not an execution or acceptance record. Paths below are
+relative to `src/main/scala/org/simplemodeling/textus/smworkflow/admission/` at
+this revision. The issued retained work has no `retained_materials`. Subsequent read-only
+anchors supplied for S01 are recorded below; they do not supply complete
+six-owner Session traces or matched first/reopened observations. Missing values
+are **unavailable**, not zero. The historical cases below identify only the runs, checks and closures their
+retained records actually support; they do not establish current acceptance. The later planned behavior
+elsewhere in this journal is a proposal, not an observation.
+
+Common trace to complete for each real case: owner and Session/revision; original
+trigger and plan revision; candidate head/tree and accepted criteria; finding IDs
+and source; selected checks and receipt references; controller call and decision;
+stop reason; counts before/after; persisted transition and effects; owner closure;
+initial versus reopened references and revisions. Preserve an actual absence of
+validation separately from a missing reference. Keep fixture traces distinct
+from installed observations. No earlier effect should be replayed for this record.
+
+### Shared control and Phase 9 boundary
+
+* `WorkflowDevelopmentController.scala:28,43,53,79` defines work-entry,
+  candidate-bound validation, review and finite repair admission. These calls
+  return recommendations/admission; the owner still controls persistence,
+  effects and closure. `GoalPhaseRuntimeRepairControl.scala:49-94` caps the
+  effective selected limit at ten and retains at most four comparable,
+  distinct-reference observations. Four nonempty equal sets mean recurrence;
+  alternating sets mean oscillation; strictly growing sets mean sustained
+  regression. Fewer than four or an empty set does not establish a trend.
+* `GoalPhaseOrderedProgression.scala:511-531` observes eligible findings and
+  reserves a repair through `admitBatchC` only when generation, allowance and
+  trend allow it; otherwise it enters Decision with a trend or budget reason.
+  Validation and review routes are at 1163-1215. Explicit continuation at
+  1298-1308 renews the window under its admission guard; it is not evidence
+  that an assessment or readback charged a repair. Actual counts are recorded only for the specific retained cases below.
+* Phase 9's documented R2/R3 (`docs/phase/phase-9.md:138-144,183-204` and
+  `docs/phase/phase-9-checklist.md:54-72`) preserves logical work, candidate,
+  evidence and allowance through an admitted Takeover and applies the effective
+  acceptance boundary before treating assurance as a blocker. The source has
+  `GoalPhaseStrategicTaskDesign.scala:947,988-994` TakeOver decisions for
+  missing mandatory context or no eligible route, and `:359-363` attaches the
+  reason to the request. This is an existing branch, not proof that an actual
+  provider Takeover occurred in this baseline. The connected isolated Phase 9 example and its counts are recorded below;
+  individual first/reopened raw receipts remain unverified.
+
+### Six owner traces and gaps
+
+| Entry | Static failure → admission/stop → owner closure | Baseline still required |
+| --- | --- | --- |
+| GoalPhase | `GoalPhaseOrderedProgression.scala:1163-1215` binds selected failed checks or review to candidate/receipt and reserves repair or Decision; Step versus Phase review/closing remain distinct. `GoalPhaseNativeWorkContinuation.scala:9943-9947` validates work entry. Step commit has its own candidate/intent guard at `GoalPhaseOrderedProgression.scala:1217-1225`. | Retained Step and Phase failures, four comparable references where present, actual decision and counts, original Step, check and closure receipts, and two readbacks. |
+| GoalTask | Shares `StandaloneFixNativeRun.scala:2532` work entry and `StandaloneFixExecution.scala:468,619,657` validation, review and batch accounting. `StandaloneFixExecution.scala:632-650` distinguishes integrated Task review and commit readiness. | An actual Task with dependent units, its integrated review, failure and admitted repair, count and final commit; dependency-specific path has not been traced to a retained execution. |
+| TestFix | `StandaloneFixExecution.scala:455-500` classifies candidate-bound selected check evidence; failed/incomplete outcomes are distinct. Compilation-blocked tests are not reported executed. Trend/budget or validation-only authorization may route to Human. Repair completion charges through `:657`; post-edit selection and actual counts must be proven by receipts. | Failing selected tests, actual executed/skipped counts, post-edit rerun and closure, including a no-op/stop case. See the separate retained TestFix case below. |
+| ReviewFix | `StandaloneFixExecution.scala:350-357` derives findings from original review and can stop on a trend; `:615-650` admits review against candidate and validation where present and requests repair or acceptance. An explicit historical fallback at `:623-626` maps review outcome without `reviewC` when candidate/receipt projection is absent: a confirmed shared-call bypass, not proof of invalid historical acceptance. | Original finding identities/scope, repair count, independent re-review and candidate-bound receipt, plus a historical fallback example and reopening. |
+| DelegateTask | `StandaloneFixExecution.scala:330-341` applies destination-specific check selection; `:628-633` makes DeliveryAcceptance produce ReturnReady only after condition evaluation and says return is distinct. The common native work-entry and validation/review routes above apply where their guards hold. Requester verification/adoption is a separate owner gate; ReturnReady alone is not consumer acceptance. | Destination and requester Sessions/revisions, condition report, validation, return and separately accepted adoption, counts and readbacks. Exact requester transition has not been established by this static trace. |
+| RepositorySync | `RepositorySyncNativeMergeRepairContinuation.scala:52-56,953-957` checks failed validation against the merge candidate and work entry; `RepositorySyncNativeMergeReviewContinuation.scala:756-769` binds review to candidate and validation. `RepositorySyncNativeProgression.scala:454,514` attaches retained validation to initial responses; completed readback now calls `RepositorySyncNativeConvergence.completedC` at `:322-324`. Inspect that function and actual retained result before classifying current readback. Git convergence and owner admission remain separate from review. | Initial and repeated completed responses with the exact adopted validation stage/reference/revision and effect counts; also legitimate no-validation/external cases and unavailable-checkout case. The previously reported lost-reference incident is historical, not evidence of a current defect at this revision. |
+
+The `StandaloneFixExecution.scala:623-626` fallback is the only bypass asserted
+above. For other owners, missing call-site or retained transition evidence is
+**unverified**, not evidence that a route bypasses the controller. In particular,
+shared budget admission alone does not establish common strategic trend routing.
+The supplied incident anchors below provide bounded examples, not complete
+six-owner attribution or a matched live comparison; those remain open. Compile and test-admission are issued owner checks, not
+executed by this documentation worker; their eventual receipts and independent
+review must be tied to the actual candidate separately.
+
+### Attributable retained examples
+
+These historical records qualify the source map; they do not claim that the
+current candidate executed the old Sessions. Full installed six-entry and
+reopened qualification belongs to S10; matched live comparison belongs to S11.
+
+* **Phase 9, actual completion and connected Takeover.**
+  `docs/phase/phase-9-checklist.md:17-37,54-73` records Session
+  `1e38cd27b85901b813c8287578a48c2a`, plan revision 2, Terminal/completed,
+  release `0303f73a42ffc49ff9a08fe4647625fc78986545`, reviewed tree
+  `a0419fbfa6a23c68a8ed16ca1758566048c778d0`, and release repair count 2/10.
+  It identifies `ordered-validation:724:validation` (Compile, FULL 3,086 and
+  FixCheck) and accepted independent release review `ordered-review:731`.
+  The connected editor Takeover and replacement validation/review are recorded
+  there with a provider-integration handoff. Six HEAVY assertions failed in the
+  containing suite, which FULL excludes. This is a documented historical
+  result. The checklist alone does not give all first/reopened receipts.
+  The separate connected isolated editor fixture in
+  `docs/notes/phase-9-provider-integration.md:72-80` and the archived
+  `~/backup/work.d/2026/12/23/sm-workflow/retired-worktrees/phase9-provider-routing/target/sm-workflow/tasks/phase9-main-20261121-01a0f928/p9-r2-live-editor-takeover-evidence.json`
+  records Session `78a87041065ace4a01709f00807d4fec`, candidate head
+  `06f0422b1c93f833cb0b6220a77a1b7c72c38521`, tree
+  `0aa3c02852cd8b5175acdaa443a721dc8d40fa8c`, and Compile validation
+  references `ordered-validation:8:validation` and `ordered-validation:17:validation`.
+  Actual Compile failures preceded the ordinary-to-difficult Takeover; both
+  repair counts went 0 → 1 → 2 with limit 3 and remained 2 at ReviewStep.
+  Replacement was submitted, independent review admitted, and the departed
+  continuation's stale Submit rejected. The evidence names individual artifacts
+  at their former worktree paths; their individual first/reopened raw receipts
+  have not been verified here. This fixture is separate from the release Session
+  and does not establish a live deployment.
+* **GoalPhase P17-07, Human stop.** The retained
+  `target/sm-workflow/host/inputs/phase-17-01a26252/p17-07-resume-20261214/common-controller-adoption/p17-07-2471-review-after-advance/response.json`
+  is an actual `Human` response in Session
+  `454e285536125851f0c274d8a304fc03`, work `ordered-human:2472`, revision
+  2473. It cites the independent review result and offers ResumeAssignedWork,
+  Defer or Cancel; automatic and ordinary counts are each 8, selected and
+  effective limit 10. It does not establish a four-observation divergence,
+  its candidate, later decision or closure. Metrics declare partial coverage.
+* **GoalTask, two separate cases.** The installed fixture record
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/p17-07-2946-goal-task-exhaustion-qualified.json`
+  binds phase candidate `711f72cda2879a67facac408961b95c8570fbb1b` to
+  Session `ffd0da13866b0713c2d6d9b579687992`, fixture trees
+  `25f9605e17db56b8f94d4a2d575929664ea481c4` and
+  `35f6c59fc0c75ea6e25fdec41247ad20d4b2ec05`. Compile succeeded and
+  TestOnly failed both before and after one charged repair; limit and automatic
+  count were one. At description revision 25 the choices were renewal or
+  defer, unanswered; repeat had no events and identical response hash. Edits
+  were fixture-authored, not a production Task closure. Separately,
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/goal-task-review-advance/response.json`
+  records Session `9807029960c32316be1a44303b86212d`, candidate head
+  `b062373cf457cd269d3cfd84624fb2be58cb2584`, tree
+  `1572e58ec3854df417a9f66c5d0f967cff58f2ba`, terminal integrated review,
+  selected validation and local commit. It is not the exhaustion Session.
+* **TestFix, disposable repository.**
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/standalone-test-fix-real-evidence.json`
+  records Session `2c0b80eb458215c95bf98b33dfd25759`, initial Compile
+  Exited(1), followed by Compile and TestOnly Exited(0), one test with no
+  failures, errors or skips, and Accepted generation 2, candidate tree
+  `4dde1fea53eaab487581c139336f36c3ec3982ec`. No commit is recorded;
+  development runtime classes, not a packaged CAR, were used. Counters and
+  any production outcome are not established by this record.
+* **ReviewFix, separate fixtures.**
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/standalone-review-fix-real-evidence.json`
+  records Session `18df988ed1e0a2a865252cdd9d4522b7`, original head
+  `e2d8c48cdb7ffd08d5b7942062abfc6e3ccb1492`, original tree
+  `25f9605e17db56b8f94d4a2d575929664ea481c4`, accepted tree
+  `0cba0f59a7884a470729cb42f5eb9d17077b0b00` and finding
+  `minutes-divisor-uses-wrong-literal`. Compile and focused TestOnly passed;
+  one test ran. This used development classes and did not commit. The separate
+  `p17-07-2946-installed-review-fix-qualified.json` in the same directory
+  records installed candidate CAR qualification, Session
+  `2f1a3963cb23d3477c78e4f78e39e992`, original head
+  `ee3a10701ed189d59f382e1e479f0b663930b9bc`, the same accepted tree,
+  successful Compile and TestOnly, and an identical readback with zero checks
+  and no new commit. Its semantic edit was test-owned; it is not proof of a
+  production independent re-review or of the historical fallback occurring.
+* **DelegateTask, isolated destination and actual stop.**
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/exact-car-delegate-task-return-evidence.json`
+  records destination Session
+  `delegate:sm-workflow:org.example.MinutesQualification:p17-07-exact-car-delegate-code:destination:p17-07-isolated-destination`,
+  fixture commit `e72e156aa0b01d1253714ed05945dda508da40ae`, tree
+  `0cba0f59a7884a470729cb42f5eb9d17077b0b00`, Compile and TestOnly
+  Exited(0), one test, and ReturnReady recollected without SBT or commit.
+  Requester adoption and publication were not performed. Separately,
+  `~/backup/work.d/2026/12/sm-workflow/p17-delegate-repair-window/installed-proof.json`
+  records the actual CNCF destination Session
+  `delegate:goldenport-cncf:org.goldenport.cncf:P17-15-CNCF-SCALA-WORKSPACE-20261213:destination:01a10b3f-adfb-7083-8f38-02b79aee5ddb`,
+  revision 134, generation 13, tree `b35ef229d7bd2b45d3fa98759b886d46508a76a7`,
+  12 cumulative repairs and ContinueRepairs/Defer. The accompanying
+  `delivery.md` reports successful Compile and 117 TestOnly cases, and no
+  live resume or repair issuance. Neither record establishes requester adoption.
+* **RepositorySync, isolated repair and separate live convergence.**
+  `target/sm-workflow/tasks/p17-07-qualification-2246/handoff-2465/p17-07-3201-repository-review-repair-cycle.json`
+  records isolated Session `035e6c75b0f1becfdc5a1978fa7a29fc`, original tree
+  `2c3f43bc61575799483c7c635772552ce76ae414`, repaired tree
+  `418f2b29d51ac22a8946f7b83caab099f9020f50`, finding
+  `minutes-seconds-divisor`, successful Compile before and after repair, and
+  local fixture convergence at `1c99331f34163468a10ba4ad66f54ca4d4eb2729`.
+  Review and re-review used separate Codex callers; repair was caller-authored
+  after provider preflight, and unchanged-candidate duplicate Compile was zero.
+  Separately `~/backup/work.d/2026/12/sm-workflow/repository-sync-commit-recovery-20261216/sync-final-evidence.json`
+  records resumed child Session `d2ee8eb0ec545c9b0bed677c05648a95:repository-1`,
+  refreshed commit `0a7a47b620362cd4a6d8358c00567b9a527857da` and tree
+  `289d0c9a2e7e5e217342cd4d797be95c0802c598`, Compile and 3,440 tests
+  passed with independent review, then a different final Session
+  `e32ab635a8dd9102bb4f555ec6870a9f:repository-1` converged at
+  `d4040572149c4ece37d65dd9f9fa59163772ebaa`, tree
+  `13dd709f3209f390fb47738ccce782561e02df27`. The earlier checks belong to
+  the refreshed candidate; this record does not assert their execution on the
+  final tree or supply all repair counters.
+* **Phase 36, aggregate evidence selection.**
+  `docs/phase/phase-36.md:550-604` and
+  `docs/journal/2026/12/2026-12-25-bounded-review-evidence.md` describe the
+  18–25 December population, not per-Session counter transitions: 0/82 reviews
+  sent, 22/70 repairs sent and none adopted; eight of 17 local launches timed
+  out. The journal identifies 78 reviews and 27 repairs stopped by size.
+  Later closure records five of six route/work cells adopted, with the local
+  failed-test cell removed by user decision after about 19 unusable answers;
+  it also records a free-route review that missed four known defects. This is
+  not a matched candidate comparison or evidence that all later outcomes were
+  defect-free. The cited window's size estimates for 12 reviews and three
+  repairs may use the wrong base.
+* **RepositorySync readback, fixture-based qualification.** Historical FULL
+  `~/backup/work.d/2026/12/sm-workflow/local-main-publication-ac98b89e/validation-summary.json`
+  identifies candidate head `ac98b89e508c82d28bbeb752e8cb1aa5e89d4140`, tree
+  `435acf2ac752cbad88c8f368c0c25629b7067ec5`, Session
+  `0e8a1ea3c12140e96181baedbea17c98`, Human and exit 1: 3,959 passed and four
+  failed. The failures are unavailable checkout and Equal/LocalAhead/RemoteAhead
+  retained validation on reopen. The fixed selected qualification in
+  `~/backup/work.d/2026/12/sm-workflow/repository-sync-converged-validation-20261230/validation-summary.json`
+  has head `ac98b89e508c82d28bbeb752e8cb1aa5e89d4140`, different tree
+  `1b76209b8bff7dff4c77be9b4b0bb0f7680817be`, Session
+  `7bb68997034126609229faf7dce02f07`, retained `standalone-state:12` revision
+  1 / instance revision 12, and two typed TestOnly Exited(0) receipts: nine
+  plus five tests. This is fixture-based behavioral qualification, not a live
+  GitHub synchronization and not the same candidate tree as the failed FULL.
+  It does not by itself prove all six installed entry points or an S11 matched
+  comparison. The receipt contains the actual selected checks and process IDs.
+
+No extra tests or effects were run to produce this record. Other owner-specific
+cases and exact counters stay explicitly unavailable until their retained
+records are found; missing observations do not imply zero or successful closure.
