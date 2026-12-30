@@ -509,6 +509,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     dependencypublicationalignments: Vector[Alignment.Saved] = Vector.empty,
     developmentReconstruction: Option[X.Saved] = None,
     developmentReconstructionAnswer: Option[(String, ContextReference)] = None,
+    reconstructioninventory: Option[L.Reconstruction] = None,
     reconstructedValidationSource: Option[GoalPhaseNativeValidation.Saved] = None,
     reconstructionPrefixReuse: Option[X.PrefixReuse] = None,
     projectedpaths: Option[Vector[String]] = None,
@@ -623,8 +624,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       returnedPrefix = _returned_validation_prefix(cursor)
       _ <- if (!returnedPrefix || documents.captured.plan == cursor.controller.plan) Consequence.unit
         else F.invalid("Reconstruction from a returned validation prefix requires the same admitted Plan")
+      inventory = cursor.reconstructioninventory.exists(_.selected.record == cursor.from)
+      sameplan = if (inventory) O.sameCurrentInventoryPlan(cursor.controller.plan, documents.captured.plan)
+        else cursor.controller.plan == documents.captured.plan
+      _ <- if (!inventory || documents.captured.plan.revision != cursor.controller.plan.revision || sameplan)
+        Consequence.unit else F.invalid("Current inventory reconstruction conflicts with the selected Plan at the same revision. " +
+          "Collect the pending current inventory continuation first.")
       unchanged = cursor.developmentReconstruction.exists(saved =>
-        saved.payload.documents.captured.plan == documents.captured.plan &&
+        (if (inventory) sameplan else saved.payload.documents.captured.plan == documents.captured.plan) &&
           saved.payload.documents.phasePath == documents.phasePath &&
           saved.payload.documents.checklistPath == documents.checklistPath &&
           saved.payload.documents.phaseText == documents.phaseText &&
@@ -632,7 +639,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       unstarted = cursor.developmentReconstruction.exists(_.record == cursor.from) && cursor.candidate.isEmpty &&
         cursor.validation.isEmpty && cursor.controller.closureIntent.isEmpty &&
         Set(O.Stage.InspectCandidate, O.Stage.PhaseInspection)(cursor.controller.stage)
-      result <- if (cursor.developmentReconstructionAnswer.exists(answer =>
+      result <- if (inventory) {
+        if (uncertainty.nonEmpty)
+          F.invalid("Collect the pending current inventory continuation before another development reconstruction. " +
+            uncertainty.mkString(" "))
+        else if (!unchanged)
+          F.invalid("Collect the pending current inventory continuation before selecting different documents or a Plan")
+        else _wait_cursor_c(cursor,
+          "The selected current inventory reconstruction is retained. Separate ordinary Advance continues its existing Decision.")
+      } else if (cursor.developmentReconstructionAnswer.exists(answer =>
           Set("AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(answer._1))) _wait_cursor_c(cursor,
         "The actual Human document choice is retained. Separate ordinary Advance appends its common selection before further reconstruction.")
       else if (unchanged && unstarted && uncertainty.isEmpty) for {
@@ -909,6 +924,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor.copy(from = saved.record, controller = saved.controller,
         documents = documents,
         candidate = if (fresh) None else cursor.candidate, validation = if (fresh) None else cursor.validation,
+        reconstructioninventory = L.reconstruction(cursor.from, cursor.controller, saved, cursor.lastresult),
         reconstructedValidationSource = source,
         recordingCandidate = if (fresh) None else cursor.recordingCandidate,
         inspectionSource = if (fresh) None else cursor.inspectionSource,
@@ -2086,11 +2102,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           cursor.sourceHistoryRecovery.nonEmpty || cursor.prerequisiteRecovery.exists(!_.complete) ||
           cursor.candidateObservation.nonEmpty || cursor.wholePhaseCandidateRecovery.nonEmpty)
         Consequence.success(None)
-      else L.selectC(source, human.map(_.from).getOrElse(cursor.from), cursor.controller, cursor.lastresult, human)
+      else cursor.reconstructioninventory.filter(value =>
+        human.isEmpty && value.selected.record == cursor.from && value.selected.controller == cursor.controller) match {
+        case Some(value) => L.selectReconstructedC(source, cursor.from, value, cursor.lastresult)
+        case None => L.selectC(source, human.map(_.from).getOrElse(cursor.from), cursor.controller, cursor.lastresult, human)
+      }
 
     private def _current_inventory_cursor(cursor: Cursor, saved: L.Saved): Cursor =
       cursor.copy(from = saved.record, controller = saved.controller, candidate = None, validation = None,
-        decisioncontext = None, recordingCandidate = None,
+        decisioncontext = None, recordingCandidate = None, reconstructioninventory = None,
         documentInventoryRevision = cursor.documents.map(_ =>
           GoalPhaseNativeDocumentPlan.inventoryRevision(cursor.documentInventoryRevision, saved)))
 

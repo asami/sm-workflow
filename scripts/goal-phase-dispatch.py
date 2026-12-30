@@ -21,6 +21,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -1142,9 +1143,14 @@ def launch_identity(result):
 LEGACY_READ_ONLY_INSPECTION = 'Read-only search/file/Git inspection needed for the assignment is permitted.\n'
 INTERRUPTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-caller-launch.v1'
 MISDIRECTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-design-handoff.v1'
+REVIEW_NONSTART_SCHEMA = 'sm-workflow.review-handoff-nonstart.v1'
+REPAIR_NONSTART_SCHEMA = 'sm-workflow.repair-handoff-nonstart.v1'
+HANDOFF_PREFIX = 'Read the complete issued instructions from this exact handoff file before taking any other action: '
+HANDOFF_SUFFIX = ' Read it in full and follow it exactly.'
+HANDOFF_READ_ONLY = ' This is read-only work. Do not edit files.'
 
 
-def _launch_worktree(state, require_clean=False, prior_status=None, collision=False):
+def _launch_worktree(state, require_clean=False, prior_status=None, collision=False, staged_candidate=None):
     checkout = Path(state['repository'])
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
@@ -1159,7 +1165,18 @@ def _launch_worktree(state, require_clean=False, prior_status=None, collision=Fa
             raise ValueError('Launch requires the canonical admitted Git workspace')
         if Path(os.fsdecode(read_git('rev-parse', '--show-toplevel')).rstrip('\n')).resolve() != checkout:
             raise ValueError('Launch requires the canonical admitted Git workspace')
-        if prior_status is not None:
+        if staged_candidate is not None:
+            candidate_head, candidate_tree = staged_candidate
+            if (not candidate_tree or
+                    read_git('rev-parse', '--verify', 'HEAD').decode().strip() != candidate_head or
+                    read_git('ls-files', '--others', '--exclude-standard', '-z')):
+                raise ValueError('Launch recovery requires the pinned staged candidate')
+            try:
+                read_git('diff-index', '--cached', '--quiet', '--ignore-submodules=none', candidate_tree, '--')
+                read_git('diff-files', '--quiet', '--ignore-submodules=none', '--')
+            except subprocess.CalledProcessError as error:
+                raise ValueError('Candidate index or working files changed') from error
+        elif prior_status is not None:
             issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
             assessment = alias(issued['context'], 'contextAssessment', 'context_assessment')
             status = read_git('status', '--porcelain=v1', '--untracked-files=all').decode()
@@ -1223,10 +1240,9 @@ def _launch_handoff_directory(path, close, create=False):
 
 
 def _handoff_arguments(state, path, full, retry_number=None):
-    guard = (' This is read-only work. Do not edit files.'
+    guard = (HANDOFF_READ_ONLY
              if state['role'] in ('review', 'analysis') or _delivery_acceptance(state) else '')
-    message = ('Read the complete issued instructions from this exact handoff file before taking any other action: ' +
-               json.dumps(str(path), ensure_ascii=False) + '. Read it in full and follow it exactly.' + guard)
+    message = HANDOFF_PREFIX + json.dumps(str(path), ensure_ascii=False) + '.' + HANDOFF_SUFFIX + guard
     name = full['task_name'] if retry_number is None else f"{full['task_name']}_retry_{retry_number}"
     return dict(full, task_name=name, message=message)
 
@@ -1239,31 +1255,43 @@ def _handoff_launch(state, path, full, interruption):
 
 def _modern_interruption(interruption):
     return (isinstance(interruption, dict) and isinstance(interruption.get('stop'), dict) and
-            interruption['stop'].get('schemaVersion') in (INTERRUPTED_LAUNCH_SCHEMA, MISDIRECTED_LAUNCH_SCHEMA))
+            interruption['stop'].get('schemaVersion') in (
+                INTERRUPTED_LAUNCH_SCHEMA, MISDIRECTED_LAUNCH_SCHEMA, REVIEW_NONSTART_SCHEMA,
+                REPAIR_NONSTART_SCHEMA))
+
+
+def _claimed_handoff_stop(state, full, record, ordinal):
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    path = _launch_handoff_path(state, ordinal)
+    expected = _handoff_arguments(state, path, full)
+    identity = launch_identity(record['actualLaunchReturn'])
+    actual = record['actualArguments']
+    if (record['session'] != alias(issued, 'runId', 'run_id') or
+            record['continuationId'] != alias(issued, 'continuationId', 'continuation_id') or
+            record['revision'] != alias(issued, 'expectedRevision', 'expected_revision') or
+            record['claimStatus'] != 'PREPARED' or record['expectedArguments'] != expected or
+            record['nativeSubmission'] != 'none' or
+            not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity) or
+            not isinstance(actual, dict) or dict(actual, message=expected['message']) != expected or
+            not isinstance(actual.get('message'), str)):
+        raise ValueError('Stopped worker differs from its issued WorkOrder or claimed launch')
+    return path, expected, identity, actual
 
 
 def _misdirected_identity(state, full, stop, ordinal):
     """A claimed implementation worker read only a design handoff before interruption."""
-    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
-    expected = _handoff_arguments(state, _launch_handoff_path(state, ordinal), full)
     record = stop['record']
+    _, _, identity, actual = _claimed_handoff_stop(state, full, record, ordinal)
     observation = record['agentObservation']
-    identity = launch_identity(record['actualLaunchReturn'])
-    if (state['request']['work']['kind'] != 'ImplementStep' or
-            record['session'] != alias(issued, 'runId', 'run_id') or
-            record['continuationId'] != alias(issued, 'continuationId', 'continuation_id') or
-            record['revision'] != alias(issued, 'expectedRevision', 'expected_revision') or
-            record['claimStatus'] != 'PREPARED' or record['expectedArguments'] != expected or
-            record['nativeSubmission'] != 'none' or record['knownPreviouslyDirty'] is not True or
+    if (state['request']['work']['kind'] != 'ImplementStep' or record['knownPreviouslyDirty'] is not True or
             not isinstance(record['worktreeStatus'], str) or not record['worktreeStatus'] or
-            observation['agent'] != identity or
-            not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity)):
+            observation['agent'] != identity):
         raise ValueError('Wrong assignment or executor for interrupted design handoff')
     transcript = stop['transcript']
     turns = transcript['turns']
     if (transcript['thread']['id'] != observation['child'] or
             transcript['thread']['status']['type'] != 'idle' or transcript['page']['hasMore'] is not False or
-            len(turns) != 1 or turns[0]['status'] != 'interrupted' or
+            len(turns) != 1 or turns[0].get('nextItemCursor') is not None or turns[0]['status'] != 'interrupted' or
             len(observation['turns']) != 1 or observation['turns'][0]['id'] != turns[0]['id'] or
             observation['turns'][0]['status'] != 'interrupted'):
         raise ValueError('Complete interrupted worker observation required')
@@ -1277,8 +1305,177 @@ def _misdirected_identity(state, full, stop, ordinal):
         raise ValueError('Expected only a read of the misdirected design handoff')
     path = Path(match[1])
     if ('..' in path.parts or not path.is_relative_to(Path(state['repository']) / 'target' / 'sm-workflow') or
-            record['actualArguments'] != _handoff_arguments(state, path, full)):
+            actual != _handoff_arguments(state, path, full)):
         raise ValueError('The recorded design reference must be the only launch difference')
+    return identity
+
+
+def _review_nonstart_identity(state, full, stop, ordinal):
+    """Require a terminal review worker whose sole action failed to read the wrong file."""
+    record = stop['record']
+    path, _, identity, actual = _claimed_handoff_stop(state, full, record, ordinal)
+    observation = record['agentObservation']
+    kind = state['request']['work']['kind']
+    if kind not in ('ReviewStep', 'ReviewPhase', 'Review') or state['role'] != 'review' or observation['agent'] != identity:
+        raise ValueError('Wrong assignment or executor for unstarted review recovery')
+
+    match = re.fullmatch(re.escape(HANDOFF_PREFIX) + r'"(/[A-Za-z0-9_./ -]+)"\.(?:' +
+                         re.escape(HANDOFF_SUFFIX + HANDOFF_READ_ONLY) + ')?', actual.get('message', ''))
+    if not match:
+        raise ValueError('Expected a wrong handoff path in the actual review launch')
+    wrong_path = match[1]
+    normalized = Path(os.path.normpath(wrong_path))
+    if (normalized == path or not normalized.is_relative_to(path.parent) or
+            (kind != 'ReviewStep' and actual != _handoff_arguments(state, Path(wrong_path), full))):
+        raise ValueError('The mistaken handoff must differ within the admitted task directory')
+
+    transcript = stop['transcript']
+    thread = transcript['thread']
+    turns = transcript['turns']
+    if (thread['id'] != observation['child'] or not _review_worker_ended(state, observation, thread, identity) or
+            transcript['page']['hasMore'] is not False or
+            len(turns) != 1 or turns[0].get('nextItemCursor') is not None or turns[0]['status'] != 'completed' or
+            observation['turns'] != [dict(id=turns[0]['id'], status='completed')]):
+        raise ValueError('Complete terminal review worker observation required')
+    actions = [item for item in turns[0]['items'] if item['type'] != 'reasoning']
+    if actions and actions[-1]['type'] == 'agentMessage' and actions[-1].get('phase') == 'final_answer':
+        actions.pop()
+    if len(actions) == 2:
+        notice = actions[-1]
+        if (notice['type'] == 'subAgentActivity' and notice.get('kind') == 'interacted' and
+                notice.get('agentPath') == identity.rsplit('/', 1)[0] and observation.get('parent') and
+                notice.get('agentThreadId') == observation['parent']):
+            actions.pop()
+    if len(actions) != 1 or actions[0]['type'] != 'commandExecution':
+        raise ValueError('The worker must have performed only the failed handoff read')
+    read = actions[0]
+    invocation = shlex.split(read['command'])
+    output = read.get('output', {})
+    if (len(invocation) != 3 or invocation[:2] != ['/bin/zsh', '-lc'] or
+            shlex.split(invocation[2]) != ['cat', wrong_path] or
+            not isinstance(read.get('cwd'), str) or not Path(read['cwd']).is_absolute() or
+            read.get('commandTruncated') is True or read['status'] != 'failed' or read['exitCode'] != 1 or
+            output.get('truncated') is not False or
+            output.get('text') != f'cat: {wrong_path}: No such file or directory\n'):
+        raise ValueError('Expected only a confirmed missing handoff read')
+    return identity
+
+
+def _review_worker_ended(state, observation, thread, identity):
+    status = thread['status']['type']
+    if status != 'notLoaded':
+        return status == 'idle'
+    completion = observation.get('parentCompletion')
+    if not isinstance(completion, dict) or not isinstance(completion.get('event'), dict):
+        return False
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    requirement = alias(issued, 'executionRequirement', 'execution_requirement') or {}
+    origin = alias(requirement.get('disposition', {}), 'originContextIdentity', 'origin_context_identity')
+    parent = observation.get('parent')
+    event = completion['event']
+    return (isinstance(origin, str) and isinstance(parent, str) and bool(parent) and
+            origin.removeprefix('codex:thread:') == completion.get('threadId') == parent and
+            parent != thread['id'] and event.get('type') == 'subAgentActivity' and event.get('kind') == 'completed' and
+            event.get('agentThreadId') == thread['id'] and event.get('agentPath') == identity)
+
+
+def _review_recovery_candidate(state, detail):
+    request = state['request']
+    work = request['work']
+    pinned = state['pinnedWork']
+    if work['kind'] == 'Review':
+        # restore has already checked the exact bounded scope, including the
+        # issued stage, result, workspace and state candidate against these pins.
+        issued = alias(request, 'issuedWorkContext', 'issued_work_context')
+        handle = issued.get('handle') or {}
+        result = 'DelegateTaskWorkResult'
+        owner = 'DelegateTaskWorkflow'
+        reference = detail.get('reference') or {}
+        if (alias(request, 'resultType', 'result_type') != result or reference.get('owner') != owner or
+                alias(handle, 'workflowIdentity', 'workflow_identity') != owner or
+                alias(handle, 'instanceIdentity', 'instance_identity') != alias(issued, 'runId', 'run_id') or
+                alias(handle, 'workflowRevision', 'workflow_revision') != alias(reference, 'workflowRevision', 'workflow_revision') or
+                alias(reference, 'completionOperation', 'completion_operation') != 'submit' + result):
+            raise ValueError('Review recovery requires the retained bounded workflow owner and completion')
+        candidate = work['state'].get('candidate') or {}
+        if candidate.get('head') != pinned['baseCommit']:
+            raise ValueError('Review recovery requires the pinned staged candidate')
+    else:
+        candidate = work.get('candidate') or {}
+    if not candidate.get('head') or not candidate.get('tree') or candidate['tree'] != pinned['candidateTree']:
+        raise ValueError('Review recovery requires the pinned staged candidate')
+    return candidate['head'], candidate['tree']
+
+
+def _reviewed_repair_candidate(state):
+    work = state['request']['work']
+    review = work.get('review') or {}
+    step = alias(work, 'stepIdentity', 'step_identity')
+    prior = [report for report in (alias(review, 'priorReviews', 'prior_reviews') or [])
+             if report.get('kind') == 'ReviewStep' and report.get('step') == step]
+    if not prior or (prior[-1].get('result') or {}).get('outcome') != 'repair':
+        raise ValueError('Repair recovery requires the Step review that issued the repair')
+    candidate = prior[-1].get('candidate') or {}
+    if not candidate.get('head') or not candidate.get('tree'):
+        raise ValueError('Repair recovery requires the reviewed candidate HEAD and tree')
+    issued_candidate = work.get('candidate')
+    if issued_candidate is not None and (
+            not isinstance(issued_candidate, dict) or issued_candidate.get('head') != candidate['head'] or
+            issued_candidate.get('tree') != candidate['tree'] or state['pinnedWork'].get('candidateTree') != candidate['tree']):
+        raise ValueError('Issued repair candidate differs from its reviewed and pinned staged candidate')
+    return candidate['head'], candidate['tree']
+
+
+def _repair_nonstart_identity(state, full, stop, ordinal):
+    """Require a terminal repair worker whose only executions read the issued assignment."""
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    record = stop['record']
+    path, expected, identity, actual = _claimed_handoff_stop(state, full, record, ordinal)
+    disposition = alias(issued, 'executionRequirement', 'execution_requirement')['disposition']
+    parent = alias(disposition, 'originContextIdentity', 'origin_context_identity')
+    if (state['request']['work']['kind'] != 'RepairStep' or state['role'] != 'repair' or
+            record['parent'] != parent or
+            not actual['message'].startswith(expected['message']) or
+            not actual['message'][len(expected['message']):].strip()):
+        raise ValueError('Wrong assignment, executor or launch mismatch for repair recovery')
+
+    transcript = stop['transcript']
+    thread = transcript['thread']
+    turns = transcript['turns']
+    if (thread['id'] != record['child'] or thread['id'] == parent or thread['status']['type'] != 'idle' or
+            transcript['page']['hasMore'] is not False or len(turns) != 1 or
+            turns[0].get('nextItemCursor') is not None or turns[0]['id'] != record['turn'] or
+            turns[0]['status'] != 'completed'):
+        raise ValueError('Complete terminal repair worker observation required')
+
+    repository = Path(state['repository'])
+    reads = []
+    actions = turns[0]['items']
+    if (not actions or actions[-1]['type'] != 'agentMessage' or actions[-1].get('phase') != 'final_answer'):
+        raise ValueError('Repair worker must return a terminal response')
+    for action in actions:
+        kind = action['type']
+        if kind in ('reasoning', 'agentMessage'):
+            continue
+        if (kind == 'subAgentActivity' and action.get('kind') == 'interacted' and
+                action.get('agentThreadId') == parent and action.get('agentPath') == identity.rsplit('/', 1)[0]):
+            continue
+        if (kind == 'collabAgentToolCall' and action.get('tool') == 'wait' and
+                action.get('status') == 'completed' and action.get('senderThreadId') == thread['id'] and
+                action.get('receiverThreadIds') == []):
+            continue
+        if (kind != 'commandExecution' or action['cwd'] != str(repository) or
+                action.get('commandTruncated') is True or action['status'] != 'completed' or action['exitCode'] != 0):
+            raise ValueError('Repair worker performed an action other than reading the assignment')
+        invocation = shlex.split(action['command'])
+        if len(invocation) != 3 or invocation[:2] != ['/bin/zsh', '-lc']:
+            raise ValueError('Unknown repair worker command')
+        command = shlex.split(invocation[2])
+        if len(command) != 2 or command[0] != 'cat':
+            raise ValueError('Repair worker command must read one assignment file')
+        reads.append(repository / command[1])
+    if reads != [path, Path(state['requestArtifact'])]:
+        raise ValueError('Repair worker must have read the exact handoff and retained Request only')
     return identity
 
 
@@ -1287,6 +1484,10 @@ def _interrupted_launch_identity(state, full, interruption, ordinal=None):
     stop = interruption['stop'] if modern else interruption
     if modern and stop['schemaVersion'] == MISDIRECTED_LAUNCH_SCHEMA:
         return _misdirected_identity(state, full, stop, ordinal)
+    if modern and stop['schemaVersion'] == REVIEW_NONSTART_SCHEMA:
+        return _review_nonstart_identity(state, full, stop, ordinal)
+    if modern and stop['schemaVersion'] == REPAIR_NONSTART_SCHEMA:
+        return _repair_nonstart_identity(state, full, stop, ordinal)
     continuation = alias(alias(state['request'], 'issuedWorkContext', 'issued_work_context'),
                          'continuationId', 'continuation_id')
     if (not state.get('pinnedWork') or
@@ -1415,19 +1616,27 @@ def retry_interrupted_launch(state, request, stop):
     """Claim the bounded successor to one recorded, confirmed interruption."""
     if not isinstance(stop, dict) or not state.get('pinnedWork'):
         raise ValueError('Recovery requires the recorded stop for the original pinned WorkOrder')
-    if stop.get('schemaVersion') == MISDIRECTED_LAUNCH_SCHEMA:
+    schema = stop.get('schemaVersion')
+    if schema in (MISDIRECTED_LAUNCH_SCHEMA, REVIEW_NONSTART_SCHEMA, REPAIR_NONSTART_SCHEMA):
         handoff = state.get('launchHandoff')
         if (state.get('status') != 'PREPARED' or not isinstance(handoff, dict) or
-                handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None or
+                handoff.get('interruption') is not None or 'nameCollision' in handoff or
+                _launch_retry_start(state, None) is not None or
                 state.get('launchReturn') or state.get('executorIdentity') or
                 request.get('availability') != 'available'):
-            raise ValueError('A pending claimed implementation and fresh retained detail are required')
+            raise ValueError('A pending claim and fresh retained detail are required')
         state = _launch_claim_source(state, request)
-        full = handoff['fullLaunch']
+        full = _retained_launch_handoff(state)
         _match_prepared_launch(state, full)
-        _misdirected_identity(state, full, stop, None)
-        _launch_worktree(state, prior_status=stop['record']['worktreeStatus'])
-        return _save_launch_handoff(state, full, dict(stop=stop))
+        interruption = dict(stop=stop)
+        _interrupted_launch_identity(state, full, interruption)
+        if schema == REVIEW_NONSTART_SCHEMA:
+            _launch_worktree(state, staged_candidate=_review_recovery_candidate(state, request))
+        elif schema == REPAIR_NONSTART_SCHEMA:
+            _launch_worktree(state, staged_candidate=_reviewed_repair_candidate(state))
+        else:
+            _launch_worktree(state, prior_status=stop['record']['worktreeStatus'])
+        return _save_launch_handoff(state, full, interruption)
     if stop.get('schemaVersion') != INTERRUPTED_LAUNCH_SCHEMA:
         if set(stop) != {'continuationId', 'firstLaunch', 'secondLaunch', 'worktreeStatus', 'nativeSubmission'}:
             raise ValueError('Recovery requires the exact saved legacy stop fields')

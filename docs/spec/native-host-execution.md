@@ -2494,6 +2494,37 @@ once, preserving the model, reasoning effort, scope, continuation and
 completion contract. Workers that might still be running, unclear or crossed
 observations, and changed source or WorkOrders cannot qualify.
 
+For a claimed `PREPARED` WorkOrder whose worker ended before substantive
+work, `retry_interrupted_launch` also accepts these stop schemas.
+
+| Stop schema | Issued work and required observation |
+| --- | --- |
+| `sm-workflow.interrupted-design-handoff.v1` | An `ImplementStep` worker was interrupted after reading only the misdirected design handoff. The saved owned unstaged status and current Git subject must agree. |
+| `sm-workflow.review-handoff-nonstart.v1` | A `ReviewStep`, `ReviewPhase`, or DelegateTask `Review` worker ended after one failed read of an absolute mistaken handoff path under the admitted task directory. The staged HEAD and tree must match the issued review. DelegateTask also binds its owner, result type, workspace, and candidate from the retained work detail. |
+| `sm-workflow.repair-handoff-nonstart.v1` | A `RepairStep` worker ended after reading the exact handoff and retained Request, with both commands recorded in full. The active staged candidate must match the Step review that requested repair and the issued repair candidate when present. |
+
+Supply the original `state`, a fresh available work detail as `request`, and
+`stop`. Retain the exact expected and actual launch arguments, actual tool
+return, Session, continuation, revision, and claim status in the stop
+record. The caller must verify that no native submission occurred. For a
+review, retain the complete original child transcript and the child identity
+and terminal turn in `record.agentObservation`. The sole failed read must
+show an exact, untruncated file-not-found result. Its absolute working
+directory may be inherited. The adapter checks Git in the WorkOrder's
+admitted repository.
+
+For these transcript-based stops, `page.hasMore` must be false, and the
+single turn's `nextItemCursor` must be absent or null. Together these
+conditions establish that the supplied transcript includes all recorded items.
+
+For a child thread marked `notLoaded`, also supply
+`record.agentObservation.parentCompletion` with the observed parent
+`threadId` and the actual `event` from its transcript. The event type is
+`subAgentActivity`, its kind is `completed`, and `agentThreadId` and
+`agentPath` identify the child and the original executor. The parent thread
+must match the issued origin. The child transcript must still show the
+complete terminal turn and only the specified failed read.
+
 `retry_launch_name_collision` handles a claimed `ImplementStep` that remains
 `PREPARED` after the tool rejects its exact launch because the canonical task
 name is occupied. Pass `state`, the current full `request`, and `stop`. The

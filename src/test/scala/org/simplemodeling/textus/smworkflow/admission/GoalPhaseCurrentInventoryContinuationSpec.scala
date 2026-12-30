@@ -11,7 +11,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Pure contracts; NativeGoalCurrentInventoryCliSpec owns actual native provenance.
   * @since   Nov.  3, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -155,6 +156,38 @@ final class GoalPhaseCurrentInventoryContinuationSpec extends AnyWordSpec with M
       selected.candidate shouldBe None
       selected.checksReceipt shouldBe None
       selected.closureIntent shouldBe None
+    }
+
+    "compare only effective dependency permissions when selecting a literal inventory append" in {
+      Given("an original Step Decision whose Plan omits both disabled permissions")
+      val source = _decision(_started)
+      val original = _proposal(source)
+      val disabled = original.copy(plan = original.plan.copy(
+        allowDependencyRepair = Some(false), allowSharedCliUpdate = Some(false)))
+      val result = W.Result("decision-needed", "The same purpose needs these files", Vector.empty,
+        planRevision = Some(disabled))
+      val enabled = Vector(disabled.plan.copy(allowDependencyRepair = Some(true)),
+        disabled.plan.copy(allowSharedCliUpdate = Some(true)))
+      val different = disabled.plan.copy(steps = disabled.plan.steps.updated(source.cursor,
+        disabled.plan.steps(source.cursor).copy(purpose = "A different Step purpose")))
+
+      When("the selector compares the original and explicit forms and checks for actual changes")
+      val appended = O.currentInventoryPathsC(source.plan, disabled.plan, source.step.identity)
+      val explicit = source.plan.copy(allowDependencyRepair = Some(false), allowSharedCliUpdate = Some(false))
+      val paths = O.currentInventoryPathsC(explicit, original.plan, source.step.identity)
+
+      Then("omitted and explicit false compare equally in either direction without rewriting the proposal")
+      take(appended) shouldBe Vector("build.sbt", "src/Needed.scala")
+      take(paths) shouldBe take(appended)
+      O.sameCurrentInventoryPlan(disabled.plan, original.plan) shouldBe true
+      C.pureProposal(source, _request(source), result) shouldBe true
+      result.planRevision shouldBe Some(disabled)
+      enabled.foreach { plan =>
+        O.currentInventoryPathsC(source.plan, plan, source.step.identity).isSuccess shouldBe false
+        O.sameCurrentInventoryPlan(disabled.plan, plan) shouldBe false
+      }
+      O.sameCurrentInventoryPlan(disabled.plan, different) shouldBe false
+      O.currentInventoryPathsC(source.plan, different, source.step.identity).isSuccess shouldBe false
     }
 
     "qualify a reused revision only when the remaining delta is an exact literal inventory append" in {

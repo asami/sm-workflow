@@ -819,7 +819,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       * manual authority/Human contract. This method performs no file effects.
       */
     private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String,
-      fromCheckedReview: Boolean = false): Consequence[State] = for {
+      fromCheckedReview: Boolean = false, reconstructed: Option[State] = None): Consequence[State] = for {
       origin <- Consequence.success(if (fromCheckedReview) decisionSource.contains(Stage.Review) &&
         candidate.exists(validSnapshot) && checksReceipt.exists(text) && phaseRecordingPaths.isEmpty &&
         !policyRepairPending && repairControl.flatMap(_.stop).isEmpty
@@ -829,11 +829,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue && origin) Consequence.unit
         else invalid("Current inventory adoption requires its actual current implementation, repair or checked Review Decision")
       _ <- currentInventoryPathsC(plan, proposed, step.identity)
+      _ <- if (reconstructed.forall(value => value.plan == proposed && value.stage == stage &&
+          value.cursor == cursor && value.generation == generation && value.base == base &&
+          value.completed == completed)) Consequence.unit
+        else invalid("Current inventory continuation crosses the selected reconstruction")
     } yield new State(proposed, Stage.Implementation, cursor, generation + 1, repairs, base, completed,
       None, None, None, None, None, repositoryReceipt, None, None,
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       stepAdmission = None, releaseCommit = releaseCommit, repairControl = repairControl, repairObservations = repairObservations,
-      stepReviewRequired = stepReviewRequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
+      stepReviewRequired = stepReviewRequired,
+      _reconstruction_repair_scope = reconstructed.fold(_reconstruction_repair_scope)(_._reconstruction_repair_scope),
           _replan_bases = _replan_bases)
 
     /** Explicit direction changes only the outstanding adopted Phase boundary.
@@ -1414,6 +1419,14 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       else invalid("Review continuation requires one fresh required Step condition; exclusions cannot be promoted")
   } yield condition
 
+  /** Compare the two optional permissions by their effective, enabled value. */
+  private[admission] def sameCurrentInventoryPlan(left: Plan, right: Plan): Boolean =
+    _current_inventory_plan(left) == _current_inventory_plan(right)
+
+  private def _current_inventory_plan(value: Plan): Plan =
+    value.copy(allowDependencyRepair = value.allowDependencyRepair.filter(identity),
+      allowSharedCliUpdate = value.allowSharedCliUpdate.filter(identity))
+
   /** Literal append only; no directory expansion or overlapping additions. */
   private[admission] def currentInventoryPathsC(current: Plan, proposed: Plan, stepIdentity: String):
       Consequence[Vector[String]] = for {
@@ -1428,7 +1441,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     next = proposed.steps(index)
     added = next.ownedPaths.drop(prior.ownedPaths.size)
     _ <- if (added.nonEmpty && next.ownedPaths.take(prior.ownedPaths.size) == prior.ownedPaths &&
-        proposed.copy(revision = current.revision, steps = proposed.steps.updated(index, prior)) == current &&
+        sameCurrentInventoryPlan(proposed.copy(revision = current.revision, steps = proposed.steps.updated(index, prior)), current) &&
         next.copy(ownedPaths = prior.ownedPaths) == prior &&
         added.forall(value => RepositorySyncNativeConflictInput.relative(value) &&
           !value.exists(c => c.isControl || "*?[]{}".contains(c)) &&

@@ -8,13 +8,20 @@ import org.goldenport.cncf.action.CommandAction
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.subsystem.GenericSubsystemDescriptor
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowInstanceRecordJsonV1}
-import org.goldenport.protocol.Request
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{HistoryEntry, InstanceIdentity}
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, ExecutionEvidence, TypedValue,
+  WorkflowContinuation, WorkflowInteraction}
+import org.goldenport.protocol.{Property, Request}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseObligationReconstruction as G
+import GoalPhaseCurrentInventoryContinuation as L
+import GoalPhaseDevelopmentReconstruction as X
+import GoalPhaseNativeWork as W
 import GoalPhaseOrderedProgression as O
+import GoalPhasePlanRevision as P
 import SplitPhaseExplicitPartitionFixture.take
 import WorkflowObligationReconstruction as R
 
@@ -152,7 +159,7 @@ private[admission] trait GoalPhaseReconstructionFixture extends GoalPhaseStepRev
 
 /** Automatic continuation of a damaged Session on ordinary Advance.
   * @since   Dec. 24, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 30, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
@@ -191,6 +198,151 @@ final class GoalPhaseReconstructionAdvanceSpec extends AnyWordSpec with Matchers
     protected def standardEpisode(root: Path, initialize: Boolean = false)(task: ReviewEpisode => Unit): Unit =
       withRecoveryEpisode(root, initialize = initialize, additionalParameters = Map(
         ThreeWorkflowRuntimeParameters.plannedStepCommits.name -> "true"))(native => task(new ReviewEpisode(native)))
+  }
+
+  "Ordinary Advance after an already selected inventory reconstruction" should {
+    "continue the exact unsuspended Repair Decision once after reopening and refuse a competing reconstruction" in new DamagedSession {
+      private val _added = Vector("src/NeededOne.scala", "src/NeededTwo.scala", "src/NeededThree.scala")
+      override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
+        val original = super.recoveryHost(root)
+        original.copy(goal = original.goal.copy(candidatePaths = original.goal.candidatePaths ++ _added))
+      }
+
+      Given("a closed first Step and one issued current-Step repair with genuine successful checks and a review finding")
+      val root = new_review_root("reconstruct-selected-inventory")
+      val phase = "docs/phase.md"
+      val checklist = "docs/checklist.md"
+      var repair = Option.empty[V.GoalPhaseAdvanceResult]
+      var repairgeneration = Option.empty[Long]
+      var reconstruction = Option.empty[V.GoalPhaseDevelopmentReconstructionInput]
+      var history = Vector.empty[HistoryEntry]
+      review_episode(root, initialize = true) { episode =>
+        acceptFirst(episode)
+        episode.complete(episode.advance(session), "Second Step pending repair\n", "second-implementation")
+        val review = episode.advance(session)
+        review.work.map(_.kind) shouldBe Some("ReviewStep")
+        episode.review(review, "repair", "second-review")
+        val assigned = episode.advance(session)
+        assigned.work.map(_.kind) shouldBe Some("RepairStep")
+        repair = Some(assigned)
+
+        var issued = Option.empty[WorkflowInteraction[W.Request, Nothing]]
+        episode.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map(value => { issued = Some(value); () }))
+        val work = issued.get
+        val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]].request
+        val input = order.input.get.value
+        repairgeneration = Some(input.generation)
+        val step = input.completed.size
+        val raw = input.selectedPlan.copy(revision = "2", effectiveAcceptance = None,
+          allowDependencyRepair = Some(false), allowSharedCliUpdate = Some(false),
+          steps = input.selectedPlan.steps.updated(step, input.selectedPlan.steps(step).copy(
+            ownedPaths = input.selectedPlan.steps(step).ownedPaths ++ _added)))
+        val proposal = P.Proposal("pending-inventory", "1", "The same repair needs three existing-purpose files", raw)
+        val issues = GoalPhaseFixIssues.assigned(input)
+        issues should not be empty
+        val report = GoalPhaseFixIssues.Report(issues.map(issue => GoalPhaseFixIssues.Disposition(issue.identity,
+          "BLOCKED", "The repair requires the proposed inventory first", None)))
+        val result = W.Result("decision-needed", "An exact inventory extension is needed", Vector.empty,
+          planRevision = Some(proposal), issueReport = Some(report))
+        val reference = ContextReference("actual-inventory-repair-result", "1")
+        val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
+          order.context.snapshot, TypedValue(W.resultCodec.typeIdentity, result), reference, Vector.empty,
+          ExecutionEvidence(Vector(reference), Some("fixture-worker")))
+        episode.native.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
+          take(NativeWorkflowOperationInputFixture.submissionC(completion))).accepted shouldBe true
+        val repository = root.resolve("repository")
+        Files.createDirectories(repository.resolve("docs"))
+        Files.writeString(repository.resolve(phase), "# Phase 2\nRetain the current implementation purpose.\n")
+        Files.writeString(repository.resolve(checklist), "# Phase 2 checklist\n")
+        val selected = proposal.copy(plan = raw.copy(allowDependencyRepair = None, allowSharedCliUpdate = None))
+        val change = V.GoalPhaseDevelopmentReconstructionInput(session, phase, checklist,
+          P.publicProposal(Some(selected)).get, "Reconstruct the exact current inventory from the selected documents")
+        reconstruction = Some(change)
+
+        When("ordinary reconstruction selects the semantically identical Plan at the unsuspended Decision")
+        val output = episode.native.invoke[V.GoalPhaseAdvanceResult](X.operation, List(
+          Property("input", change.toRecord(), None)))
+
+        Then("the reconstruction is saved with the same repair accounting and no new work or Human answer")
+        output.kind shouldBe "Wait"
+        output.condition shouldBe Some("phase.Decision")
+        output.repairProgress shouldBe assigned.repairProgress
+        episode.current(session).suspension shouldBe None
+        history = episode.current(session).history
+        history.last.causation.value shouldBe X.causation
+      }
+      val executions = review_executions(root)
+      var first = Option.empty[String]
+
+      review_episode(root) { episode =>
+        val change = reconstruction.get
+        def _reason_(result: Consequence[?]): String = result match {
+          case Consequence.Failure(conclusion) => conclusion.causes.map(_.displayMessage).mkString(" ")
+          case _ => fail("A competing inventory reconstruction must be refused")
+        }
+
+        When("the reopened Session receives the same reconstruction, different Plan content, a higher revision or changed documents")
+        val replayed = episode.native.invoke[V.GoalPhaseAdvanceResult](X.operation,
+          List(Property("input", change.toRecord(), None)))
+        val sameplan = take(X.proposalC(change))
+        val different = sameplan.copy(plan = sameplan.plan.copy(steps = sameplan.plan.steps.updated(1,
+          sameplan.plan.steps(1).copy(purpose = "A different purpose at the same revision"))))
+        val crossed = change.copy(proposal = P.publicProposal(Some(different)).get)
+        val refusal = episode.call(X.operation, crossed.toRecord())
+        val newer = change.copy(proposal = P.publicProposal(Some(sameplan.copy(
+          plan = sameplan.plan.copy(revision = "3")))).get)
+        val later = episode.call(X.operation, newer.toRecord())
+        val editrefusals = Vector(phase, checklist).map { name =>
+          val path = root.resolve("repository").resolve(name)
+          val before = Files.readString(path)
+          Files.writeString(path, before + "\nThe selected document text was amended.\n")
+          try episode.call(X.operation, change.toRecord())
+          finally Files.writeString(path, before)
+        }
+
+        Then("the exact selection stays idempotent and competing inputs are refused without changing history")
+        replayed.kind shouldBe "Wait"
+        _reason_(refusal) should include ("conflicts with the selected Plan at the same revision")
+        (later +: editrefusals).foreach { result =>
+          _reason_(result) should include ("Collect the pending current inventory continuation")
+        }
+        episode.current(session).history shouldBe history
+
+        When("ordinary Advance consumes the original inventory Decision from the selected reconstruction")
+        val next = episode.advance(session)
+        first = next.issuedWorkContext.map(_.continuationId)
+        var generation = Option.empty[Long]
+        episode.native.prepare(call => call.goalWorkC(InstanceIdentity(session)).map { value =>
+          val order = value.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]].request
+          generation = order.input.map(_.value.generation)
+        })
+
+        Then("exactly one Implementation is issued using the already selected Plan and the old accounting")
+        val previous = repair.get.work.get
+        val work = next.work.get
+        work.kind shouldBe "ImplementStep"
+        work.selectedPlan.revision shouldBe "2"
+        work.selectedPlan.allowDependencyRepair shouldBe None
+        work.selectedPlan.allowSharedCliUpdate shouldBe None
+        work.selectedPlan.steps(1).ownedPaths shouldBe previous.selectedPlan.steps(1).ownedPaths ++ _added
+        work.originalBase shouldBe previous.originalBase
+        work.completed shouldBe previous.completed
+        generation shouldBe Some(repairgeneration.get + 1L)
+        next.repairProgress shouldBe repair.get.repairProgress
+        episode.current(session).history.take(history.size) shouldBe history
+        episode.current(session).history.count(_.causation.value == L.causation) shouldBe 1
+        review_executions(root) shouldBe executions
+      }
+
+      review_episode(root) { episode =>
+        When("ordinary Advance is replayed after another reopen")
+        val next = episode.advance(session)
+        Then("it returns the same issued implementation without repeating a check or the inventory transition")
+        next.issuedWorkContext.map(_.continuationId) shouldBe first
+        episode.current(session).history.count(_.causation.value == L.causation) shouldBe 1
+        review_executions(root) shouldBe executions
+      }
+    }
   }
 
   "Ordinary Advance over damaged history" should {
