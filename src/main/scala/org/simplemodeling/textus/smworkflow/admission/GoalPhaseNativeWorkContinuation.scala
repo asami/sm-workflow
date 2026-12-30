@@ -1072,12 +1072,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case _ => Consequence.success(Vector.empty[String])
       }
       registeredpaths <- (located, registration, proposal) match {
-        case (Human(human, _, _), Some(value), Some(proposed)) if controller.cursor < controller.plan.steps.size &&
+        case (Human(human, _, _), Some(value), Some(proposed)) if reviewinventory && controller.cursor < controller.plan.steps.size &&
             controller.decisionSource.exists(Set(O.Stage.Implementation, O.Stage.Repair)) &&
             proposed.plan.steps.map(_.ownedPaths) != controller.plan.steps.map(_.ownedPaths) =>
-          GoalPhaseRemainingPlanAdoption.resolveRetainedInventoryC(human, proposed).flatMap(selected =>
-            value.selectC(source.current.identity.value, controller.step.identity, controller.plan,
-              selected.map(_.plan).getOrElse(proposed.plan)))
+          GoalPhaseRemainingPlanAdoption.InventoryRegistration.projectC(value, human, proposed)
         case _ => Consequence.success(Vector.empty[String])
       }
     } yield (controller.plan, (extended ++ reviewpaths ++ registeredpaths).distinct)

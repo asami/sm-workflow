@@ -730,9 +730,13 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
   }
 
   if (isolated_mixed_inventory) "A retained mixed repair inventory proposal" should {
-    "reopen the same Human question and use one effective Plan revision through the installed CLI" in {
-      Given("an isolated packaged workflow and an independently reviewed candidate with five open findings")
-      val scenario = _fresh("mixed-inventory-cli", normal = false)
+    "adopt a scoped batch through the installed CLI with one effective Plan revision" in {
+      Given("an isolated dynamic host whose other Step owns one of the eight proposed files")
+      val originalpaths = Vector("value.txt", "docs/phase.md")
+      val scenario = _fresh("mixed-inventory-cli", paths = Some(originalpaths))
+      val originalplan = scenario.plan.copy(steps = scenario.plan.steps.updated(0,
+        scenario.plan.steps.head.copy(ownedPaths = Vector(originalpaths.head))))
+      Files.writeString(scenario.root.resolve("goal-plan.json"), originalplan.asJson.noSpaces, UTF_8)
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
       val executable = sys.props.get("smworkflow.spec.cncfCommand").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_COMMAND"))
         .map(Path.of(_)).getOrElse {
@@ -753,6 +757,8 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
       Files.writeString(config, _read(config).mapObject(fields => parameters.foldLeft(fields) {
         case (current, (key, value)) => current.add(key, Json.fromString(value))
       }).noSpaces, UTF_8)
+      _read(config).hcursor.downField("sm-workflow.runtime.definition").focus shouldBe None
+      scenario.selectPreparedImport(scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord()))
       val task = _start(scenario)
 
       def _advance_designed_(remaining: Int = 2): (F.Result, V.GoalPhaseAdvanceResult) = {
@@ -818,6 +824,7 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
 
       val (_, original) = _advance_designed_()
       original.work.map(_.kind) shouldBe Some("ImplementStep")
+      original.work.get.selectedPlan.steps.map(_.ownedPaths) shouldBe originalplan.steps.map(_.ownedPaths)
       Files.writeString(Path.of(scenario.host.target.root).resolve("value.txt"), "expected\n", UTF_8)
       val implementationRef = V.WorkflowArtifactReference("mixed-inventory-implementation", "1")
       _submit_mixed_(original, _result("completed"), implementationRef,
@@ -846,10 +853,10 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
         V.GoalPhaseIssueDisposition(issue.identity, status, "SPECIFICATION-OWNED repair assessment", None)
       }
       val report = V.GoalPhaseIssueReport(dispositions, Vector.empty)
-      val added = _added ++ (1 to 6).map(i => s"src/main/scala/SupportingInventory$i.scala")
-      val first = scenario.plan.steps.head
-      val proposal = _proposal(scenario).copy(plan = scenario.plan.copy(revision = work.selectedPlan.revision,
-        steps = scenario.plan.steps.updated(0, first.copy(ownedPaths = first.ownedPaths ++ added))))
+      val added = Vector(originalpaths(1)) ++ _added ++ (1 to 5).map(i => s"src/main/scala/SupportingInventory$i.scala")
+      val first = originalplan.steps.head
+      val proposal = _proposal(scenario).copy(plan = originalplan.copy(revision = work.selectedPlan.revision,
+        steps = originalplan.steps.updated(0, first.copy(ownedPaths = first.ownedPaths ++ added))))
       val raw = _result("decision-needed", Some(proposal)).copy(issueReport = Some(report))
       val repairRef = V.WorkflowArtifactReference("mixed-inventory-same-revision", "1")
       _submit_mixed_(repair, raw, repairRef, _execution_(repair, repairRef, "specification-repairer"))
@@ -905,31 +912,59 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
       captured.plan.revision shouldBe s"${proposal.plan.revision}-inventory-${repair.sessionId}-${source.decisionRevision}"
       captured.plan.copy(revision = proposal.plan.revision, effectiveAcceptance = None) shouldBe proposal.plan
 
-      Given("the existing host candidate scope includes the eight exact appended paths")
-      val host = scenario.host.copy(goal = scenario.host.goal.copy(candidatePaths = scenario.host.goal.candidatePaths ++ added))
-      Files.writeString(config, _read(config).mapObject(_.add("sm-workflow.runtime.definition",
-        Json.fromString(ThreeWorkflowRuntimeParameters.encode(host).noSpaces))).noSpaces, UTF_8)
-      def _describe_(value: R.Proposal): F.Result = scenario.call("command", GoalPhaseRemainingPlanAdoption.describeOperation,
+      def _describe_(value: R.Proposal, options: Vector[String] = Vector.empty): F.Result =
+        scenario.call("command", GoalPhaseRemainingPlanAdoption.describeOperation,
         Vector("--input", _json(V.GoalPhaseRemainingPlanDescriptionInput(question.sessionId,
-          R.publicProposal(Some(value)).get))))
+          R.publicProposal(Some(value)).get))) ++ options)
+      val registrationkey = "sm-workflow.goal-phase.current-inventory-registration"
+      val registration = Json.obj(
+        "sessionId" -> question.sessionId.asJson,
+        "stepIdentity" -> work.stepIdentity.get.asJson,
+        "currentRevision" -> work.selectedPlan.revision.asJson,
+        "proposedRevision" -> captured.plan.revision.asJson,
+        "base" -> Json.obj("head" -> work.originalBase.head.asJson, "tree" -> work.originalBase.tree.asJson),
+        "paths" -> added.asJson)
+      def _registration_options_(name: String, value: Json): Vector[String] = {
+        val path = scenario.root.resolve(name)
+        Files.writeString(path, Json.obj(registrationkey -> value).noSpaces, UTF_8, StandardOpenOption.CREATE_NEW)
+        Vector(s"--textus.config.file=$path")
+      }
+      val registrationoptions = _registration_options_("current-inventory-registration.json", registration)
+      val incompleteoptions = _registration_options_("incomplete-inventory-registration.json",
+        registration.mapObject(_.add("paths", added.dropRight(1).asJson)))
       val effective = proposal.copy(plan = proposal.plan.copy(revision = captured.plan.revision))
 
-      When("the same owner describes the original proposal and its effective revision")
-      val described = _describe_(proposal)
+      When("a description is requested without registration and with an incomplete batch")
+      val unregistered = _describe_(proposal)
+      val incomplete = _describe_(proposal, incompleteoptions)
+
+      Then("the dynamic host refuses both requests without changing the pending decision")
+      unregistered.exitCode should not be 0
+      Files.readString(unregistered.invocation.stderr, UTF_8) should
+        include("Every appended current inventory path requires explicit finite host candidatePaths registration")
+      incomplete.exitCode should not be 0
+      Files.readString(incomplete.invocation.stderr, UTF_8) should include("status=409")
+      _same_frontier_(_advance(scenario, task), question)
+
+      When("the same owner describes the original proposal and its effective revision with the exact batch overlay")
+      val described = _describe_(proposal, registrationoptions)
       val originalTarget = described.business[V.GoalPhaseRemainingPlanDescriptionResult].target
-      val effectiveTarget = _describe_(effective).business[V.GoalPhaseRemainingPlanDescriptionResult].target
+      val effectiveTarget = _describe_(effective, registrationoptions).business[V.GoalPhaseRemainingPlanDescriptionResult].target
       val target = take(GoalPhaseRemainingPlanAdoption.targetC(originalTarget))
 
-      Then("both descriptions retain one target and a conflicting proposal cannot claim that revision")
+      Then("both descriptions retain eight Step paths and only seven new host paths in their exact order")
       effectiveTarget shouldBe originalTarget
       target.captured shouldBe captured
-      target.currentInventory.get.appendedPaths shouldBe added
-      _describe_(effective.copy(identity = "different-mixed-proposal")).exitCode should not be 0
-      _describe_(alternative).business[V.GoalPhaseRemainingPlanDescriptionResult].target shouldBe originalTarget
+      val inventory = target.currentInventory.get
+      inventory.appendedPaths shouldBe added
+      inventory.candidatePaths shouldBe originalpaths ++ added.filterNot(originalpaths.contains)
+      inventory.candidatePaths.size shouldBe originalpaths.size + 7
+      _describe_(effective.copy(identity = "different-mixed-proposal"), registrationoptions).exitCode should not be 0
+      _describe_(alternative, registrationoptions).business[V.GoalPhaseRemainingPlanDescriptionResult].target shouldBe originalTarget
       val step = effective.plan.steps.head
       val conflicting = effective.copy(plan = effective.plan.copy(steps = effective.plan.steps.updated(0,
         step.copy(ownedPaths = step.ownedPaths.dropRight(1) :+ "src/main/scala/DifferentInventory.scala"))))
-      _describe_(conflicting).exitCode should not be 0
+      _describe_(conflicting, registrationoptions).exitCode should not be 0
       _same_frontier_(_advance(scenario, task), question)
 
       When("attributed fixture direction adopts the exact retained inventory through the scoped operation")
@@ -943,10 +978,13 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
         _file(scenario, "mixed-inventory-execution", execution), "normal-development-host",
         Instant.now().minusSeconds(60).toString, "entity:smworkflow.cli.host_evidence", Some("participant")).toRecord())
       scenario.selectPreparedImport(approval)
-      scenario.call("command", GoalPhaseRemainingPlanAdoption.adoptionOperation, Vector("--input", _json(direction)))
+      scenario.call("command", GoalPhaseRemainingPlanAdoption.adoptionOperation,
+        Vector("--input", _json(direction)) ++ registrationoptions)
         .business[V.GoalPhaseRemainingPlanAdoptionResult].accepted shouldBe true
 
-      Then("ordinary Advance issues one ImplementStep with only the adopted scope and preserves the open issues")
+      Then("ordinary Advance without the overlay issues one ImplementStep and preserves the open issues")
+      _read(config).hcursor.downField(registrationkey).focus shouldBe None
+      _read(config).hcursor.downField("sm-workflow.runtime.definition").focus shouldBe None
       val (_, continued) = _advance_designed_()
       continued.sessionId shouldBe question.sessionId
       continued.repairProgress shouldBe repair.repairProgress
