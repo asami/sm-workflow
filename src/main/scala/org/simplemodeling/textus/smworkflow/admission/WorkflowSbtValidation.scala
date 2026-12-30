@@ -137,8 +137,111 @@ private[smworkflow] object WorkflowSbtValidation {
     } yield value)
   }
   /** CNCF distinguishes confirmed selection failure from unavailable observation. */
-  def formalTestFailure(reason: Option[String]): Boolean = reason.exists(Set(
-    "FailedTests", "ZeroTests", "SuiteMismatch", "ScenarioMismatch", "InventoryMismatch"))
+  def formalTestFailure(reason: Option[String]): Boolean = _selection_failure(reason).exists(_formal_test_failure)
+
+  private def _selection_failure(reason: Option[String]): Option[SbtTestSelectionFailure] =
+    reason.flatMap(value => SbtTestSelectionFailure.values.find(_.toString == value))
+
+  private def _formal_test_failure(reason: SbtTestSelectionFailure): Boolean = {
+    import SbtTestSelectionFailure.*
+    reason match {
+      case FailedTests | ZeroTests | SuiteMismatch | ScenarioMismatch | InventoryMismatch => true
+      case _ => false
+    }
+  }
+
+  /** A retained reason can select report repair only after the original execution is verified. */
+  private[admission] def testReportFailure(facts: Facts): Option[SbtTestSelectionFailure] =
+    if (facts.valid && facts.outcome == Outcome.Unverified && facts.batch.isEmpty)
+      _selection_failure(facts.reason).filter { reason =>
+        facts.kind match {
+          case Kind.Test if facts.effectiveTestScope == SbtTestScope.Full =>
+            reason == SbtTestSelectionFailure.FailedTests && facts.mode.isEmpty
+          case Kind.TestOnly | Kind.Test => _formal_test_failure(reason) || reason == SbtTestSelectionFailure.InvalidReport
+          case _ => false
+        }
+      }
+    else None
+
+  private[admission] def terminalTestProcessFailure(facts: Facts, exitCode: Option[Int]): Boolean =
+    facts.valid && (facts.kind == Kind.Test || facts.kind == Kind.TestOnly) &&
+      facts.outcome == Outcome.Failed && exitCode.exists(_ != 0)
+
+  private[admission] def confirmedFullReportFailure(evidence: SbtCompletionEvidence): Boolean =
+    evidence.outcome == SbtExecutionOutcome.Succeeded &&
+      evidence.fullReport.contains(Left(SbtTestSelectionFailure.FailedTests))
+
+  /** Check the producer's sealed negative interpretation. Aggregate observations do not name defective tests. */
+  private[admission] def verifiedTestReportFailure(facts: Facts, evidence: SbtCompletionEvidence,
+    selectedSuites: Option[TestOnlySuites] = None): Boolean =
+    _verified_test_report_failure(facts, evidence, selectedSuites, legacyzero = false)
+
+  private[admission] def verifiedLegacyZeroTestReport(evidence: SbtCompletionEvidence): Boolean =
+    _verified_test_report_failure(Facts(Kind.TestOnly, Outcome.Unverified, None,
+      Some(SbtTestSelectionFailure.ZeroTests.toString)), evidence, None, legacyzero = true)
+
+  private def _verified_test_report_failure(facts: Facts, evidence: SbtCompletionEvidence,
+    selectedsuites: Option[TestOnlySuites], legacyzero: Boolean): Boolean =
+    testReportFailure(facts).exists { reason =>
+      if (facts.kind == Kind.Test && facts.effectiveTestScope == SbtTestScope.Full)
+        confirmedFullReportFailure(evidence) && selectedsuites.isEmpty && evidence.testSelection.isEmpty &&
+          evidence.testObservation.isEmpty && evidence.admissionReport.isEmpty && evidence.validationMode.isEmpty &&
+          evidence.discovery.isEmpty && evidence.batch.isEmpty
+      else {
+        val rejected = evidence.outcome == SbtExecutionOutcome.TestValidationFailed(reason) ||
+          evidence.outcome == SbtExecutionOutcome.UnverifiedTests(reason)
+        rejected && evidence.fullReport.isEmpty && evidence.batch.isEmpty && (if (facts.kind == Kind.TestOnly) {
+          evidence.admissionReport.isEmpty && evidence.testSelection.contains(SbtTestSelectionResult.Rejected(reason)) &&
+            (reason match {
+              case SbtTestSelectionFailure.FailedTests => evidence.testObservation.exists { observed =>
+                _failed_test_observation(observed) || _unquantified_multi_suite_failure(observed, selectedsuites)
+              }
+              case SbtTestSelectionFailure.ZeroTests => evidence.testObservation.exists(_zero_test_observation(_, legacyzero))
+              case _ => evidence.testObservation.forall(_.captureComplete)
+            })
+        } else evidence.testSelection.isEmpty && evidence.admissionReport.exists { report =>
+          report.disposition.contains(reason) &&
+            report.selected.map((suite, test) => AdmissionCase(suite, test)) == facts.admissionCases.getOrElse(Vector.empty)
+        })
+      }
+    }
+
+  private def _zero_test_observation(observed: SbtTestObservation, legacy: Boolean): Boolean =
+    observed.captureComplete && observed.suiteNames.isEmpty && observed.testsRun.contains(0L) &&
+      observed.completedSuites.contains(0L) && observed.abortedSuites.contains(0L) && observed.failed.contains(0L) &&
+      (if (legacy) observed.succeeded.forall(_ == 0L) && observed.canceled.forall(_ == 0L)
+       else observed.succeeded.contains(0L) && observed.canceled.contains(0L))
+
+  private def _failed_test_observation(observed: SbtTestObservation): Boolean = {
+    val demonstrated = for {
+      total <- observed.testsRun
+      succeeded <- observed.succeeded
+      failed <- observed.failed
+      canceled <- observed.canceled
+      aborted <- observed.abortedSuites
+    } yield total >= 0L && succeeded >= 0L && succeeded <= total && failed == total - succeeded &&
+      canceled >= 0L && aborted >= 0L && (failed > 0L || canceled > 0L || aborted > 0L)
+    observed.captureComplete && demonstrated.contains(true) &&
+      Vector(observed.completedSuites, observed.ignored, observed.pending).forall(_.forall(_ >= 0L))
+  }
+
+  /** Several explicit suite invocations can have a sealed verdict without one aggregate summary. */
+  private def _unquantified_multi_suite_failure(observed: SbtTestObservation, selectedsuites: Option[TestOnlySuites]): Boolean =
+    observed.captureComplete && selectedsuites.exists(suites => suites.valid && suites.classes.size > 1 &&
+      _consistent_multi_suite_names(observed, suites)) &&
+      Vector(observed.testsRun, observed.completedSuites, observed.abortedSuites, observed.succeeded, observed.failed,
+        observed.canceled, observed.ignored, observed.pending).forall(_.isEmpty)
+
+  private def _consistent_multi_suite_names(observed: SbtTestObservation, suites: TestOnlySuites): Boolean =
+    observed.nameConfirmation match {
+      case SbtSuiteNameConfirmation.Complete =>
+        observed.suiteNames.size == suites.classes.size && suites.classes.forall { name =>
+          val shortname = name.substring(name.lastIndexOf('.') + 1)
+          observed.suiteNames.exists(actual => actual == name || actual == shortname)
+        }
+      case SbtSuiteNameConfirmation.Partial | SbtSuiteNameConfirmation.Unknown => true
+      case SbtSuiteNameConfirmation.Contradictory => false
+    }
 
   final case class AdmissionCase(suite: String, test: String)
   object AdmissionCase {
@@ -194,7 +297,7 @@ private[smworkflow] object WorkflowSbtValidation {
         case Outcome.Failed => selection.isEmpty &&
           (reason.isEmpty || (kind == Kind.TestOnly && formalTestFailure(reason)))
         case Outcome.Unverified => selection.isEmpty &&
-          (((kind == Kind.TestOnly || kind == Kind.Test) && reason.exists(x => SbtTestSelectionFailure.values.exists(_.toString == x))) ||
+          (((kind == Kind.TestOnly || kind == Kind.Test) && _selection_failure(reason).nonEmpty) ||
             (kind == Kind.TestCompile && reason.contains("DiscoveryUnavailable") && mode.isEmpty && batch.isEmpty))
         case _ => selection.isEmpty && reason.isEmpty
       })

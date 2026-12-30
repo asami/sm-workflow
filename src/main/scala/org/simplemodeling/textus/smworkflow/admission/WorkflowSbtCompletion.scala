@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 23, 2026
- * @version Dec. 24, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -17,7 +17,7 @@ import org.goldenport.cncf.processexecution.*
 /** The workflow owns attempt identity and the checks for adopting a saved result. */
 private[smworkflow] object WorkflowSbtCompletion {
   final case class Intent(executionId: StoredProcessExecutionId, ownerContext: Context, target: Target,
-    operation: SbtOperation = SbtOperation.Test) {
+    operation: SbtOperation = SbtOperation.Test, registrationInputKey: Option[String] = None) {
     def valid: Boolean = executionId != null && ownerContext != null && target != null &&
       WorkflowSbtValidation.Kind.values.exists(k => WorkflowManagedProcessExecution.validationOperation(k) == operation) &&
       (target.testScope == SbtTestScope.Full || operation == SbtOperation.Test) &&
@@ -174,7 +174,8 @@ private[smworkflow] object WorkflowSbtCompletion {
 
   object Intent {
     given Encoder[Intent] = Encoder.instance(i => Json.obj("executionId" -> i.executionId.value.asJson,
-      "ownerContext" -> i.ownerContext.asJson, "target" -> i.target.asJson, "operation" -> i.operation.toString.asJson))
+      "ownerContext" -> i.ownerContext.asJson, "target" -> i.target.asJson, "operation" -> i.operation.toString.asJson)
+      .mapObject(fields => i.registrationInputKey.fold(fields)(key => fields.add("registrationInputKey", key.asJson))))
     given Decoder[Intent] = Decoder.instance { cursor => for {
       id <- cursor.get[String]("executionId").flatMap(value => _decoded_c(cursor, StoredProcessExecutionId.parseC(value)))
       context <- cursor.get[Context]("ownerContext")
@@ -189,7 +190,8 @@ private[smworkflow] object WorkflowSbtCompletion {
       name <- operation.orElse(prior.get[String]("operation").toOption)
         .toRight(DecodingFailure("Managed SBT operation is absent", cursor.history))
       op <- SbtOperation.values.find(_.toString == name).toRight(DecodingFailure("Invalid managed SBT operation", cursor.history))
-      intent = Intent(id, context, target, op)
+      key <- cursor.get[Option[String]]("registrationInputKey")
+      intent = Intent(id, context, target, op, key)
       _ <- Either.cond(intent.valid && (!legacy || (op == SbtOperation.Test &&
         prior.get[String]("workspace").contains(target.workspace.value))), (),
         DecodingFailure("Invalid managed SBT operation and workspace", cursor.history))
@@ -303,11 +305,14 @@ private[smworkflow] object WorkflowSbtCompletion {
 
   private def _typed_facts_c(kind: WorkflowSbtValidation.Kind, target: Target,
     evidence: SbtCompletionEvidence): Consequence[WorkflowSbtValidation.Facts] = {
-    import WorkflowSbtValidation.{Facts, Outcome, Selection}
+    import WorkflowSbtValidation.{Facts, Kind, Outcome, Selection}
     val selection = evidence.testSelection.collect {
       case SbtTestSelectionResult.Verified(classes, suites, tests) => Selection(classes, suites, tests)
     }
     val facts = evidence.outcome match {
+      case SbtExecutionOutcome.Succeeded if kind == Kind.Test && target.testScope == SbtTestScope.Full &&
+          WorkflowSbtValidation.confirmedFullReportFailure(evidence) =>
+        Facts(kind, Outcome.Unverified, None, Some(SbtTestSelectionFailure.FailedTests.toString))
       case SbtExecutionOutcome.Succeeded => Facts(kind, Outcome.Succeeded, selection, None)
       case SbtExecutionOutcome.Failed(_) => Facts(kind, Outcome.Failed, None, None)
       case SbtExecutionOutcome.NotExecuted => Facts(kind, Outcome.NotExecuted, None, None)

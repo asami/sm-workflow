@@ -348,14 +348,12 @@ A returned ordinary prefix non-success retains the complete maximal ordinary
 selection and receipts for only actually performed checks. The owning controller receives its complete declared required check list
 for the existing repair or Decision event, preserving repair history and the failed
 candidate context. Nonleading, reordered, extra, empty or wrong-candidate partial
-selection is refused. With valid matching typed facts and successful earlier
-receipts, exited/nonzero/Failed, indeterminate/no-exit/Incomplete and
-exited/zero/Unverified TestOnly results can take the normal failure disposition.
-Ordinary failed-check repair still requires its existing repairable typed failure.
-Incomplete and Unverified results reach Decision without successful SBT claims
-or metadata discovery. An intent without a returned result stays pending.
-The exact terminated selected-Step report continuation below can append a new
-ordinary repair after an eligible Decision; it never reclassifies the old result.
+selection is refused. The shared SBT classifier distinguishes a known nonzero
+Test or TestOnly exit from a typed test-report failure. ADMISSION retains its
+selected-case requirements. Incomplete and Unverified results reach Decision
+without successful SBT claims or metadata discovery. An intent without a
+returned result stays pending. The terminated report continuation can append
+an ordinary repair after an eligible Decision while retaining the old verdict.
 Successful admission still requires exact coverage of the
 controller's full current Step or Phase check list; a successful ordinary prefix
 cannot enter Review. Omitted metadata checks remain unfinished. None of these
@@ -363,16 +361,37 @@ source contracts establishes actual CML consumer execution or acceptance.
 
 ### Terminated selected-Step report continuation
 
-Given a selected native Step TestOnly with complete, untruncated, valid UTF-8
-stdout/stderr, an actual `Exited(0)` observation and exact typed
-`Unverified` facts with no test selection/success claim and reason `InvalidReport`
-or `SuiteMismatch`, ordinary Advance may append the existing
-`ordered-step-test-report-repair:admitted` transition. All preceding selected
-checks must genuinely have succeeded in order. The failed check must belong to
-the primary Step. No stopped check, admission failure, uncertainty, new attempt,
-dependency execution or assessment may be present. Other Unverified reasons,
-nonzero/incomplete/nonstarted/UNKNOWN observations and truncated captures do not
-enter this branch. Generic failed-check repair remains unchanged.
+Ordinary Advance may append `ordered-step-test-report-repair:admitted` for a
+primary Step test report retained as `Unverified` after `Exited(0)`. TestOnly
+may be fixed by host registration or selected by the Step. The managed report
+must match the original Session, Step, candidate, check, program, and execution,
+with complete captures and agreeing typed producer facts. ADMISSION matches its
+structured report and selected cases. The existing inline evidence rules apply
+to supported historical receipts. All preceding selected checks must genuinely
+have succeeded in order. Stopped checks, admission failures, unresolved effects,
+new attempts, dependency executions, and Step assessments disqualify the report
+continuation. Known nonzero exits use the ordinary failed-check repair route
+when its conditions hold.
+
+The shared classifier recognizes `InvalidReport` and confirmed selection
+failures such as `ZeroTests` and `SuiteMismatch`. An ordinary fixed TestOnly
+`FailedTests` report needs complete typed aggregate evidence of failed or canceled
+tests or aborted suites, with consistent counts. ScalaTest's run total counts
+succeeded and failed tests. Cancellations are recorded separately. Explicit
+TestOnly can emit several per-suite reports. The sealed `FailedTests` disposition
+of the exact retained suite invocation can support repair with complete report
+evidence and no aggregate counts. Any claimed complete suite names must match
+the selection. A failed invocation can have only partial suite names or none.
+A canceled-only report can enter repair, and a
+mixed report retains its failure facts. Eligibility does not identify which suite
+or test failed. Missing or contradictory producer evidence excludes the report
+from this continuation.
+
+For a newly observed managed FULL Test, a completed zero-exit process can carry a
+sealed `FailedTests` report. The workflow records it as `Unverified` and uses the
+same repair route. An unsupported FULL reporter with `InvalidReport` remains
+subject to the existing process-exit policy. Older receipts retain their original
+meaning and their original evidence requirements.
 
 The source-less branch and the historical frozen dependency-before-execution
 branch retain their existing v1 wire encoding. The latter still requires its
@@ -394,19 +413,27 @@ original route or its approved later-check extension against the unchanged Plan
 and required primary checks. A decoded consumption record cannot construct a
 chain, bypass participant/program/prefix proof, or change selected suites.
 
-The append-only receipt retains original candidate, validation and native source
-proofs. The issued failure context accepts these complete report facts only with
-the original report-repair reference. The directive names the actual final typed
-reason. One ordinary reservation increments the existing counters once; duplicate
-collection retains that reservation and runs no old process. Fresh semantic
-Submit, candidate capture, all unchanged selected checks, applicable independent
-review and ordinary Step closure remain required. Old successful checks and
-accepted results remain historical evidence rather than success for a new tree.
+The append-only receipt retains the original candidate, validation and native
+source proofs. The issued failure context carries the original report-repair
+reference and the actual final typed reason. One ordinary reservation increments
+the existing counters once. Duplicate collection returns that reservation without
+executing the old check again.
+
+The repair requires ordinary Submit and candidate capture. Separately authorized
+host selection changes use the existing registration for the same logical check
+and require no synthetic source edit. Required checks still apply. Affected
+checks need new results for their effective inputs. Successful prefix checks can
+be reused when their retained candidate and effective execution inputs still
+match. A historical fixed registration whose effective selection was not retained
+cannot establish that match. Review and ordinary Step closure require genuine
+validation success. The original nonpass remains in history.
 
 `GoalPhaseStepTestReportRepairSpec` covers exact terminal shapes, historical
 encoding, provenance, absent-chain refusal and bounded negative observations.
 `GoalPhaseStepTestReportRepairOperationSpec` exercises durable failed preparation,
-managed reopen, one reservation and duplicate recollection. The explicit-only
+managed reopen, one reservation, duplicate recollection, and fresh validation of
+a fixture-authorized narrower fixed selection on an unchanged pending candidate
+through issuance of independent ReviewStep. The explicit-only
 `NativeGoalStepTestReportRepairCliSpec` adds a real source-adopted canonical first
 Step and an approved later-check route: the old installed mode executes Compile
 and `testOnly fixture.OneSpec fixture.TwoSpec` while only OneSpec exists, retaining

@@ -5046,11 +5046,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
         candidate <- cursor.candidate.map(Consequence.success)
           .getOrElse(F.invalid("Retained reconstructed validation has no current candidate"))
-        original <- _reconstructed_validation_source(cursor).map(Consequence.success)
+        selected <- _reconstructed_validation_source(cursor).map(Consequence.success)
           .getOrElse(F.invalid("Retained reconstructed validation has no applicable original checks"))
+        (original, reportrepair) = selected
         saved <- GoalPhaseNativeValidation.associateReconstructionC(source, d, core, candidate, cursor.controller,
           cursor.from, original, cursor.documentpolicy, N.managementPaths(cursor.findings),
-          cursor.dependencyChain, Some(next)).flatMap(_.map(Consequence.success)
+          cursor.dependencyChain, Some(next), reportRepair = reportrepair).flatMap(_.map(Consequence.success)
             .getOrElse(F.invalid("Retained reconstructed validation association is absent")))
         result <- _next_cursor_c(cursor.copy(from = saved.record, validation = Some(saved)))
       } yield result
@@ -6399,9 +6400,40 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor) ||
         _adopted_repair_strategy(cursor)
 
-    private def _reconstructed_validation_source(cursor: Cursor): Option[GoalPhaseNativeValidation.Saved] =
+    private def _reconstructed_validation_source(cursor: Cursor): Option[(GoalPhaseNativeValidation.Saved, Boolean)] =
       cursor.reconstructedValidationSource.filter(saved => _reconstructed_validation_strategy(cursor) &&
-        cursor.controller.candidate.contains(saved.payload.candidate))
+        cursor.controller.candidate.contains(saved.payload.candidate)).map(_ -> false)
+        .orElse(_report_repair_validation_source(cursor).map(_ -> true))
+
+    private def _report_repair_validation_source(cursor: Cursor): Option[GoalPhaseNativeValidation.Saved] = {
+      val state = cursor.controller
+      for {
+        repair <- cursor.stepTestReportRepair if state.stage == O.Stage.Validation && cursor.validation.isEmpty &&
+          state.checksReceipt.isEmpty && state.generation == repair.payload.generation + 1 &&
+          repair.payload.plan == ContextReference(state.plan.identity, state.plan.revision)
+        retained = repair.payload
+        step <- state.plan.steps.lift(state.cursor) if step.identity == retained.step
+        if cursor.lastresult.exists { (request, submitted) =>
+          request.kind == "RepairStep" && request.stepIdentity.contains(retained.step) &&
+            request.generation == state.generation && submitted.result.value.outcome == "completed"
+        }
+        candidate <- cursor.candidate if candidate.record.revision.value > repair.record.revision.value &&
+          candidate.payload.step == retained.step && candidate.payload.candidate.contains(retained.candidate) &&
+          candidate.payload.candidate == state.candidate
+        revision <- retained.sourceRevision.toLongOption
+        record <- GoalPhaseNativeHistory.prefixC(cursor.from, InstanceRevision(revision)).toOption
+        if record.revision.next == repair.record.revision &&
+          record.currentProgression.contains(ProgressionReference("phase.Decision")) &&
+          record.causation.value == "ordered-validation:validation"
+        original <- GoalPhaseNativeValidation.codec.decode(retained.originalValidation).toOption
+        if original.sourceRevision == retained.validationSourceRevision && original.step == retained.step &&
+          original.candidate == retained.candidate && original.outcome.contains("failed") &&
+          retained.validationReference == ContextReference(record.identity.value + ":ordered-validation:" +
+            original.sourceRevision + ":validation", "1")
+        saved = GoalPhaseNativeValidation.Saved(record, original)
+        if GoalPhaseNativeValidation.reconstructionSource(saved)
+      } yield saved
+    }
 
     private def _reconstructed_strategy_current_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Unit] =
       if (cursor.controller.stage == O.Stage.Implementation || _adopted_repair_strategy(cursor)) Consequence.unit
@@ -6547,16 +6579,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         case _ => Consequence.success(None)
       }
-      result <- associated match {
-        case Some(saved) => _run_validation_c(source.copy(current = saved.validation.record),
+      reconstruction = _reconstructed_validation_source(cursor).filter(_ =>
+        GoalPhaseNativeValidation.reconstructionScopeAvailable(d, candidate, cursor.controller, cursor.from))
+      result <- (associated, reconstruction) match {
+        case (Some(saved), _) => _run_validation_c(source.copy(current = saved.validation.record),
           cursor.copy(from = saved.validation.record, controller = saved.controller, candidate = Some(saved.candidate),
             validation = Some(saved.validation)), core, saved.candidate)
-        case None if _reconstructed_validation_source(cursor).nonEmpty &&
-            GoalPhaseNativeValidation.reconstructionScopeAvailable(d, candidate, cursor.controller, cursor.from) => for {
+        case (None, Some((original, reportrepair))) => for {
           _ <- _validation_strategy_c(source, cursor, candidate)
           saved <- GoalPhaseNativeValidation.associateReconstructionC(source, d, core, candidate, cursor.controller,
-            cursor.from, _reconstructed_validation_source(cursor).get, cursor.documentpolicy,
-            N.managementPaths(cursor.findings), cursor.dependencyChain)
+            cursor.from, original, cursor.documentpolicy,
+            N.managementPaths(cursor.findings), cursor.dependencyChain, reportRepair = reportrepair)
           result <- saved match {
             case Some(value) => acknowledgement("goal-checks-carried").flatMap(_ =>
               _run_validation_c(source.copy(current = value.record),
@@ -6564,7 +6597,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case None => _run_validation_c(source, cursor, core, candidate)
           }
         } yield result
-        case None if cursor.validation.isEmpty =>
+        case (None, None) if cursor.validation.isEmpty =>
           GoalPhaseQualification.automaticReleaseC(GoalPhaseQualification.Source(source, cursor.from,
             cursor.controller, candidate), d, core, cursor.lastReleaseFull, cursor.dependencyChain).flatMap {
             case GoalPhaseReleaseFocusedTests.Resolution.Ordinary => _run_validation_c(source, cursor, core, candidate)
@@ -6578,7 +6611,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               else "Release TestOnly selected before the remaining Phase checks.")
                 .flatMap(_after_native_c(source, cursor, _, core))
           }
-        case None => _run_validation_c(source, cursor, core, candidate)
+        case (None, None) => _run_validation_c(source, cursor, core, candidate)
       }
     } yield result
 

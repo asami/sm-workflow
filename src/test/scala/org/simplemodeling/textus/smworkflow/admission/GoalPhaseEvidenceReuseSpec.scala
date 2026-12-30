@@ -1,8 +1,10 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
+import io.circe.syntax.*
 import java.nio.file.{Files, Path}
-import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination, SbtTarget}
+import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination, SbtTarget,
+  StoredProcessExecutionId}
 import org.goldenport.cncf.workflow.WorkflowInstanceRecordJsonV1
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workspace.WorkspaceId
@@ -18,7 +20,7 @@ import WorkflowSbtValidation.{Facts, Kind, Outcome}
 /** Reuse of check and review evidence after management data, the Plan or a check
   * changed. One case uses a real Session; the others use typed retained facts.
   * @since   Dec. 24, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 30, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
@@ -50,6 +52,28 @@ final class GoalPhaseEvidenceReuseSpec extends AnyWordSpec with Matchers with Gi
     N.Payload("9", "step-1", candidate, checks, Vector.empty, None)
   private def _carried(source: N.Saved, checks: Vector[N.Check]): Vector[String] =
     take(N.reconstructionPrefixC(source, _current(checks))).receipts.map(_.identity)
+
+  private def _target(check: N.Check): SbtTarget = SbtTarget(take(WorkspaceId.parseC(check.workspaceIdentity)),
+    suiteClasses = check.testOnlySuites.map(_.classes))
+
+  private def _workspace_row(check: N.Check): Json = Json.obj("identity" -> check.workspaceIdentity.asJson,
+    "root" -> ("/work/" + check.identity).asJson)
+
+  private def _program_row(check: N.Check): Json = Json.obj("identity" -> _program(check).asJson,
+    "target" -> check.workspaceIdentity.asJson, "operation" -> check.kind.wire.asJson,
+    "sbtExecutable" -> "/tools/sbt".asJson, "environment" -> Json.obj("EXAMPLE" -> "first".asJson))
+
+  private def _managed_receipt(check: N.Check, key: Option[String], fullpassed: Option[Boolean] = None):
+      RepositorySyncNativeMergeValidation.Receipt = {
+    val context = take(WorkflowSbtCompletion.Context.createC(_record.identity, Some("step-1"), "4", _candidate, check.identity, 0))
+    val execution = take(StoredProcessExecutionId.parseC("619786cb-62bd-478f-af40-b25fe87b3e12"))
+    val intent = WorkflowSbtCompletion.Intent(execution, context, take(WorkflowSbtCompletion.Target.fromC(_target(check))),
+      WorkflowManagedProcessExecution.validationOperation(check.kind), key)
+    val reference = WorkflowSbtCompletion.Reference(intent, _program(check), 0L, 0L, true, true, 1L,
+      "exited", Some(0), fullPassed = fullpassed)
+    val selection = check.testOnlySuites.map(suites => WorkflowSbtValidation.Selection(suites.classes, suites.classes.size, 1L))
+    RepositorySyncNativeMergeValidation.managedSbtReceipt(check.identity, Facts(check.kind, Outcome.Succeeded, selection, None), reference)
+  }
 
   private trait ReviewedSession extends GoalPhaseStepReviewRequestFixture {
     override protected def recoveryStrategyFixture: Boolean = true
@@ -121,6 +145,78 @@ final class GoalPhaseEvidenceReuseSpec extends AnyWordSpec with Matchers with Gi
       And("the carried run is cut before that check without losing the earlier one")
       N.carriedPrefix(source, 1).receipts.map(_.identity) shouldBe Vector("compile")
       N.carriedPrefix(source, 0).receipts shouldBe empty
+    }
+
+    "carry only the leading registrations with the same inputs after report repair" in {
+      Given("an unchanged compile, a registered TestOnly selection and one unrelated program")
+      val focused = N.Check("focused", 2, Kind.TestOnly,
+        testOnlySuites = Some(WorkflowSbtValidation.TestOnlySuites(Vector("example.FirstSpec"))))
+      val checks = Vector(_compile, focused)
+      val workspaces = (checks :+ _added).map(_workspace_row)
+      val programs = Vector(_program_row(_compile), _program_row(focused).mapObject(_.add("testClasses",
+        Vector("example.FirstSpec", "example.SecondSpec").asJson)), _program_row(_added))
+      val receipts = checks.map(check => _managed_receipt(check,
+        N.registrationInputKey(check, _target(check), workspaces, programs)))
+      val original = _current(checks).copy(receipts = receipts)
+      def _carried_(locations: Vector[Json], registrations: Vector[Json]): Vector[String] = {
+        val matches = checks.zip(receipts).takeWhile { (check, receipt) =>
+          N.reportRepairReconstructionMismatch(check, receipt, _target(check), locations, registrations).isEmpty
+        }
+        N.carriedPrefix(original, matches.size).receipts.map(_.identity)
+      }
+      When("unrelated rows or the selected workspace, SBT arguments, executable or environment change")
+      val unrelated = programs.updated(2, programs(2).mapObject(_.add("sbtExecutable", "/other/sbt".asJson)))
+      val moved = workspaces.updated(1, workspaces(1).mapObject(_.add("root", "/other/focused".asJson)))
+      val changes = Vector("testClasses" -> Vector("example.FirstSpec").asJson, "sbtExecutable" -> "/tools/other-sbt".asJson,
+        "environment" -> Json.obj("EXAMPLE" -> "second".asJson))
+      Then("the same selected inputs preserve both successes and each changed input stops reuse after Compile")
+      _carried_(workspaces, programs) shouldBe Vector("compile", "focused")
+      _carried_(workspaces.reverse, unrelated.reverse) shouldBe Vector("compile", "focused")
+      _carried_(moved, programs) shouldBe Vector("compile")
+      changes.foreach { (field, value) =>
+        _carried_(workspaces, programs.updated(1, programs(1).mapObject(_.add(field, value)))) shouldBe Vector("compile")
+      }
+      And("the compact key survives encoding while a legacy intent keeps the field absent")
+      val intent = receipts.last.managedSbt.get.intent
+      intent.asJson.as[WorkflowSbtCompletion.Intent] shouldBe Right(intent)
+      intent.copy(registrationInputKey = None).asJson.hcursor.downField("registrationInputKey").focus shouldBe None
+    }
+
+    "rerun a leading check with absent registration inputs or a retained negative FULL observation" in {
+      Given("a FULL check with an exact registered input and an older receipt without that input")
+      val target = _target(_suite)
+      val locations = Vector(_workspace_row(_suite))
+      val program = _program_row(_suite)
+      val registrations = Vector(program)
+      val key = N.registrationInputKey(_suite, target, locations, registrations)
+      val legacy = _managed_receipt(_suite, None)
+      val negative = _managed_receipt(_suite, key, Some(false))
+      val passing = _managed_receipt(_suite, key, Some(true))
+      When("the report repair compares those receipts and encounters runtime-selected Java or duplicate rows")
+      val hostjava = Vector(program.mapObject(_.add("useHostJava", Json.True)))
+      val duplicated = registrations ++ registrations
+      Then("only the positive receipt with a unique, captured registration is eligible")
+      key.nonEmpty shouldBe true
+      N.reportRepairReconstructionMismatch(_suite, passing, target, locations, registrations) shouldBe None
+      Vector(legacy, negative).foreach { receipt =>
+        N.reportRepairReconstructionMismatch(_suite, receipt, target, locations, registrations).nonEmpty shouldBe true
+      }
+      N.registrationInputKey(_suite, target, locations, hostjava) shouldBe None
+      N.registrationInputKey(_suite, target, locations, duplicated) shouldBe None
+    }
+
+    "read the distinct report repair route without changing ordinary reconstruction history" in {
+      Given("an ordinary carried prefix and the same source revisions carried after report repair")
+      val ordinary = N.reconstructionReuseCause + "4:7"
+      val report = ordinary + ":report-repair"
+      When("the retained transition cause is parsed for continuation")
+      val origins = Vector(ordinary, report).map(N.reconstructionReuseOrigin)
+      Then("both routes select the same revisions and only the marked route requires strict registration matching")
+      origins shouldBe Vector(Some((4L, 7L, false)), Some((4L, 7L, true)))
+      And("extra fields, unknown routes, and reversed source revisions cannot select a carried prefix")
+      Vector(report + ":extra", ordinary + ":other", N.reconstructionReuseCause + "7:4:report-repair").foreach { cause =>
+        N.reconstructionReuseOrigin(cause) shouldBe None
+      }
     }
 
     "resume a real review after the regenerable workspace is removed" in new ReviewedSession {

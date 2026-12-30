@@ -5,7 +5,8 @@ import java.nio.file.{Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
-import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtOperation}
+import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionOutcome, SbtOperation,
+  SbtSuiteNameConfirmation, SbtTestSelectionFailure}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -25,7 +26,7 @@ import GoalPhaseOrderedHumanDecision as H
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Real isolated managed host/SQLite and native typed process capture. The
-  * executable emits invalid or zero-test reports and runs no actual tests.
+  * executable supplies report fixtures without running actual tests.
   * @since   Oct. 27, 2026
   *  version Nov. 19, 2026
   * @version Dec. 30, 2026
@@ -35,14 +36,20 @@ import SplitPhaseExplicitPartitionFixture.take
 final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with GoalPhaseValidationRecoveryOperationFixture with GivenWhenThen {
   override protected def recoveryStrategyFixture = true
   private val _classes = Vector("fixture.OneSpec", "fixture.TwoSpec")
+  private val _canceled_classes = _classes ++ Vector("fixture.ThreeSpec", "fixture.FourSpec", "fixture.FiveSpec",
+    "fixture.ProtectedSpec")
   private var _repair_limit = 1
+  private var _compile_prefix = false
+  private val _focused_check = N.Check("focused", 1, WorkflowSbtValidation.Kind.TestOnly)
+  private val _compile_check = N.Check("compile", 3, WorkflowSbtValidation.Kind.Compile)
+  private def _step_checks: Vector[N.Check] =
+    if (_compile_prefix) Vector(_compile_check, _focused_check) else Vector(_focused_check)
   override protected def _recovery_plan = O.Plan("step-report-operation", "2", "phase-2", "sm-workflow",
-    Vector(O.Step("step-1", "Correct only the fixture report", Vector("value.txt"), Vector.empty, Vector("focused"))),
+    Vector(O.Step("step-1", "Correct only the fixture report", Vector("value.txt"), Vector.empty, _step_checks.map(_.identity))),
     Vector("phase-test"), repairLimit = _repair_limit)
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = super.recoveryHost(root)
-    original.copy(goal = original.goal.copy(stepValidation = N.Policy("step-report", 1,
-      Vector(N.Check("focused", 1, WorkflowSbtValidation.Kind.TestOnly))),
+    original.copy(goal = original.goal.copy(stepValidation = N.Policy("step-report", 1, _step_checks),
       phaseValidation = N.Policy("phase-report", 1, Vector(N.Check("phase-test", 2, WorkflowSbtValidation.Kind.Test)))))
   }
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -60,16 +67,20 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
       "The report-restoration fixture must prepare every shared and inherited initial staging input")
   }
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
-    val executable = root.resolve("invalid-report-fixture.sh")
+    val canceled = Files.exists(root.resolve("fixture-canceled-tests"))
+    val classes = if (!canceled) _classes
+      else if (Files.exists(root.resolve("fixture-approved-five-suites"))) _canceled_classes.dropRight(1)
+      else _canceled_classes
+    val executable = root.resolve(if (canceled) "canceled-report-fixture.sh" else "invalid-report-fixture.sh")
     if (!Files.exists(executable)) {
       val marker = "'" + root.resolve("report-processes.txt").toString.replace("'", "'\\''") + "'"
       val zeromode = "'" + root.resolve("fixture-zero-tests").toString.replace("'", "'\\''") + "'"
       val report = _classes.map(name => "[info] " + name.split('.').last + ":\n[info] Total number of tests run: 1\n" +
         "[info] Suites: completed 1, aborted 0\n[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0\n[info] All tests passed.\n").mkString
-      Files.writeString(executable, "#!/bin/sh\nprintf 'fixture-process\\n' >> " + marker +
-        "\nif [ -f " + zeromode + " ]; then\ncat <<'FIXTURE_ZERO_TESTS'\n" +
+      val body = if (canceled) _canceled_report_script else "if [ -f " + zeromode + " ]; then\ncat <<'FIXTURE_ZERO_TESTS'\n" +
         GoalPhaseStepTestReportRepairFixture.zeroTestOutput + "FIXTURE_ZERO_TESTS\nelse\ncat <<'FIXTURE_INVALID_REPORT'\n" +
-        report + "FIXTURE_INVALID_REPORT\nfi\nexit 0\n")
+        report + "FIXTURE_INVALID_REPORT\nfi\nexit 0\n"
+      Files.writeString(executable, "#!/bin/sh\nprintf 'fixture-process\\n' >> " + marker + "\n" + body)
       Files.setPosixFilePermissions(executable, PosixFilePermissions.fromString("rwx------"))
     }
     require(goal.candidatePaths == Vector("value.txt") && goal.closure.programs.map(_.step) == Vector("step-1"),
@@ -77,19 +88,67 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
     val git = TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",
       root.resolve("upstream.git").toString), goalPaths = Vector("value.txt"),
       goalMessages = Vector("Goal Step step-1"), goalSelections = Vector(Vector("value.txt")))
-    TypedSbtHostPlanFixture.plan(root, executable, Vector(1), Some(git), operation = SbtOperation.TestOnly, testClasses = _classes)
+    val focused = TypedSbtHostPlanFixture.plan(root, executable, Vector(_focused_check.ordinal), Some(git),
+      operation = SbtOperation.TestOnly, testClasses = classes)
+    if (_compile_prefix) _with_compile_registration(root, focused) else focused
+  }
+
+  private def _with_compile_registration(root: Path, focused: Json): Json = {
+    val executable = root.resolve("compile-report-fixture.sh")
+    if (!Files.exists(executable)) {
+      val marker = "'" + root.resolve("compile-generations.txt").toString.replace("'", "'\\''") + "'"
+      Files.writeString(executable, "#!/bin/sh\nfor arg in \"$@\"; do\n" +
+        "if [ \"$arg\" = compile ]; then\nprintf '1\\n' >> " + marker + "\nexit 0\nfi\ndone\nexit 2\n")
+      Files.setPosixFilePermissions(executable, PosixFilePermissions.fromString("rwx------"))
+    }
+    val timeout = if (Files.exists(root.resolve("fixture-changed-compile-registration"))) 179000L else 180000L
+    val compile = TypedSbtHostPlanFixture.plan(root, executable, Vector(_compile_check.ordinal),
+      executionTimeoutMillis = timeout, operation = SbtOperation.Compile)
+    def _array_(plan: Json, field: String): Vector[Json] = plan.hcursor.get[Vector[Json]](field).toOption.get
+    val programs = _array_(focused, "sbtPrograms") ++ _array_(compile, "sbtPrograms")
+    val capabilities = (_array_(focused, "gitPrograms") ++ programs).map(_.hcursor.downField("capability").focus.get)
+    focused.mapObject(_.add("sbtPrograms", Json.fromValues(programs))
+      .add("workspaces", Json.fromValues(_array_(focused, "workspaces") ++ _array_(compile, "workspaces")))
+      .add("workspaceGrants", Json.fromValues(_array_(focused, "workspaceGrants") ++ _array_(compile, "workspaceGrants")))
+      .add("grants", Json.arr(Json.obj("componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
+        "capabilities" -> Json.fromValues(capabilities)))))
+  }
+
+  private def _canceled_report_script: String = {
+    def _report_(classes: Vector[String], canceled: Int): String = {
+      val headers = classes.map(name => s"[info] ${name.split('.').last}:\n").mkString
+      val detail = if (canceled == 0) "" else "[info] - guarded fixture case !!! CANCELED !!!\n"
+      headers + detail + "[info] Run completed in 1 second.\n" +
+        "[info] Total number of tests run: 69\n" +
+        s"[info] Suites: completed ${classes.size}, aborted 0\n" +
+        s"[info] Tests: succeeded 69, failed 0, canceled $canceled, ignored 0, pending 0\n" +
+        "[info] All tests passed.\n"
+    }
+    val corrected = _canceled_classes.dropRight(1)
+    // Match the issued command argument so a stale six-suite registration
+    // cannot obtain the positive output for the five-suite correction.
+    "for arg in \"$@\"; do\ncase \"$arg\" in\n" +
+      s"'testOnly ${_canceled_classes.mkString(" ")}')\ncat <<'FIXTURE_CANCELED'\n" +
+      _report_(_canceled_classes, 1) + "FIXTURE_CANCELED\nexit 0;;\n" +
+      s"'testOnly ${corrected.mkString(" ")}')\ncat <<'FIXTURE_SUCCESS'\n" +
+      _report_(corrected, 0) + "FIXTURE_SUCCESS\nexit 0;;\nesac\ndone\nexit 2\n"
   }
   private def _native(record: InstanceRecord): Json = io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(record))).toOption.get
   private def _processes(root: Path): Int = Files.readString(root.resolve("report-processes.txt")).linesIterator.size
 
-  private def _with_repair_limit(limit: Int)(test: => Unit): Unit = {
+  private def _with_repair_limit(limit: Int, compileprefix: Boolean = false)(test: => Unit): Unit = {
     val previous = _repair_limit
+    val previouscompile = _compile_prefix
     _repair_limit = limit
-    try test finally _repair_limit = previous
+    _compile_prefix = compileprefix
+    try test finally {
+      _repair_limit = previous
+      _compile_prefix = previouscompile
+    }
   }
 
-  private def _submit_report_repair(e: RecoveryEpisode, repair: V.GoalPhaseAdvanceResult, number: Int): Unit = {
-    Files.writeString(e.root.resolve("repository/value.txt"), s"fixture correction $number\n")
+  private def _submit_report_repair(e: RecoveryEpisode, repair: V.GoalPhaseAdvanceResult, number: Int, update: Boolean = true): Unit = {
+    if (update) Files.writeString(e.root.resolve("repository/value.txt"), s"fixture correction $number\n")
     val entries = repair.work.get.issues.toVector.flatMap(_.issues).map(issue =>
       V.GoalPhaseIssueDisposition(issue.identity, "UNRESOLVED", "The report problem persists in the fixture", None))
     val result = V.GoalPhaseWorkResult("completed", "Fixture repair submitted", Vector.empty, None, None,
@@ -202,6 +261,190 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
   }
 
   "Ordinary managed Step report restoration" should {
+    "reuse Compile only with the matching registration and issue independent ReviewStep after fresh five-suite success" in {
+      _with_repair_limit(3, compileprefix = true) {
+        Given("a pending Step candidate with Compile followed by a fixed six-suite TestOnly registration")
+        val root = freshRecoveryRoot("step-report-fixed-canceled")
+        Files.writeString(root.resolve("fixture-canceled-tests"), "use the canceled-report fixture\n")
+        var source = Option.empty[(InstanceRecord, N.Payload)]
+        val stop: String => Consequence[Unit] = point =>
+          if (point == "goal-checks-admitted") Consequence.stateConflict("Fixture stops after retaining the canceled report")
+          else Consequence.unit
+        withRecoveryEpisode(root, initialize = true, acknowledgement = Some(stop)) { e =>
+          val identity = e.start().sessionId
+          val implementation = e.advance(identity)
+          implementation.work.get.kind shouldBe "ImplementStep"
+          implementation.repairProgress.get.ordinaryCount shouldBe 0
+          Files.writeString(root.resolve("repository/value.txt"), "pending Step implementation\n")
+          e.invoke[V.GoalPhaseWorkSubmissionResult](implementation.submitOperation.get,
+            fixture_goal_implementation(e.prepare, implementation)).accepted shouldBe true
+
+          When("the canceled report is retained and its caller loses the acknowledgement")
+          val interrupted = e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
+          val decision = e.current(identity)
+          val validation = _retained_validation(e, decision)
+
+          Then("the original Decision retains the successful Compile and the complete typed nonpass for TestOnly")
+          interrupted.toString should include("GoalPhase validation acknowledgement interrupted; retained intent is not replayed: goal-checks-admitted")
+          decision.currentProgression shouldBe Some(ProgressionReference("phase.Decision"))
+          validation.qualification shouldBe None
+          validation.selected.map(_.identity) shouldBe Vector("compile", "focused")
+          validation.selected.last.testOnlySuites shouldBe None
+          val compile = validation.receipts.find(_.identity == "compile").get
+          compile.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Succeeded
+          compile.managedSbt.get.intent.registrationInputKey should not be empty
+          val receipt = validation.receipts.find(_.identity == "focused").get
+          receipt.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Unverified
+          receipt.sbt.get.reason shouldBe Some("FailedTests")
+          receipt.sbt.get.selection shouldBe None
+          val completion = receipt.managedSbt.get
+          completion.exitCode shouldBe Some(0)
+          completion.stdoutComplete shouldBe true
+          completion.stderrComplete shouldBe true
+          e.prepare(call => for {
+            retained <- WorkflowManagedProcessExecution.readSbtCompletionC(call.core, completion.intent)
+            observed <- _required_c(retained, "the retained typed canceled completion")
+          } yield {
+            observed.evidence.outcome shouldBe SbtExecutionOutcome.TestValidationFailed(SbtTestSelectionFailure.FailedTests)
+            val report = observed.evidence.testObservation.get
+            report.captureComplete shouldBe true
+            report.suiteNames shouldBe _canceled_classes.map(_.split('.').last)
+            report.nameConfirmation shouldBe SbtSuiteNameConfirmation.Complete
+            report.testsRun shouldBe Some(69L)
+            report.completedSuites shouldBe Some(6L)
+            report.succeeded shouldBe Some(69L)
+            report.failed shouldBe Some(0L)
+            report.canceled shouldBe Some(1L)
+          })
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 1
+          source = Some(decision -> validation)
+        }
+
+        val (decision, original) = source.get
+        val identity = decision.identity.value
+        var issued = Option.empty[V.GoalPhaseAdvanceResult]
+        withRecoveryEpisode(root) { e =>
+          When("the owner restarts and invokes ordinary Advance")
+          val repair = e.advance(identity)
+
+          Then("one RepairStep reserves one slot and reuses the original failure without a new process")
+          withClue(repair.message) { repair.work.map(_.kind) shouldBe Some("RepairStep") }
+          repair.repairProgress.get.automaticCount shouldBe 1
+          repair.repairProgress.get.ordinaryCount shouldBe 1
+          repair.repairProgress.get.effectiveLimit shouldBe Some(3)
+          val context = repair.work.get.checkFailure.get
+          context.stepTestReportRepair shouldBe Some(V.WorkflowArtifactReference(
+            s"$identity:ordered-step-test-report-repair:${decision.revision.value}", "1"))
+          context.validation.checks.last.sbt.get.reason shouldBe Some("FailedTests")
+          val current = e.current(identity)
+          current.history.count(_.causation.value == A.causation) shouldBe 1
+          _native(take(GoalPhaseNativeHistory.prefixC(current, decision.revision))) shouldBe _native(decision)
+          _retained_validation(e, decision) shouldBe original
+
+          When("ordinary Advance collects the pending repair again")
+          val repeated = e.advance(identity)
+
+          Then("the reservation, retained history and process count stay the same")
+          repeated.issuedWorkContext shouldBe repair.issuedWorkContext
+          repeated.repairProgress shouldBe repair.repairProgress
+          _native(e.current(identity)) shouldBe _native(current)
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 1
+          issued = Some(repair)
+        }
+
+        Given("the fixture operator explicitly approves the five-suite fixed registration for the same check")
+        Files.writeString(root.resolve("fixture-approved-five-suites"), "exclude only fixture.ProtectedSpec\n")
+        val stopaftercarry: String => Consequence[Unit] = point =>
+          if (point == "goal-checks-carried") Consequence.stateConflict("Fixture stops after carrying the successful Compile")
+          else Consequence.unit
+        withRecoveryEpisode(root, acknowledgement = Some(stopaftercarry)) { e =>
+          When("ordinary Advance reopens with the corrected registration")
+          val repair = e.advance(identity)
+
+          Then("it returns the original pending repair without starting validation")
+          repair.issuedWorkContext shouldBe issued.get.issuedWorkContext
+          repair.repairProgress shouldBe issued.get.repairProgress
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 1
+
+          When("the owner submits the unchanged pending source and loses acknowledgement after the Compile is carried")
+          _submit_report_repair(e, repair, 1, update = false)
+          val interrupted = e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
+          val current = e.current(identity)
+          val seed = e.retained(identity, current.revision.value.toString, "reconstructed-validation").get.payload
+
+          Then("only Compile has been carried and neither check has run again")
+          interrupted.isSuccess shouldBe false
+          current.causation.value should startWith (N.reconstructionReuseCause)
+          current.causation.value should endWith (":report-repair")
+          seed.receipts shouldBe original.receipts.filter(_.identity == "compile")
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 1
+        }
+
+        Given("the carried Compile registration now has a different execution timeout under the same program identity")
+        val changed = root.resolve("fixture-changed-compile-registration")
+        Files.writeString(changed, "change only Compile's registered timeout\n")
+        withRecoveryEpisode(root) { e =>
+          val current = e.current(identity)
+
+          When("ordinary Advance tries to resume the carried validation under that registration")
+          val refused = e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
+
+          Then("the carried Compile is refused before TestOnly or ReviewStep")
+          refused.isSuccess shouldBe false
+          refused.toString should include("Report repair has no applicable successful registration input for compile")
+          _native(e.current(identity)) shouldBe _native(current)
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 1
+        }
+
+        Given("the fixture operator restores the Compile registration in the same task host")
+        Files.delete(changed)
+        withRecoveryEpisode(root) { e =>
+          When("ordinary Advance reopens under the matching Compile registration and approved TestOnly selection")
+          val review = e.advance(identity)
+          val current = e.current(identity)
+          val carried = current.history.findLast(entry => entry.causation.value.startsWith(N.reconstructionReuseCause) &&
+            entry.causation.value.endsWith(":report-repair")).get
+          val fresh = e.retained(identity, carried.revision.value.toString, "validation").get.payload
+
+          Then("a fresh exact five-suite success on the same candidate issues independent ReviewStep")
+          withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+          fresh.candidate shouldBe original.candidate
+          fresh.selected shouldBe original.selected
+          fresh.outcome shouldBe Some("passed")
+          fresh.receipts.find(_.identity == "compile") shouldBe original.receipts.find(_.identity == "compile")
+          val receipt = fresh.receipts.find(_.identity == "focused").get
+          receipt.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Succeeded
+          receipt.sbt.get.selection shouldBe Some(WorkflowSbtValidation.Selection(_canceled_classes.dropRight(1), 5, 69L))
+          val prior = original.receipts.find(_.identity == "focused").get.managedSbt.get.intent
+          val actual = receipt.managedSbt.get.intent
+          actual.executionId should not be prior.executionId
+          actual.target.workspace shouldBe prior.target.workspace
+          actual.operation shouldBe prior.operation
+          actual.ownerContext.check shouldBe prior.ownerContext.check
+          Files.readString(root.resolve("repository/value.txt")) shouldBe "pending Step implementation\n"
+          _retained_validation(e, decision) shouldBe original
+          current.history.count(_.causation.value == A.causation) shouldBe 1
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 2
+
+          When("ordinary Advance collects the pending independent ReviewStep again")
+          val repeated = e.advance(identity)
+
+          Then("the review remains pending with the same work reference and no new validation or repair")
+          repeated.issuedWorkContext shouldBe review.issuedWorkContext
+          repeated.repairProgress shouldBe review.repairProgress
+          _native(e.current(identity)) shouldBe _native(current)
+          compileExecutions(root) shouldBe Vector(1L)
+          _processes(root) shouldBe 2
+        }
+      }
+    }
+
     "issue the third repair from a reopened ordinary fixed ZeroTests Decision without another process or debit" in {
       Given("an isolated three-repair window with two real invalid reports and an ordinary fixed TestOnly program")
       _with_repair_limit(3) {

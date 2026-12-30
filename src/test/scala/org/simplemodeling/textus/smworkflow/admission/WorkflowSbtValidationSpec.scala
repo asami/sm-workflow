@@ -15,7 +15,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -223,6 +223,251 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
   }
 
   "Actual typed SBT receipts" should {
+    "classify an attributable nonpassing fixed TestOnly report without promoting it or naming a failing case" in {
+      import SbtTestSelectionFailure.FailedTests
+      Given("a fixed selection whose typed report counts succeeded and failed tests separately from cancellations")
+      val raw = _result(SbtOperation.TestOnly)
+      val classes = Vector("One", "Two", "Three", "Four", "Five", "Six").map(name => s"example.${name}Spec")
+      val headers = classes.map(name => s"[info] ${name.split('.').last}:\n").mkString
+      val scenarios = Vector(
+        ("canceled only", 69L, 0L, 1L),
+        ("multiple cancellations", 69L, 0L, 2L),
+        ("real failure", 68L, 1L, 0L),
+        ("mixed failures and cancellations", 68L, 1L, 2L))
+
+      When("the retained CNCF dispositions and aggregate observations are compared to their projected facts")
+      scenarios.foreach { (label, succeeded, failed, canceled) =>
+        withClue(label + " ") {
+          val report = headers + "[info] Total number of tests run: 69\n" +
+            "[info] Suites: completed 6, aborted 0\n" +
+            s"[info] Tests: succeeded $succeeded, failed $failed, canceled $canceled, ignored 0, pending 0\n"
+          val result = SbtTestReassessment.reassess(raw.target, classes, raw.processResult.copy(stdout = _capture(report)))
+          val facts = take(factsC(Kind.TestOnly, result))
+          val evidence = SbtCompletionEvidence(result.outcome, result.testSelection, result.testObservation,
+            None, None, None, None, None, None, None)
+          val counts = evidence.testObservation.get
+
+          Then("the report is eligible for repair and its original verdict stays Unverified")
+          result.outcome shouldBe SbtExecutionOutcome.TestValidationFailed(FailedTests)
+          counts.succeeded shouldBe Some(succeeded)
+          counts.failed shouldBe Some(failed)
+          counts.canceled shouldBe Some(canceled)
+          testReportFailure(facts) shouldBe Some(FailedTests)
+          verifiedTestReportFailure(facts, evidence) shouldBe true
+          facts.outcome shouldBe Outcome.Unverified
+          facts.selection shouldBe None
+          terminalTestProcessFailure(facts, Some(0)) shouldBe false
+
+          val contradictions = Vector(
+            "canceled included in tests run" -> evidence.copy(testObservation = Some(counts.copy(testsRun = Some(70L)))),
+            "negative aborted suite count" -> evidence.copy(testObservation = Some(counts.copy(abortedSuites = Some(-1L)))),
+            "missing canceled count" -> evidence.copy(testObservation = Some(counts.copy(canceled = None))),
+            "incomplete observation" -> evidence.copy(testObservation = Some(counts.copy(captureComplete = false))),
+            "missing observation" -> evidence.copy(testObservation = None),
+            "missing typed rejection" -> evidence.copy(testSelection = None),
+            "crossed typed rejection" -> evidence.copy(testSelection = Some(
+              SbtTestSelectionResult.Rejected(SbtTestSelectionFailure.SuiteMismatch))),
+            "crossed producer disposition" -> evidence.copy(outcome = SbtExecutionOutcome.UnverifiedTests(
+              SbtTestSelectionFailure.InvalidReport)),
+            "unconfirmed effect" -> evidence.copy(outcome = SbtExecutionOutcome.Incomplete(
+              ProcessExecutionTermination.TerminationUnconfirmed)),
+            "nonstart" -> evidence.copy(outcome = SbtExecutionOutcome.NotExecuted),
+            "reported success" -> evidence.copy(outcome = SbtExecutionOutcome.Succeeded))
+          contradictions.foreach { (condition, alternative) =>
+            withClue(condition + " ") { verifiedTestReportFailure(facts, alternative) shouldBe false }
+          }
+        }
+      }
+    }
+
+    "recognize a confirmed failed FULL report carried by an exited-zero producer result" in {
+      import SbtTestSelectionFailure.{FailedTests, InvalidReport}
+      Given("complete ScalaTest output for a FULL Test process that exited zero with a canceled test")
+      val raw = _result(SbtOperation.Test)
+      val canceled = "[info] FirstSpec:\n[info] - guarded case *** CANCELED ***\n" +
+        "[info] Total number of tests run: 1\n[info] Suites: completed 1, aborted 0\n" +
+        "[info] Tests: succeeded 1, failed 0, canceled 1, ignored 0, pending 0\n[info] All tests passed.\n"
+      val clean = canceled.replace("[info] - guarded case *** CANCELED ***\n", "").replace("canceled 1", "canceled 0")
+      def _execution_(output: String): SbtExecutionResult = raw.copy(processResult = raw.processResult.copy(stdout = _capture(output)))
+      def _sealed_(result: SbtExecutionResult): SbtCompletionEvidence = SbtCompletionEvidence(result.outcome,
+        result.testSelection, result.testObservation, None, Some(SbtTestReassessment.assessFull(result.processResult)),
+        None, None, None, None, None)
+
+      When("the recorded process and report dispositions are assessed separately")
+      val ended = _execution_(canceled)
+      val evidence = _sealed_(ended)
+      val positive = _sealed_(_execution_(clean))
+      val unsupported = _sealed_(_execution_("[info] unsupported reporter output\n"))
+      val incomplete = evidence.copy(outcome = SbtExecutionOutcome.Incomplete(ended.processResult.termination))
+      val nonpass = Facts(Kind.Test, Outcome.Unverified, None, Some(FailedTests.toString))
+
+      Then("only confirmed typed FULL FailedTests evidence justifies the projected report failure")
+      ended.processResult.termination shouldBe ProcessExecutionTermination.Exited(0)
+      evidence.outcome shouldBe SbtExecutionOutcome.Succeeded
+      evidence.fullReport shouldBe Some(Left(FailedTests))
+      nonpass.effectiveTestScope shouldBe SbtTestScope.Full
+      testReportFailure(nonpass) shouldBe Some(FailedTests)
+      confirmedFullReportFailure(evidence) shouldBe true
+      verifiedTestReportFailure(nonpass, evidence) shouldBe true
+      terminalTestProcessFailure(nonpass, Some(0)) shouldBe false
+      positive.fullReport.exists(_.isRight) shouldBe true
+      unsupported.fullReport shouldBe Some(Left(InvalidReport))
+      Vector(positive, unsupported, incomplete, evidence.copy(fullReport = None)).foreach { other =>
+        confirmedFullReportFailure(other) shouldBe false
+        verifiedTestReportFailure(nonpass, other) shouldBe false
+      }
+      testReportFailure(nonpass.copy(reason = Some(InvalidReport.toString))) shouldBe None
+    }
+
+    "accept failed explicit multi-suite TestOnly evidence without inventing aggregate counts" in {
+      import SbtTestSelectionFailure.FailedTests
+      Given("a literal two-suite selection whose TestOnly invocation emits a separate report for each suite")
+      val raw = _result(SbtOperation.TestOnly)
+      val requested = TestOnlySuites(_classes)
+      val target = SbtTarget(raw.target.workspaceId, suiteClasses = Some(requested.classes))
+      val passed = "[info] FirstSpec:\n[info] Total number of tests run: 1\n" +
+        "[info] Suites: completed 1, aborted 0\n[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0\n" +
+        "[info] All tests passed.\n"
+      val canceled = "[info] SecondSpec:\n[info] - guarded case *** CANCELED ***\n[info] Total number of tests run: 1\n" +
+        "[info] Suites: completed 1, aborted 0\n[info] Tests: succeeded 1, failed 0, canceled 1, ignored 0, pending 0\n" +
+        "[info] All tests passed.\n"
+
+      When("CNCF assesses the literal selection and workflow repair checks the retained result")
+      val result = SbtTestReassessment.reassess(target, requested.classes,
+        raw.processResult.copy(stdout = _capture(passed + canceled)))
+      val facts = take(factsC(Kind.TestOnly, result))
+      val evidence = SbtCompletionEvidence(result.outcome, result.testSelection, result.testObservation,
+        None, None, None, None, None, None, None)
+      val observation = evidence.testObservation.get
+
+      Then("the typed nonpass is usable with the exact suite coverage and unavailable aggregate counts")
+      result.target.suiteClasses shouldBe Some(requested.classes)
+      evidence.outcome shouldBe SbtExecutionOutcome.TestValidationFailed(FailedTests)
+      observation.nameConfirmation shouldBe SbtSuiteNameConfirmation.Complete
+      observation.suiteNames shouldBe Vector("FirstSpec", "SecondSpec")
+      observation.testsRun shouldBe None
+      observation.succeeded shouldBe None
+      observation.failed shouldBe None
+      observation.canceled shouldBe None
+      facts.outcome shouldBe Outcome.Unverified
+      verifiedTestReportFailure(facts, evidence, Some(requested)) shouldBe true
+      verifiedTestReportFailure(facts, evidence) shouldBe false
+      verifiedTestReportFailure(facts, evidence, Some(TestOnlySuites(_classes.take(1)))) shouldBe false
+      val different = TestOnlySuites(Vector("example.FirstSpec", "example.OtherSpec"))
+      verifiedTestReportFailure(facts, evidence, Some(different)) shouldBe false
+
+      val partial = observation.copy(suiteNames = Vector("FirstSpec"), nameConfirmation = SbtSuiteNameConfirmation.Partial)
+      verifiedTestReportFailure(facts, evidence.copy(testObservation = Some(partial)), Some(requested)) shouldBe true
+      val unsuitable = Vector(
+        observation.copy(captureComplete = false),
+        observation.copy(nameConfirmation = SbtSuiteNameConfirmation.Contradictory),
+        observation.copy(testsRun = Some(2L)))
+      verifiedTestReportFailure(facts, evidence.copy(testObservation = None), Some(requested)) shouldBe false
+      unsuitable.foreach { other =>
+        verifiedTestReportFailure(facts, evidence.copy(testObservation = Some(other)), Some(requested)) shouldBe false
+      }
+    }
+
+    "distinguish known selection and report failures from an absent or incomplete execution" in {
+      import SbtTestSelectionFailure.*
+      Given("the producer report for an ordinary TestOnly selection")
+      val raw = _result(SbtOperation.TestOnly)
+      val zero = GoalPhaseStepTestReportRepairFixture.zeroTestOutput
+      val mismatch = "[info] FirstSpec:\n[info] Total number of tests run: 1\n" +
+        "[info] Suites: completed 1, aborted 0\n[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0\n" +
+        "[info] All tests passed.\n"
+      val cases = Vector(
+        (InvalidReport, _capture("[info] no complete report\n"), true),
+        (ZeroTests, _capture(zero), true),
+        (SuiteMismatch, _capture(mismatch), true),
+        (IncompleteCapture, _capture(zero).copy(truncated = true), false))
+
+      cases.foreach { (reason, capture, eligible) =>
+        When(s"CNCF assesses the $reason report fixture")
+        val result = SbtTestReassessment.reassess(raw.target, _classes, raw.processResult.copy(stdout = capture))
+        val facts = take(factsC(Kind.TestOnly, result))
+        val outcome = if (capture.truncated) SbtExecutionOutcome.Incomplete(ProcessExecutionTermination.Exited(0))
+          else result.outcome
+        val evidence = SbtCompletionEvidence(outcome, result.testSelection, result.testObservation,
+          None, None, None, None, None, None, None)
+
+        Then("only known report failures have matching typed repair evidence")
+        facts.reason shouldBe Some(reason.toString)
+        testReportFailure(facts) shouldBe Option.when(eligible)(reason)
+        verifiedTestReportFailure(facts, evidence) shouldBe eligible
+      }
+    }
+
+    "keep nonzero Test, TestOnly and ADMISSION results on process failure and require typed ADMISSION report agreement" in {
+      import SbtTestSelectionFailure.InventoryMismatch
+      Given("a Test operation with either full or ADMISSION scope and an attributable process exit")
+      val raw = _result(SbtOperation.Test)
+      val admission = raw.target.copy(testScope = SbtTestScope.Admission)
+      val target = take(WorkflowSbtCompletion.Target.fromC(admission))
+      val row = "example.FirstSpec" -> "selected case"
+      val sample = SbtCompletionEvidence(SbtExecutionOutcome.UnverifiedTests(InventoryMismatch), None, None,
+        Some(SbtAdmissionTestReport(Vector(row), Some(InventoryMismatch))), None, None, None, None, None, None)
+
+      for (selected <- Vector(raw.target, admission)) {
+        When(s"a ${selected.testScope} Test process exits nonzero")
+        val failed = take(factsC(Kind.Test, raw.copy(target = selected,
+          processResult = raw.processResult.copy(termination = ProcessExecutionTermination.Exited(1)))))
+
+        Then("the actual exit authorizes terminal process failure handling")
+        failed.outcome shouldBe Outcome.Failed
+        terminalTestProcessFailure(failed, Some(1)) shouldBe true
+        terminalTestProcessFailure(failed, None) shouldBe false
+        testReportFailure(failed) shouldBe None
+        for (termination <- Vector(ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.TerminationUnconfirmed)) {
+          When(s"a ${selected.testScope} Test process returns $termination")
+          val unresolved = take(factsC(Kind.Test, raw.copy(target = selected,
+            processResult = raw.processResult.copy(termination = termination))))
+
+          Then("neither terminal process failure nor a confirmed report failure is available")
+          terminalTestProcessFailure(unresolved, None) shouldBe false
+          testReportFailure(unresolved) shouldBe None
+        }
+      }
+      When("the unscoped Test process succeeds")
+      val full = take(factsC(Kind.Test, raw))
+
+      Then("the passing process does not enter either failure route")
+      full.outcome shouldBe Outcome.Succeeded
+      testReportFailure(full) shouldBe None
+      terminalTestProcessFailure(full, Some(0)) shouldBe false
+
+      val focused = _result(SbtOperation.TestOnly, ProcessExecutionTermination.Exited(1),
+        Some(SbtTestSelectionResult.Rejected(SbtTestSelectionFailure.FailedTests)))
+      val diagnostic = focused.copy(processResult = focused.processResult.copy(stderr = _capture("[error] assertion failed\n")))
+      When("the focused assertion failure is projected from a nonzero TestOnly exit")
+      val focusedfailure = take(factsC(Kind.TestOnly, diagnostic))
+
+      Then("the known exit uses ordinary process failure handling")
+      focusedfailure.outcome shouldBe Outcome.Failed
+      terminalTestProcessFailure(focusedfailure, Some(1)) shouldBe true
+      testReportFailure(focusedfailure) shouldBe None
+
+      When("the ADMISSION report retains a typed inventory mismatch")
+      val failed = take(WorkflowSbtCompletion.admissionFactsC(Kind.Test, target, SbtOperation.Test, sample, raw.processResult))._1
+
+      Then("the report failure depends on the same retained ADMISSION inventory")
+      testReportFailure(failed) shouldBe Some(InventoryMismatch)
+      verifiedTestReportFailure(failed, sample) shouldBe true
+      verifiedTestReportFailure(failed, sample.copy(admissionReport = None)) shouldBe false
+      verifiedTestReportFailure(failed, sample.copy(admissionReport = Some(
+        SbtAdmissionTestReport(Vector.empty, Some(InventoryMismatch))))) shouldBe false
+
+      val success = sample.copy(outcome = SbtExecutionOutcome.Succeeded,
+        admissionReport = Some(SbtAdmissionTestReport(Vector(row), None)))
+      When("the structured ADMISSION report verifies the selected case")
+      val passed = take(WorkflowSbtCompletion.admissionFactsC(Kind.Test, target, SbtOperation.Test, success, raw.processResult))._1
+
+      Then("the successful selection does not enter either failure route")
+      passed.outcome shouldBe Outcome.Succeeded
+      testReportFailure(passed) shouldBe None
+      terminalTestProcessFailure(passed, Some(0)) shouldBe false
+    }
+
     "resume a known terminal FixCheck failure without refunding the reserved repair" in {
       import GoalPhaseNativeValidation.{Check, Payload}
       import GoalPhaseOrderedProgression as O
