@@ -265,6 +265,138 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
       c.findingInventory(Vector(original.copy(severity = None))).findings.head.occurrences.head.incomplete shouldBe true
       c.findingInventory(Vector(original, original)).findings.head.occurrences.head.variants.size shouldBe 1
     }
+    "classify bound findings conservatively and retain prerequisite blockers" in {
+      val c = WorkflowDevelopmentController
+      val candidate = c.Candidate("head", "tree")
+      def key(s: String) = c.FindingKey("owner", "session", s)
+      def occurrence(s: String) = c.OccurrenceKey("report", "1", s, None, Some("attempt"))
+      def evidence(s: String, dependencies: Vector[c.FindingKey] = Vector.empty) =
+        c.FindingEvidence(Some(key(s)), occurrence(s), Some(candidate), Some("plan"), Some("major"),
+          Vector("source:" + s), Vector.empty, dependencies)
+      val missing = key("missing")
+      val entries = Vector(evidence("a", Vector(key("b"), key("c"))),
+        evidence("b", Vector(key("d"))), evidence("c", Vector(key("d"))),
+        evidence("d", Vector(key("a"), missing)), evidence("h"), evidence("f"), evidence("s"),
+        evidence("u"), evidence("cycle", Vector(key("cycle"))))
+      def ground(s: String, kind: c.GroundKind) =
+        c.Ground(key(s), occurrence(s), candidate, "plan", "source:" + s, kind)
+      val grounds = Vector(ground("a", c.GroundKind.Correctness), ground("b", c.GroundKind.Maintenance),
+        ground("h", c.GroundKind.Maintenance), ground("f", c.GroundKind.Enhancement),
+        ground("s", c.GroundKind.Stabilization), ground("cycle", c.GroundKind.Maintenance))
+      val active = entries.map(_.occurrence).toSet
+      val checks = Vector(c.RequiredObservation("required", "unsatisfied", Some("receipt")))
+      def assess(values: Vector[c.FindingEvidence], gs: Vector[c.Ground]) =
+        c.assessFindings(c.findingInventory(values), candidate, "plan", active, gs, checks)
+      val result = assess(entries, grounds)
+      assess(entries.reverse ++ entries, grounds.reverse) shouldBe result
+      val proposals = result.proposals.map(x => x.key -> x).toMap
+      Vector("a", "b", "c", "d").foreach(s => proposals(key(s)).disposition shouldBe c.Disposition.CURRENT)
+      proposals(key("a")).blockers shouldBe Vector(missing)
+      proposals(key("a")).requiredBy shouldBe Vector(key("a"))
+      result.missingEdges shouldBe Vector(c.MissingEdge(key("d"), missing))
+      proposals(key("h")).disposition shouldBe c.Disposition.HYGIENE
+      proposals(key("f")).disposition shouldBe c.Disposition.FUTURE_ENHANCEMENT
+      proposals(key("s")).disposition shouldBe c.Disposition.STABILIZATION
+      proposals(key("u")).disposition shouldBe c.Disposition.UNDECIDED
+      proposals(key("cycle")).disposition shouldBe c.Disposition.UNDECIDED
+      result.requiredChecks shouldBe checks
+      result.proposals.forall(!_.approved) shouldBe true
+      val stale = c.assessFindings(c.findingInventory(entries), candidate.copy(tree = "other"), "plan", active, grounds, checks)
+      stale.proposals.forall(_.disposition == c.Disposition.UNDECIDED) shouldBe true
+      val conflicting = assess(entries :+ entries.find(_.key.contains(key("h"))).get.copy(severity = Some("minor")), grounds)
+      conflicting.proposals.find(_.key == key("h")).get.disposition shouldBe c.Disposition.UNDECIDED
+    }
+    "retain missing active occurrence bindings without inventing findings" in {
+      val c = WorkflowDevelopmentController
+      val candidate = c.Candidate("head", "tree")
+      def loc(s: String) = c.OccurrenceKey("report", "1", s, None, None)
+      val key = c.FindingKey("owner", "session", "known")
+      val known = c.FindingEvidence(Some(key), loc("known"), Some(candidate), Some("plan"), Some("major"),
+        Vector("source:known"), Vector.empty, Vector.empty)
+      val unidentified = known.copy(key = None, occurrence = loc("unidentified"))
+      val inventory = c.findingInventory(Vector(known, unidentified))
+      val ground = c.Ground(key, loc("known"), candidate, "plan", "source:known", c.GroundKind.Maintenance)
+      val active = Set(loc("known"), loc("unidentified"), loc("missing-z"), loc("missing-a"))
+      val result = c.assessFindings(inventory, candidate, "plan", active, Vector(ground), Vector.empty)
+      result.missingActiveOccurrences shouldBe Vector(loc("missing-a"), loc("missing-z"))
+      result.decisionReasons should contain ("active occurrence evidence unavailable")
+      result.proposals.map(_.key) shouldBe Vector(key)
+      result.proposals.head.disposition shouldBe c.Disposition.HYGIENE
+      result.unidentified.map(_.key) shouldBe Vector(loc("unidentified"))
+      val inactive = c.assessFindings(inventory, candidate, "plan", Set.empty, Vector(ground), Vector.empty)
+      inactive.missingActiveOccurrences shouldBe empty
+      inactive.decisionReasons should not contain "active occurrence evidence unavailable"
+      inactive.proposals shouldBe empty
+      inactive.unidentified shouldBe empty
+    }
+    "project authenticated acceptance and checks from the saved plan without changing admission" in {
+      val c = WorkflowDevelopmentController
+      val r = GoalPhaseRuntimeRepairControl
+      val b = GoalPhaseAcceptanceBoundary
+      val o = GoalPhaseOrderedProgression
+      val conditions = Vector(
+        b.EffectiveCondition("all-required", "all", true, "all", "adopted"),
+        b.EffectiveCondition("step-required", "step", true, "step", "adopted"),
+        b.EffectiveCondition("phase-required", "phase", true, "phase", "adopted"),
+        b.EffectiveCondition("step-optional", "step", false, "optional", "adopted"))
+      val plan = o.Plan("plan", "saved-revision", "phase", "repo",
+        Vector(o.Step("S1", "purpose", Vector("src/A.scala"), Vector.empty, Vector("compile"))),
+        Vector("compile"), repairLimit = 2,
+        effectiveAcceptance = Some(b.Effective(Some("usage contract"), conditions)))
+      val candidate = c.Candidate("head", "tree")
+      val inventory = c.findingInventory(Vector.empty)
+      val report = b.Report(Vector(b.Observation("all-required", "satisfied", "observed"),
+        b.Observation("step-required", "not-evaluated", "pending"),
+        b.Observation("step-optional", "satisfied", "optional")), Vector.empty)
+      val evidence = r.AcceptanceEvidence(candidate, plan.revision, "acceptance-receipt", report)
+      val check = r.RequiredCheckEvidence(candidate, plan.revision, "compile", "unsatisfied", "compile-receipt")
+      val actual = r.assessFindingsC(plan, "ImplementStep", inventory, candidate, Set.empty, Vector.empty,
+        Some(evidence), Vector(check)).toOption.get
+      actual.usage shouldBe Some("usage contract")
+      actual.requiredChecks shouldBe Vector(
+        c.RequiredObservation("compile", "unsatisfied", Some("compile-receipt"), "check"),
+        c.RequiredObservation("all-required", "satisfied", Some("acceptance-receipt")),
+        c.RequiredObservation("step-required", "not-evaluated", Some("acceptance-receipt")))
+      val absent = r.assessFindingsC(plan, "ReviewPhase", inventory, candidate, Set.empty, Vector.empty,
+        None).toOption.get
+      absent.requiredChecks.map(_.identity).toSet shouldBe Set("all-required", "phase-required")
+      absent.requiredChecks.forall(_.status == "not-evaluated") shouldBe true
+      val stale = r.assessFindingsC(plan, "ImplementStep", inventory, candidate, Set.empty, Vector.empty,
+        Some(evidence.copy(planRevision = "old")), Vector(check.copy(candidate = candidate.copy(tree = "old"))))
+        .toOption.get
+      stale.requiredChecks.forall(_.status == "not-evaluated") shouldBe true
+      val completed = GoalPhaseNativeWork.Result("completed", "done", Vector.empty, acceptance = Some(report))
+      b.admitC(plan, "ImplementStep", completed).isSuccess shouldBe false
+      val missingReport = completed.copy(acceptance = None)
+      b.admitC(plan, "ImplementStep", missingReport).isSuccess shouldBe false
+    }
+    "keep mandatory grounds, disputed edges and unidentified occurrences visible" in {
+      val c = WorkflowDevelopmentController
+      val candidate = c.Candidate("head", "tree")
+      def key(s: String) = c.FindingKey("owner", "session", s)
+      def loc(s: String) = c.OccurrenceKey("review", "1", s, None, None)
+      def finding(s: String, dependencies: Vector[c.FindingKey] = Vector.empty) =
+        c.FindingEvidence(Some(key(s)), loc(s), Some(candidate), Some("plan"), Some("major"),
+          Vector("source:" + s), Vector.empty, dependencies)
+      def ground(s: String, k: c.GroundKind) = c.Ground(key(s), loc(s), candidate, "plan", "source:" + s, k)
+      val base = Vector(finding("security"), finding("usage"), finding("failure"),
+        finding("target"), finding("disputed", Vector(key("target"))),
+        finding("disputed"), finding("history"))
+      val unidentified = finding("unknown").copy(key = None)
+      val active = (base.filterNot(_.key.contains(key("history"))) :+ unidentified).map(_.occurrence).toSet
+      val grounds = Vector(ground("security", c.GroundKind.Security), ground("usage", c.GroundKind.UsageContract),
+        ground("failure", c.GroundKind.RequiredFailure), ground("security", c.GroundKind.Maintenance),
+        ground("usage", c.GroundKind.Enhancement), ground("failure", c.GroundKind.Stabilization),
+        ground("disputed", c.GroundKind.Maintenance), ground("target", c.GroundKind.Maintenance))
+      val assessment = c.assessFindings(c.findingInventory(base :+ unidentified), candidate, "plan", active, grounds, Vector.empty)
+      val result = assessment.proposals.map(p => p.key -> p).toMap
+      Vector("security", "usage", "failure").foreach(s => result(key(s)).disposition shouldBe c.Disposition.CURRENT)
+      result(key("disputed")).disposition shouldBe c.Disposition.UNDECIDED
+      assessment.disputedEdges shouldBe Vector(c.MissingEdge(key("disputed"), key("target")))
+      assessment.unidentified.size shouldBe 1
+      result.contains(key("history")) shouldBe false
+      assessment.decisionReasons should contain ("active finding identity unavailable")
+    }
     "expose conflicting owner assignments to the same original locator" in {
       val c = WorkflowDevelopmentController
       val a = c.FindingKey("GoalPhase", "session", "issue-1")

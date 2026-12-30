@@ -143,6 +143,129 @@ private[smworkflow] object WorkflowDevelopmentController {
     FindingInventory(findings, occurrences(unidentified), missing, cycles, closure)
   }
 
+  /** A proposal is advisory: the owner still authenticates evidence and owns closure. */
+  enum Disposition { case CURRENT, HYGIENE, FUTURE_ENHANCEMENT, STABILIZATION, UNDECIDED }
+  enum GroundKind { case Correctness, Security, UsageContract, RequiredFailure, Maintenance, Enhancement, Stabilization }
+  final case class Ground(key: FindingKey, occurrence: OccurrenceKey, candidate: Candidate,
+    planRevision: String, sourceRef: String, kind: GroundKind, owner: Option[String] = None)
+  final case class RequiredObservation(identity: String, status: String, reference: Option[String], scope: String = "condition")
+  final case class MissingEdge(from: FindingKey, to: FindingKey)
+  final case class Proposal(key: FindingKey, disposition: Disposition, rationale: Vector[String],
+    risk: String, confidence: String, sourceRefs: Vector[String], prerequisites: Vector[FindingKey],
+    blockers: Vector[FindingKey], requiredBy: Vector[FindingKey], owner: Option[String], approved: Boolean = false)
+  final case class Assessment(proposals: Vector[Proposal], missingEdges: Vector[MissingEdge],
+    requiredChecks: Vector[RequiredObservation], unidentified: Vector[FindingOccurrence],
+    decisionReasons: Vector[String], usage: Option[String] = None, disputedEdges: Vector[MissingEdge] = Vector.empty,
+    missingActiveOccurrences: Vector[OccurrenceKey] = Vector.empty)
+
+  /** Only occurrences explicitly selected by an owner for this candidate are active.
+    * Historical variants stay in the inventory and do not create current edges. */
+  def assessFindings(inventory: FindingInventory, candidate: Candidate, planRevision: String,
+    active: Set[OccurrenceKey], grounds: Vector[Ground], required: Vector[RequiredObservation]): Assessment = {
+    val activeOccurrences = inventory.findings.map { f =>
+      f.key -> f.occurrences.filter(o => active(o.key))
+    }.toMap
+    def matching(e: FindingEvidence): Boolean = valid(candidate) && text(planRevision) &&
+      e.candidate.contains(candidate) && e.planRevision.contains(planRevision)
+    val selected = activeOccurrences.map { case (k, os) => k -> os.flatMap(_.variants.filter(matching)) }
+    def established(o: FindingOccurrence): Set[FindingKey] = {
+      val matchingVariants = o.variants.filter(matching)
+      if (matchingVariants.isEmpty || o.conflictingIdentities.nonEmpty || o.variants.exists(e => !matching(e))) Set.empty
+      else matchingVariants.map(_.dependencies.toSet).reduce(_ intersect _)
+    }
+    val edges = activeOccurrences.map { case (k, os) =>
+      k -> os.flatMap(o => established(o)).distinct.sortBy(findingKeySort)
+    }
+    val disputed = activeOccurrences.toVector.flatMap { case (from, os) =>
+      os.flatMap { o =>
+        val possible = o.variants.filter(matching).flatMap(_.dependencies).toSet
+        (possible -- established(o)).toVector.map(to => MissingEdge(from, to))
+      }
+    }.distinct.sortBy(e => (findingKeySort(e.from), findingKeySort(e.to)))
+    val activeKeys = selected.collect { case (k, es) if es.nonEmpty => k }.toSet
+    val missing = edges.toVector.flatMap { case (from, targets) =>
+      targets.filterNot(activeKeys).map(to => MissingEdge(from, to))
+    }.distinct.sortBy(e => (findingKeySort(e.from), findingKeySort(e.to)))
+    def reachable(start: FindingKey): Set[FindingKey] = {
+      def loop(todo: List[FindingKey], seen: Set[FindingKey]): Set[FindingKey] = todo match {
+        case Nil => seen
+        case head :: tail if seen(head) => loop(tail, seen)
+        case head :: tail => loop(edges.getOrElse(head, Vector.empty).filter(activeKeys).toList ::: tail, seen + head)
+      }
+      loop(List(start), Set.empty)
+    }
+    val closures = activeKeys.map(k => k -> reachable(k)).toMap
+    val validGrounds = grounds.filter { g =>
+      g != null && active(g.occurrence) && g.candidate == candidate && g.planRevision == planRevision &&
+        text(g.sourceRef) && g.kind != null && selected.getOrElse(g.key, Vector.empty).exists(e =>
+          e.occurrence == g.occurrence && e.sourceRefs.contains(g.sourceRef))
+    }
+    val mandatoryKinds = Set(GroundKind.Correctness, GroundKind.Security, GroundKind.UsageContract, GroundKind.RequiredFailure)
+    val seeds = validGrounds.filter(g => mandatoryKinds(g.kind)).map(_.key).distinct.sortBy(findingKeySort)
+    val currentBy = activeKeys.toVector.map(k => k -> seeds.filter(seed => closures(seed)(k))).toMap
+    val proposals = inventory.findings.filter(f => activeOccurrences(f.key).nonEmpty).map { f =>
+      val os = activeOccurrences(f.key)
+      val es = selected(f.key)
+      val gs = validGrounds.filter(_.key == f.key)
+      val reach = if (activeKeys(f.key)) closures(f.key) else Set.empty[FindingKey]
+      val missingTargets = missing.filter(e => reach(e.from)).map(_.to).distinct.sortBy(findingKeySort)
+      def incomplete(k: FindingKey): Boolean = {
+        val occurrences = activeOccurrences(k)
+        occurrences.isEmpty || selected(k).isEmpty || occurrences.exists(o =>
+          o.incomplete || o.variants.exists(e => !matching(e)))
+      }
+      val unresolvedPrerequisite = reach.exists { k =>
+        k != f.key && currentBy.getOrElse(k, Vector.empty).isEmpty &&
+          validGrounds.filter(_.key == k).map(_.kind).distinct.size != 1
+      }
+      val uncertain = os.isEmpty || es.isEmpty || missingTargets.nonEmpty ||
+        reach.exists(incomplete) || unresolvedPrerequisite || disputed.exists(e => reach(e.from))
+      val cyclic = reach.exists(k => edges.getOrElse(k, Vector.empty).contains(k) ||
+        edges.getOrElse(k, Vector.empty).exists(n => activeKeys(n) && closures(n)(k)))
+      val requiredBy = currentBy.getOrElse(f.key, Vector.empty)
+      val optional = gs.map(_.kind).filterNot(mandatoryKinds).distinct
+      val disposition = if (requiredBy.nonEmpty) Disposition.CURRENT
+        else if (uncertain || cyclic || optional.size != 1) Disposition.UNDECIDED
+        else optional.head match {
+          case GroundKind.Maintenance => Disposition.HYGIENE
+          case GroundKind.Enhancement => Disposition.FUTURE_ENHANCEMENT
+          case GroundKind.Stabilization => Disposition.STABILIZATION
+          case _ => Disposition.UNDECIDED
+        }
+      val reasons = Vector(
+        Option.when(requiredBy.nonEmpty)("required obligation or established prerequisite"),
+        Option.when(uncertain)("incomplete, stale, conflicting or missing prerequisite evidence"),
+        Option.when(cyclic && requiredBy.isEmpty)("unanchored dependency cycle"),
+        Option.when(requiredBy.isEmpty && optional.size != 1)("optional ground absent or conflicting"),
+        Option.when(requiredBy.isEmpty && optional.size == 1 && !uncertain && !cyclic)("owner-supplied " + optional.head.toString + " ground")
+      ).flatten
+      val owners = gs.flatMap(_.owner).filter(text).distinct.sorted
+      Proposal(f.key, disposition, reasons, if (disposition == Disposition.UNDECIDED || uncertain) "unresolved" else "assessed",
+        if (uncertain || disposition == Disposition.UNDECIDED) "uncertain" else "evidenced",
+        es.flatMap(_.sourceRefs).distinct.sorted, (reach - f.key).toVector.sortBy(findingKeySort),
+        missingTargets, requiredBy, Option.when(owners.size == 1)(owners.head))
+    }
+    val checks = required.map { value =>
+      if (value.reference.exists(text) && Set("satisfied", "unsatisfied", "not-evaluated")(value.status)) value
+      else value.copy(status = "not-evaluated", reference = None)
+    }.distinct.sortBy(x => (x.scope, x.identity, x.status, x.reference.getOrElse("")))
+    val unidentified = inventory.unidentified.filter(o => active(o.key))
+    val knownOccurrences = inventory.findings.flatMap(_.occurrences.map(_.key)).toSet ++
+      inventory.unidentified.map(_.key)
+    val missingActiveOccurrences = (active -- knownOccurrences).toVector.sortBy(occurrenceSort)
+    val reasons = Vector(
+      Option.when(!valid(candidate) || !text(planRevision))("candidate or plan binding unavailable"),
+      Option.when(unidentified.nonEmpty)("active finding identity unavailable"),
+      Option.when(missingActiveOccurrences.nonEmpty)("active occurrence evidence unavailable"),
+      Option.when(checks.exists(_.status != "satisfied"))("required check failed or unevaluated"),
+      Option.when(proposals.exists(_.disposition == Disposition.UNDECIDED))("finding disposition requires decision"),
+      Option.when(missing.nonEmpty)("prerequisite evidence missing"),
+      Option.when(disputed.nonEmpty)("prerequisite edges disputed")
+    ).flatten
+    Assessment(proposals, missing, checks, unidentified, reasons, disputedEdges = disputed,
+      missingActiveOccurrences = missingActiveOccurrences)
+  }
+
   final case class RepairCounts(automatic: Int, ordinary: Int)
 
   /** Calculate the next window after the owner has authenticated a distinct

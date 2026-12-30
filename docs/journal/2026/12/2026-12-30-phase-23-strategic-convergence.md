@@ -429,3 +429,10 @@ repeated projection, ancillary separation and check-bound sidecar locators.
 Full installed ordinary Submit plus two-reconstruction traces, actual tool
 sidecar round trips and other public entry-point scenarios remain for S10. The previously retained 508
 validation cases remain evidence for their original candidate only.
+
+
+### S03 authored proposal (validation pending)
+
+Added a pure, owner-supplied candidate/plan/occurrence-bound disposition assessment and a saved acceptance boundary projection. Required conditions without satisfied observations remain explicit; proposed classifications do not authorize transfers or closure. Active prerequisites, missing edges, cycles and conflicting evidence remain visible. The authored focused regression covers all five dispositions, a diamond with an anchored cycle and missing edge, an unanchored self-cycle, stale candidate, conflicting evidence, replay and input permutation. These are authored cases, not observed passing checks. Compile and test-admission remain to be run on the actual candidate. Existing producers must supply authenticated grounds and active occurrences; absent bindings remain undecided. Further owner-level and installed-operation qualification belongs to later steps.
+
+S03 continuation adds an owner-authenticated acceptance/check evidence boundary tied to the saved Plan revision, candidate and receipt; missing or stale references remain not evaluated. The pure assessment excludes historical-only occurrences from current proposals, retains disputed edges separately and propagates only established edges. Authored regressions now include scoped required/optional conditions and Usage, rejection of incomplete acceptance, all mandatory ground types, unidentified evidence and disputed prerequisites. These assertions remain unexecuted. The callable boundary has no production grounds activation in this Step; later owner integration and installed qualification remain outstanding.
