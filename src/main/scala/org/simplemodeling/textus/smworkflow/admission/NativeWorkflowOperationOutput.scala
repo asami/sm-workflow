@@ -150,7 +150,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
     context <- NativeHumanDecisionContext.goalC(core, question)
     choices <- GoalPhaseOrderedHumanDecision.issuedChoicesC(question)
     reason = if (choices.contains(GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice))
-      GoalPhaseOrderedHumanDecision.stepEvidenceNotice(value) else value.reason
+      GoalPhaseOrderedHumanDecision.stepEvidenceNotice(value)
+      else GoalPhaseOrderedHumanDecision.inventoryRevisionNotice(value).getOrElse(value.reason)
     _ <- if (value != null && value.work != null && value.result != null && value.work.completed != null &&
         value.work.review != null && value.work.decisionContext != null && value.work.repairDirective != null &&
         value.work.checkFailure != null) Consequence.unit

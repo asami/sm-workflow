@@ -354,6 +354,22 @@ produce a question or a consent claim.
 The additional PhaseReview corrective-Step question requires absent selected
 documents; it never changes the existing document-backed current-Step route.
 
+A current-Step proposal that appends only literal owned paths may retain the
+adopted revision in its raw Plan. The runtime derives the effective revision
+from the adopted revision and the actual Session and Decision revision. The
+requesting result and the question's captured proposal retain the worker's
+exact proposal identity, proposal revision, and raw Plan. The effective Plan
+retains the adopted acceptance and supplies the fresh revision for eligibility,
+lookup, and adoption. Reopening the question reuses that binding. The same
+proposal with the assigned effective revision describes the same target.
+
+A mixed issue report keeps the original decision route and every disposition.
+A normalized inventory question offers rejection, deferral, and cancellation.
+Adoption uses the existing remaining-Plan operation with its required explicit
+authority and finite candidate coverage. Revision assignment does not approve
+the edits, mark issues resolved, or turn a past candidate's checks into evidence
+for a changed candidate.
+
 Advance, retained readback and Human completion load the actual issued question
 before preparing their state. Existing questions validate and consume their
 saved Captured input and its raw-proposal relationship to the actual requesting
@@ -485,8 +501,9 @@ actual controller Plan, while saved effective acceptance is retained as before.
 Explicit classification changes are never overwritten. Structural capture
 validation permits only that omission relationship; source-paired scope validation
 recomputes it against the saved predecessor and requires exact equality with the
-captured Plan. The final strict inventory delta comparison is unchanged. Other
-revision scopes still require complete raw/captured equality. Decoding alone
+captured Plan. The final strict inventory delta comparison is unchanged. The
+current-Step revision binding described above changes only the effective
+revision. All other captures keep the same raw Plan values. Decoding alone
 supplies neither source provenance nor authority.
 
 ## Automatic E4 and explicit document-stage driver

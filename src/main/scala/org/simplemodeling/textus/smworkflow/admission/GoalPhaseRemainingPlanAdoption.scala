@@ -210,7 +210,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     _ <- authority match {
       case Some(value) => for {
         _ <- if (source.result.result.value.dependencyProposal.isEmpty &&
-          source.result.result.value.planRevision.contains(actual.captured.proposal)) Consequence.unit
+          source.result.result.value.planRevision.contains(actual.captured.proposal) &&
+          _inventory_authority_eligible(source, actual.captured)) Consequence.unit
           else F.invalid("Retained authority may supersede only its actual inventory-only Plan question; an uncovered business decision remains Human-owned")
         _ <- GoalPhaseInventoryAuthority.coversC(value, actual,
           core.component.get.core.instanceId.canonicalKey, source.session.participantIdentity)
@@ -316,8 +317,14 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         _ <- payload.inventoryAuthority.fold(Consequence.unit)(value => GoalPhaseInventoryAuthority.coversC(value,
           target, target.currentInventory.map(_.componentInstance).getOrElse(""), payload.participant))
         _ <- if (payload.inventoryAuthority.isEmpty || (source.result.result.value.dependencyProposal.isEmpty &&
-          source.result.result.value.planRevision.contains(target.captured.proposal))) Consequence.unit
+          source.result.result.value.planRevision.contains(target.captured.proposal) &&
+          _inventory_authority_eligible(source, target.captured))) Consequence.unit
           else F.invalid("Retained authority cannot supersede a genuine uncovered decision")
+        _ <- if (target.captured.inventoryRevisionSource.isEmpty) Consequence.unit else for {
+          selected <- resolveRetainedInventoryC(source, target.captured.proposal)
+          _ <- if (selected.contains(target.captured)) Consequence.unit
+            else F.invalid("retained inventory crosses its source-assigned Plan")
+        } yield ()
         _ <- validateDocumentsC(source.controller, target.captured, source.documents)
         _ <- if (target.currentInventory.isEmpty || target.captured.documents == source.documents) Consequence.unit
           else F.invalid("Current inventory adoption cannot revise document acceptance")
@@ -359,11 +366,24 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     paths <- O.currentInventoryPathsC(source.controller.plan, captured, source.controller.step.identity)
   } yield paths
 
+  private[admission] def resolveRetainedInventoryC(source: H.Source, proposal: R.Proposal): Consequence[Option[R.Captured]] =
+    R.captureRetainedInventoryC(source.controller, source.input, source.result.result.value, proposal, source.documents).flatMap {
+      case Some(captured) => R.validateInventoryFrontierC(captured, source.from.identity.value,
+        source.from.revision.value.toString, source.reopenedPlanning.flatMap(_.planRevision)).map(_ => Some(captured))
+      case None => Consequence.success(None)
+    }
+
+  private def _inventory_authority_eligible(source: H.Source, captured: R.Captured): Boolean =
+    captured.inventoryRevisionSource.isEmpty ||
+      GoalPhaseCurrentInventoryContinuation.pureProposal(source.controller, source.input, source.result.result.value)
+
   private def _target_c(source: H.Source, d: F.Declaration, core: ActionCall.Core, raw: Record): Consequence[Target] = for {
     pending <- _pending_c(source)
     proposal <- R.fromPublicProposalC(Some(raw)).flatMap(_.map(Consequence.success).getOrElse(F.invalid("remaining Plan proposal is absent")))
+    retained <- resolveRetainedInventoryC(source, proposal)
     inventorychange = proposal.plan.steps.map(_.ownedPaths) != source.controller.plan.steps.map(_.ownedPaths)
-    plan <- if (inventorychange)
+    plan <- if (retained.nonEmpty) Consequence.success(retained.get.plan)
+    else if (inventorychange)
       Consequence.success(proposal.plan.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance))
     else if (source.controller.decisionSource.contains(O.Stage.Review)) for {
       condition <- O.reviewRepairConditionC(source.controller.plan, proposal.plan)
@@ -378,11 +398,12 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     else source.documents match {
       case None => Consequence.success(Option.empty[D.Bound])
       case Some(previous) => D.loadForCallC(previous.source, core).flatMap { imported =>
-        if (imported.plan == proposal.plan) Consequence.success(Some(D.Bound(previous.source, imported.bindings, imported.items)))
+        if (imported.plan == retained.map(_.proposal.plan).getOrElse(proposal.plan))
+          Consequence.success(Some(D.Bound(previous.source, imported.bindings, imported.items)))
         else F.invalid("remaining Plan proposal differs from the actual selected document Plan")
       }
     }
-    captured = R.Captured(proposal, plan, documents)
+    captured = retained.fold(R.Captured(proposal, plan, documents))(_.copy(documents = documents))
     _ <- validateDocumentsC(source.controller, captured, source.documents)
     review <- if (inventorychange) Consequence.success(Option.empty[ReviewRepairTarget]) else _review_target_c(source, plan)
     inventory <- if (!inventorychange)
@@ -535,7 +556,12 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       added <- O.currentInventoryPathsC(target.plan, target.captured.plan, inventory.stepIdentity)
       _ <- if (added == inventory.appendedPaths) Consequence.unit
         else F.invalid("Current inventory target differs from its exact literal Plan append")
+      _ <- if (target.captured.inventoryRevisionSource.isEmpty) Consequence.unit
+        else R.validateCapturedScopeC(target.plan, target.completed.size, target.captured)
     } yield () }
+    _ <- if (target.captured.inventoryRevisionSource.forall(source => target.currentInventory.nonEmpty &&
+        source.sessionId == target.sessionId)) Consequence.unit
+      else F.invalid("current inventory revision differs from the target Session or inventory scope")
     _ <- target.reviewRepair.fold(Consequence.unit) { review => for {
       condition <- O.reviewRepairConditionC(target.plan, target.captured.proposal.plan)
       _ <- if (condition.identity == review.conditionIdentity) Consequence.unit

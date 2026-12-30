@@ -42,6 +42,12 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
   private val _hold_choices = Vector("ContinueRepairs", holdRepairChoice, "Defer", "Cancel")
   private val _stopped_choices = Vector("Defer", "Cancel")
   private val _revision_choices = Vector("AdoptPlanRevision", "RejectPlanRevision", "Defer", "Cancel")
+  private val _inventory_revision_choices = Vector("RejectPlanRevision", "Defer", "Cancel")
+  private val _inventory_revision_notice = "Use describeGoalPhaseRemainingPlan and adoptGoalPhaseRemainingPlan for the saved current Step inventory. " +
+    "The exact additional paths require the existing candidate registration and independent direction. " +
+    "RejectPlanRevision keeps the original Plan. Every reported issue and its verification obligation remain."
+  private[admission] def inventoryRevisionNotice(input: Input): Option[String] =
+    Option.when(input.planRevision.exists(_.inventoryRevisionSource.nonEmpty))(_inventory_revision_notice)
   private val _dependency_choices = Vector("ApproveDependencyScope", "RejectDependencyScope", "Defer", "Cancel")
   def choicesFor(controller: O.State): Vector[String] =
     if (controller.pendingRepair.nonEmpty) _repair_choices
@@ -55,6 +61,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     else if (input.sourceHistoryRecovery.nonEmpty) GoalPhaseSourceHistoryRecovery.choices
     else if (input.dependencyDelivery.nonEmpty) _delivery_choices(input.dependencyDelivery.get)
     else if (input.result.dependencyProposal.nonEmpty) _dependency_choices
+    else if (input.planRevision.exists(_.inventoryRevisionSource.nonEmpty)) _inventory_revision_choices
     else if (input.planRevision.nonEmpty) _revision_choices
     else if (controller.canHoldPhaseRepair && input.work.kind == "ReviewPhase" && input.result.outcome == "repair" &&
         input.work.candidate == controller.candidate && input.work.checksReceipt == controller.checksReceipt &&
@@ -79,6 +86,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         admitted <- Either.cond(if (input.developmentReconstruction.nonEmpty) values == X.choicesFor(input.developmentReconstruction.get)
           else if (input.sourceHistoryRecovery.nonEmpty) values == GoalPhaseSourceHistoryRecovery.choices
           else if (input.dependencyDelivery.nonEmpty) values == _delivery_choices(input.dependencyDelivery.get)
+          else if (input.planRevision.exists(_.inventoryRevisionSource.nonEmpty)) values == _inventory_revision_choices
           else values == _ordinary_choices || values == _repair_choices || values == _stopped_choices ||
             values == _revision_choices || values == _dependency_choices ||
             (values == _step_evidence_choices && GoalPhaseFixIssues.stepEvidenceGaps(input.work, input.result).nonEmpty) ||
@@ -262,6 +270,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         "ordered Decision capture differs from its requesting proposal")
       _ <- Either.cond(captured.forall(selected => R.validateCapturedScopeC(work.selectedPlan,
         work.completed.size, selected).isSuccess), (), "ordered Decision capture crosses its saved scope")
+      _ <- Either.cond(captured.forall(R.validateRetainedInventoryC(work, result, _).isSuccess), (),
+        "ordered Decision inventory revision crosses its actual requesting work")
       _ <- captured.filter(_.revisionScope.contains(R.remainingPurposeScope)).fold[Either[String, Unit]](Right(())) { selected =>
         val cursor = work.completed.size
         Either.cond(Set("ImplementStep", "RepairStep")(work.kind) && result.outcome == "decision-needed" &&
@@ -525,6 +535,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         else if (input.sourceHistoryRecovery.nonEmpty) GoalPhaseSourceHistoryRecovery.message
         else if (input.dependencyDelivery.nonEmpty) "Choose the delivery route for this exact bounded dependency proposal"
         else if (input.result.dependencyProposal.nonEmpty) "Answer only the saved exact bounded dependency scope proposal"
+        else if (input.planRevision.exists(_.inventoryRevisionSource.nonEmpty)) _inventory_revision_notice
         else if (input.planRevision.exists(_.revisionScope.contains(R.phaseAcceptanceDeferralScope))) _phase_acceptance_deferral_notice(input)
         else if (input.planRevision.exists(_.revisionScope.contains(R.remainingPurposeScope))) _remaining_purpose_notice(input)
         else if (input.planRevision.nonEmpty) "Answer only the saved complete bounded Plan revision proposal"
@@ -557,6 +568,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
             "Select an available route for this exact dependency. The worktree default is for display. Existing owner, source, effect and acceptance authorities still apply."
           else if (input.result.dependencyProposal.nonEmpty)
             "ApproveDependencyScope selects only this exact proposed linked work unit, its acceptance and dependent work. RejectDependencyScope rejects that proposal. Both resume the same semantic frontier with the actual answer reference; all effect, target and acceptance authorities still apply. Review remains read-only and neither direction executes dependency work."
+          else if (input.planRevision.exists(_.inventoryRevisionSource.nonEmpty)) _inventory_revision_notice
           else if (input.planRevision.exists(_.revisionScope.contains(R.phaseAcceptanceDeferralScope)))
             _phase_acceptance_deferral_notice(input) + " AdoptPlanRevision selects only this exact saved deferral. RejectPlanRevision retains the original Plan. Defer and Cancel keep the decision paused."
           else if (input.planRevision.exists(_.revisionScope.contains(R.remainingPurposeScope)))
@@ -625,10 +637,18 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
             case None => Consequence.success(Option.empty[R.Captured])
             case Some(proposal) => for {
               _ <- admitRevisionSourceC(source.controller, source.input.kind, source.result.result.value, source.documents)
-              captured <- source.documents match {
-                case None => R.captureSemanticProposalC(source.controller, proposal, d.projectAcceptance,
+              retained <- R.captureRetainedInventoryC(source.controller, source.input, source.result.result.value, proposal, source.documents)
+              captured <- (retained, source.documents) match {
+                case (Some(value), None) => Consequence.success(value)
+                case (Some(value), Some(previous)) => for {
+                  imported <- GoalPhaseDocumentSource.loadForCallC(previous.source, core)
+                  _ <- if (imported.plan == proposal.plan &&
+                    previous == GoalPhaseDocumentSource.Bound(previous.source, imported.bindings, imported.items)) Consequence.unit
+                    else F.invalid("current inventory differs from its exact raw Plan or previous document acceptance")
+                } yield value
+                case (None, None) => R.captureSemanticProposalC(source.controller, proposal, d.projectAcceptance,
                   predecessors = source.deferralPredecessorsC)
-                case Some(previous) => for {
+                case (None, Some(previous)) => for {
                   imported <- GoalPhaseDocumentSource.loadForCallC(previous.source, core)
                   captured <- R.captureDocumentsC(source.controller, proposal, d.projectAcceptance, previous, imported)
                 } yield captured
@@ -682,6 +702,9 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       _ <- input.planRevision.fold(Consequence.unit) { captured => for {
         _ <- admitRevisionSourceC(source.controller, source.input.kind, input.result, source.documents)
         _ <- R.validateDocumentsC(source.controller, captured, source.documents)
+        _ <- R.validateRetainedInventoryC(source.input, input.result, captured)
+        _ <- R.validateInventoryFrontierC(captured, source.from.identity.value,
+          source.from.revision.value.toString, source.reopenedPlanning.flatMap(_.planRevision))
         _ <- R.validatePhaseAcceptanceDeferralSourceC(input.work, input.result, captured)
         // Saved questions consume their own acceptance selection, never later host defaults/check policy.
         _ <- R.eligibleC(source.controller, captured, source.deferralPredecessorsC)

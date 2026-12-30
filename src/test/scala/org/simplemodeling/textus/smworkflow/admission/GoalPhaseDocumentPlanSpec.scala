@@ -40,6 +40,8 @@ final class GoalPhaseDocumentPlanSpec extends AnyWordSpec with Matchers with Giv
     |- [x] UNSELECTED: Other Phase work may coexist.
     |""".stripMargin
 
+  private val _acceptanceTableHeader = "| ID | Acceptance condition | Status |\n| --- | --- | --- |\n"
+
   "GoalPhase explicit document plan (P61-PLAN-A)" should {
     "import two declared Steps and ordered semantic acceptance through surrounding narrative" in {
       Given("a two-Step declaration, reversed binding rows and shared checklist paragraphs")
@@ -70,6 +72,61 @@ final class GoalPhaseDocumentPlanSpec extends AnyWordSpec with Matchers with Giv
       imported.map(_.items.map(i => i.identity -> i.acceptance)).distinct.size shouldBe 1
       imported.head.items.map(_.checked) shouldBe Vector(false, false, false)
       imported.tail.foreach(_.items.map(_.checked) shouldBe Vector(true, true, true))
+    }
+
+    "read table and checkbox definitions together without interpreting Step references or examples" in {
+      Given("twelve acceptance table definitions and three checkbox definitions in a shared checklist")
+      val ids = (1 to 15).map(number => f"P23-$number%02d").toVector
+      val condition = "Reuse actual Phase 9 convergence and acceptance-boundary evidence; no duplicate controller."
+      val escaped = "Preserve literal `left\\|right` in the condition."
+      val data = ids.take(12).zipWithIndex.map { (id, index) =>
+        val acceptance = index match {
+          case 0 => condition
+          case 1 => escaped
+          case _ => s"Exercise acceptance for $id."
+        }
+        s"| $id | $acceptance | ${if (index == 1) "DONE" else "TODO"} |\n"
+      }.mkString
+      val references = "| Step | Existing acceptance IDs | Required evidence |\n" +
+        "| --- | --- | --- |\n| S01 | P23-01, P23-12 | Retain actual evidence. |\n\n"
+      val example = "```markdown\n" + _acceptanceTableHeader + "| P23-01 | Example only. | INVALID |\n" +
+        "- [ ] P23-15: Another example.\n```\n"
+      val checklist = references + example + _acceptanceTableHeader + data + "\n" +
+        "- [ ] P23-13: Select a bounded subset of existing Hygiene records.\n" +
+        "- [X] P23-14: Retain original owner and destination.\n" +
+        "- [ ] P23-15: Apply normal validation and preserve contracts.\n"
+      val bindings = Vector(Binding("S1", ids.take(12)), Binding("S2", ids.drop(12)))
+      When("the checklist reader and the explicit document import resolve the definitions")
+      val items = checklistItemsC(checklist).toOption.get
+      val imported = decodeC(_phase(_envelope(rows = bindings)), checklist).toOption.get
+      Then("all fifteen IDs and their acceptance are preserved, with status kept as presentation")
+      items.map(_.identity) shouldBe ids
+      items.head shouldBe Item("P23-01", condition, false)
+      items(1) shouldBe Item("P23-02", escaped, true)
+      items.filter(_.checked).map(_.identity) shouldBe Vector("P23-02", "P23-14")
+      imported.plan shouldBe _plan
+      imported.items shouldBe items
+    }
+
+    "reject malformed acceptance tables and repeated IDs across table and checkbox forms" in {
+      Given("a bad separator, invalid row data or competing definitions of the same stable ID")
+      val header = "| ID | Acceptance condition | Status |\n"
+      val validrow = "| P61-A | Actual acceptance. | TODO |\n"
+      val invalid = Vector(
+        header + validrow,
+        header + "| --- | --- |\n" + validrow,
+        _acceptanceTableHeader + "| P61-A | Actual acceptance. |\n",
+        _acceptanceTableHeader + "| bad id | Actual acceptance. | TODO |\n",
+        _acceptanceTableHeader + "| P61-A |   | TODO |\n",
+        _acceptanceTableHeader + "| P61-A | Actual acceptance. |   |\n",
+        _acceptanceTableHeader + "| P61-A | Actual acceptance. | UNKNOWN |\n",
+        _acceptanceTableHeader + "| P61-A | Unexpected | fifth cell. | TODO |\n",
+        _acceptanceTableHeader + validrow + validrow,
+        _acceptanceTableHeader + validrow + "\n- [ ] P61-A: Another acceptance.\n")
+      When("the checklist reader resolves each set of definitions")
+      val results = invalid.map(checklistItemsC)
+      Then("the invalid input is refused without returning partial definitions")
+      results.foreach(_.isSuccess shouldBe false)
     }
 
     "follow explicit input addition and reordering with valid earlier dependencies" in {

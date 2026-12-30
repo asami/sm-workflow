@@ -168,9 +168,13 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   } yield input
 
   def documentsC(input: V.GoalPhaseDevelopmentReconstructionInput, d: F.Declaration,
-    core: ActionCall.Core, retainedPlan: Option[O.Plan] = None): Consequence[Documents] = for {
+    core: ActionCall.Core, retainedPlan: Option[O.Plan] = None,
+    resolveInventory: R.Proposal => Consequence[Option[R.Captured]] = _ => Consequence.success(None)): Consequence[Documents] = for {
     proposal <- proposalC(input)
-    plan <- GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan)
+    inventory <- resolveInventory(proposal)
+    plan <- inventory.fold(GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan))(value =>
+      Consequence.success(value.plan))
+    raw = inventory.map(_.proposal).getOrElse(proposal)
     workspace <- WorkspaceId.parseC("sm-workflow-repository")
     phasepath <- WorkspaceFilePath.parseC(input.phasePath)
     checklistpath <- WorkspaceFilePath.parseC(input.checklistPath)
@@ -182,13 +186,13 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     selected <- GoalPhaseDocumentPlan.selectedPlanPresentC(phasetext)
     imported <- if (selected) GoalPhaseDocumentPlan.decodeC(phasetext, checklisttext).map(Some(_))
       else Consequence.success(Option.empty[GoalPhaseDocumentPlan.Imported])
-    _ <- _check(imported.forall(_.plan == proposal.plan), "actual sm-workflow-plan differs from the complete raw proposal")
-    _ <- _check(retainedPlan.contains(plan) || proposal.plan.acceptance.toVector.flatMap(_.conditions).forall(condition =>
+    _ <- _check(imported.forall(_.plan == raw.plan), "actual sm-workflow-plan differs from the complete raw proposal")
+    _ <- _check(retainedPlan.contains(plan) || raw.plan.acceptance.toVector.flatMap(_.conditions).forall(condition =>
       items.exists(item => item.identity == condition.identity && item.acceptance == condition.description)),
       "proposed checklist acceptance identities and text must exist in the actual checklist")
     bound = imported.map(value => GoalPhaseDocumentSource.Bound(
       GoalPhaseDocumentSource.Source(input.phasePath, input.checklistPath), value.bindings, value.items))
-    captured = R.Captured(proposal, plan, bound)
+    captured = inventory.fold(R.Captured(proposal, plan, bound))(_.copy(documents = bound))
     _ <- R.validateCapturedC(captured)
   } yield Documents(input.phasePath, input.checklistPath, phasetext, checklisttext, captured)
 
@@ -393,6 +397,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     _exact(value.definition.identity) && _exact(value.definition.revision) && value.documents != null &&
     GoalPhaseDocumentSource.validateC(GoalPhaseDocumentSource.Source(value.documents.phasePath, value.documents.checklistPath)).isSuccess &&
     _text(value.documents.phaseText) && _text(value.documents.checklistText) && R.validateCapturedC(value.documents.captured).isSuccess &&
+    value.documents.captured.inventoryRevisionSource.isEmpty &&
     value.observation != null && Vector(value.observation.root, value.observation.branch).forall(_exact) &&
     Vector(value.observation.head, value.observation.tree, value.observation.indexTree).forall(value =>
       value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) && value.observation.dirty != null &&

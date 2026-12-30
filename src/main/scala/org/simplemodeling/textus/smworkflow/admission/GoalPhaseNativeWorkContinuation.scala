@@ -44,6 +44,7 @@ import GoalPhasePublishedDependencySourceAdoption as PublishedDependency
 import GoalPhaseCurrentSourceArtifactAdoption as Z
 import GoalPhaseDependencyPublicationSourceAlignment as Alignment
 import GoalPhaseCurrentInventoryContinuation as L
+import GoalPhasePlanRevision as PlanRevision
 import GoalPhaseDevelopmentReconstruction as X
 import GoalPhaseObligationReconstruction as OR
 import WorkflowObligationReconstruction as WR
@@ -620,7 +621,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- if (cursor.from == source.current && cursor.from.suspension.isEmpty) Consequence.unit
         else F.invalid("Collect the actual pending work or Human decision before development reconstruction")
-      documents <- X.documentsC(input, d, core, Some(cursor.controller.plan))
+      documents <- X.documentsC(input, d, core, Some(cursor.controller.plan), proposal =>
+        cursor.lastresult match {
+          case Some((work, result)) if cursor.controller.stage == O.Stage.Decision &&
+              !L.pureProposal(cursor.controller, work, result.result.value) =>
+            PlanRevision.captureRetainedInventoryC(cursor.controller, work, result.result.value, proposal, cursor.documents).flatMap {
+              case Some(captured) => PlanRevision.validateInventoryFrontierC(captured, cursor.from.identity.value,
+                cursor.from.revision.value.toString, cursor.reopenedPlanning.flatMap(_.planRevision)).map(_ => Some(captured))
+              case None => Consequence.success(None)
+            }
+          case _ => Consequence.success(None)
+        })
+      _ <- if (documents.captured.inventoryRevisionSource.isEmpty) Consequence.unit
+        else F.invalid("Current inventory belongs to the retained semantic Decision. Use ordinary Advance, then the scoped remaining Plan operations if Human direction is required.")
       returnedPrefix = _returned_validation_prefix(cursor)
       _ <- if (!returnedPrefix || documents.captured.plan == cursor.controller.plan) Consequence.unit
         else F.invalid("Reconstruction from a returned validation prefix requires the same admitted Plan")
@@ -1059,10 +1072,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case _ => Consequence.success(Vector.empty[String])
       }
       registeredpaths <- (located, registration, proposal) match {
-        case (Human(_, _, _), Some(value), Some(proposed)) if controller.cursor < controller.plan.steps.size &&
+        case (Human(human, _, _), Some(value), Some(proposed)) if controller.cursor < controller.plan.steps.size &&
             controller.decisionSource.exists(Set(O.Stage.Implementation, O.Stage.Repair)) &&
             proposed.plan.steps.map(_.ownedPaths) != controller.plan.steps.map(_.ownedPaths) =>
-          value.selectC(source.current.identity.value, controller.step.identity, controller.plan, proposed.plan)
+          GoalPhaseRemainingPlanAdoption.resolveRetainedInventoryC(human, proposed).flatMap(selected =>
+            value.selectC(source.current.identity.value, controller.step.identity, controller.plan,
+              selected.map(_.plan).getOrElse(proposed.plan)))
         case _ => Consequence.success(Vector.empty[String])
       }
     } yield (controller.plan, (extended ++ reviewpaths ++ registeredpaths).distinct)

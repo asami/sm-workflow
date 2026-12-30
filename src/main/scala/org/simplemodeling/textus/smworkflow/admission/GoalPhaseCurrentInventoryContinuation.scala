@@ -48,7 +48,8 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
           val selected = value.selected.payload.documents.captured
           R.Captured(proposal.copy(plan = selected.plan.copy(effectiveAcceptance = None)), selected.plan, selected.documents)
         case None =>
-          val effective = _effective_proposal(controller.plan, proposal, from.identity.value + "-" + from.revision.value.toString)
+          val effective = proposal.copy(plan = R.currentInventoryPlan(controller.plan, proposal.plan,
+            from.identity.value + "-" + from.revision.value.toString))
           R.Captured(effective, effective.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance), input.documents)
       }
     }
@@ -83,7 +84,7 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       _absent(result.repairFindingSources) && _absent(result.reviewObservations) && _absent(result.reviewFollowup) &&
       result.planRevision != null && result.planRevision.exists { proposal =>
         R.validateProposalC(proposal).isSuccess && O.currentInventoryPathsC(controller.plan,
-          _effective_proposal(controller.plan, proposal, "qualification").plan.copy(
+          R.currentInventoryPlan(controller.plan, proposal.plan, "qualification").copy(
             effectiveAcceptance = controller.plan.effectiveAcceptance), controller.step.identity).isSuccess
       }
 
@@ -165,11 +166,6 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
   } yield new Source(session, from, controller, input, result, human)
 
   final case class RevisionCorrection(original: String, effective: String)
-  private def _effective_proposal(current: O.Plan, proposal: R.Proposal, suffix: String): R.Proposal =
-    if (proposal.plan.revision == current.revision)
-      proposal.copy(plan = proposal.plan.copy(revision = current.revision + "-inventory-" + suffix))
-    else proposal
-
   /** Resolve the same effective revision at host preflight, coverage and capture.
     * The accepted result remains the original proposal in native history.
     */
