@@ -34,6 +34,37 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
     Vector("acceptance"), Vector("evidence"), "GoalPhaseWorkResult")
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
+  "Issued work classification" should {
+    "retain the purpose and required execution class for native review and repair" in {
+      import WorkflowAiThinkingPolicy.{ExecutionClass, RepairPurpose, ReviewPurpose, nativeReviewRouting, repairRouting}
+      import WorkflowSbtValidation.{Facts, Kind, Outcome, Selection}
+      Given("a compiler failure, a proved test failure and a suite that never ran")
+      val compiler = Facts(Kind.Compile, Outcome.Failed, None, None)
+      val tested = Facts(Kind.TestOnly, Outcome.Failed, Some(Selection(Vector("example.Spec"), 1, 2L)), Some("FailedTests"))
+      val unconfirmed = Facts(Kind.TestOnly, Outcome.Incomplete, None, None)
+
+      When("the workflow classifies the issued work")
+      val compile = repairRouting(Some(compiler), reviewOrigin = false, issuedClass = None)
+      val test = repairRouting(Some(tested), reviewOrigin = false, issuedClass = Some("deep-thinking"))
+      val finding = repairRouting(None, reviewOrigin = true, issuedClass = Some("simple-work"))
+      val unresolved = repairRouting(Some(unconfirmed), reviewOrigin = false, issuedClass = Some("standard-work"))
+
+      Then("AI Core can resolve the corresponding model table rows from the explicit requirements")
+      compile.purpose shouldBe RepairPurpose.CompilerDiagnostic
+      compile.purpose.kind shouldBe WorkKind.CompilerRepair
+      compile.executionClass shouldBe ExecutionClass.SimpleThinking
+      test.purpose shouldBe RepairPurpose.TestFailure
+      test.executionClass shouldBe ExecutionClass.DeepThinking
+      finding.purpose shouldBe RepairPurpose.ReviewFinding
+      finding.executionClass shouldBe ExecutionClass.StandardWork
+      unresolved.purpose shouldBe RepairPurpose.UnexplainedFailure
+      unresolved.executionClass shouldBe ExecutionClass.AdvancedThinking
+      nativeReviewRouting(WorkKind.ReviewStep).purpose shouldBe ReviewPurpose.Implementation
+      nativeReviewRouting(WorkKind.ReviewStep, Some("advanced-thinking")).executionClass shouldBe ExecutionClass.AdvancedThinking
+      nativeReviewRouting(WorkKind.ReviewPhase).purpose shouldBe ReviewPurpose.Integration
+    }
+  }
+
   "A native evidence follow-up" should {
     import io.circe.Json
     import java.nio.charset.StandardCharsets.UTF_8
@@ -364,6 +395,34 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
   }
 
   "The shared AI encoding boundary" should {
+    "use the inclusive WorkOrder boundary without bypassing a lower configured limit" in {
+      Given("an issued WorkOrder with a complete output shape")
+      import GoalPhaseCoreReview.{Entry, Policy, reviewClassification, workOrderC}
+      import GoalPhaseReviewRouteAdmission.{Request, Work}
+      val request = Request(Work("fixture-session", "fixture-work", "fixture-candidate", "17"), "fixture-request")
+      val routing = reviewClassification(WorkflowAiThinkingPolicy.nativeReviewRouting(WorkKind.ReviewPhase))
+      val shape = Record.dataAuto("type" -> "object")
+      def _wire_(prompt: String) =
+        workOrderC(request, routing, prompt, Vector("AC-01"), "checks", shape, Policy.VerifiedFree).TAKE
+
+      When("otherwise identical payloads differ by one UTF-8 byte around the WorkOrder boundary")
+      val padding = reviewMaximumBytes - _wire_("").boundedBytes
+      val exact = _wire_("a" * padding)
+      val larger = _wire_("a" * (padding - 2) + "証")
+
+      Then("the exact contract follows total bytes and a lower configured limit remains binding")
+      exact.boundedBytes shouldBe 524288
+      larger.boundedBytes shouldBe 524289
+      exact.entry(reviewMaximumBytes, None) shouldBe Some(Entry.Bounded)
+      exact.entry(reviewMaximumBytes - 1, None) shouldBe None
+      larger.entry(reviewMaximumBytes, None) shouldBe Some(Entry.Large)
+      larger.entry(reviewMaximumBytes, Some(Entry.Bounded)) shouldBe None
+      exact.contract(Entry.Bounded) shouldBe "textus-ai.work-order-routing.v1"
+      larger.contract(Entry.Large) shouldBe "textus-ai.claude-large-work-order.v1"
+      workOrderC(request, routing, "evidence", Vector("AC-01"), "checks", shape, Policy.Default)
+        .toOption shouldBe None
+    }
+
     "route the exact encoded WorkOrder at the inclusive byte boundaries" in {
       Given("a review WorkOrder with an output shape and issued candidate")
       val request = GoalPhaseReviewRouteAdmission.Request(
@@ -424,11 +483,26 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       val b = _admit_(initial, "openai-complimentary-monthly", "attempt-b")
       val owner = _owner_(initial)
 
+      When("the same prepaid route is offered for free-only and prepaid-authorized work")
+      val prepaid = _admit_(initial, "openai-prepaid-credit", "attempt-prepaid")
+      val paid = initial.copy(work = review.copy(work = "paid-work"), allowPrepaid = true)
+      val paidOwner = _owner_(paid)
+      val paidAttempt = _admit_(paid, "openai-prepaid-credit", "attempt-paid")
+
+      Then("only the authorized attempt is admitted and its observed failure prevents another external send")
+      owner.apply(prepaid.noSpaces) shouldBe """{"admitted":false}"""
+      paidOwner.apply(paidAttempt.noSpaces) shouldBe """{"admitted":true}"""
+      paidOwner.apply(_observe_(paidAttempt, "failed").noSpaces) shouldBe """{"recorded":true}"""
+      paidOwner.apply(_admit_(paid, "claude-cli", "attempt-after-paid").noSpaces) shouldBe """{"admitted":false}"""
+
       When("one candidate is denied before send and the next requests evidence")
+      GoalPhaseReviewRouteAdmission.confirmedNotStarted(initial, store) shouldBe true
       owner.apply(a.noSpaces) shouldBe """{"admitted":true}"""
+      GoalPhaseReviewRouteAdmission.confirmedNotStarted(initial, store) shouldBe false
       owner.apply(a.noSpaces) shouldBe """{"admitted":false}"""
       owner.apply(b.noSpaces) shouldBe """{"admitted":false}"""
       owner.apply(_observe_(a, "not-started").noSpaces) shouldBe """{"recorded":true}"""
+      GoalPhaseReviewRouteAdmission.confirmedNotStarted(initial, store) shouldBe true
       owner.apply(_admit_(initial, "openai-complimentary-monthly", "attempt-a").noSpaces) shouldBe
         """{"admitted":false}"""
       owner.apply(b.noSpaces) shouldBe """{"admitted":true}"""

@@ -9,6 +9,24 @@ earlier requests (P36-07), the routes with the reduced contract (P36-08), and
 the splitting of reviews with the evidence requests and results of repairs
 (P36-09), unusable answers (P36-10) and the results of the installed command (P36-11).
 
+## AI Core WorkOrder routing
+
+New GoalPhase reviews and repairs use the installed AI Core WorkOrder
+capabilities when available. sm-workflow supplies the issued candidate and
+revision, acceptance conditions, typed work purpose and execution class,
+evidence, and the output schema. The existing AI Core work-purpose table
+chooses the model. A verified-free policy remains in force unless the work
+has the existing explicit prepaid authorization.
+
+AI Core owns destination selection and byte limits. At most one external
+destination can execute for an attempt. A confirmed pre-send decline can
+leave another destination eligible. An unsuccessful or uncertain external
+effect cannot. Above 524,288 UTF-8 WorkOrder bytes the caller uses AI Core's
+large WorkOrder operation, subject to that operation's envelope limit.
+Evidence follow-up requires a recorded request for evidence and retains its
+route and model. A provider result remains a candidate for the workflow's
+review or repair admission. Existing records retain their original protocol.
+
 ## Shared form
 
 `WorkflowEvidenceForm` describes evidence without naming a language, a build

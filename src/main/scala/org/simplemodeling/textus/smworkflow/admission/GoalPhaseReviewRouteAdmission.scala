@@ -25,7 +25,8 @@ private[admission] object GoalPhaseReviewRouteAdmission {
       "candidate" -> Json.fromString(candidate), "revision" -> Json.fromString(revision))
   }
   final case class Continuation(request: String, attempt: String, route: String, model: String, reference: String)
-  final case class Request(work: Work, identity: String, continuation: Option[Continuation] = None)
+  final case class Request(work: Work, identity: String, continuation: Option[Continuation] = None,
+    allowPrepaid: Boolean = false)
   final case class Effect(route: String, model: String, attempt: String, disposition: String, receipt: Json)
 
   private final case class Entry(index: Int, binding: Json, observation: Option[Json]) {
@@ -86,12 +87,23 @@ private[admission] object GoalPhaseReviewRouteAdmission {
       } yield Effect(route, model, attempt,
         entry.observation.flatMap(_.hcursor.get[String]("disposition").toOption).getOrElse("uncertain"),
         entry.observation.flatMap(_.hcursor.downField("receipt").focus).getOrElse(Json.Null))
-    })
+    }).flatMap {
+      case Some(value) if !_route_allowed(request, value.route) =>
+        _invalid("Retained route exceeds the WorkOrder credit authorization")
+      case value => Consequence.success(value)
+    }
+
+  /** A readable history with no applicable claim confirms that this round never sent. */
+  def confirmedNotStarted(request: Request, store: Store): Boolean =
+    effectC(request, store).toOption.contains(None)
 
   private val _common = Set("contract", "operation", "request_id", "work_identity", "candidate_identity",
     "candidate_revision", "route", "model", "attempt_id", "evidence_continuation")
   private val _routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "claude-cli")
   private val _dispositions = Set("not-started", "completed", "failed", "uncertain", "needs-evidence")
+  private def _route_allowed(request: Request, route: String): Boolean =
+    _routes(route) || (request.allowPrepaid && route == "openai-prepaid-credit")
+
   private def _request_matches(request: Request, value: Json): Boolean = {
     val c = value.hcursor
     val operation = c.get[String]("operation").toOption
@@ -103,7 +115,7 @@ private[admission] object GoalPhaseReviewRouteAdmission {
       c.get[String]("work_identity").contains(request.work.work) &&
       c.get[String]("candidate_identity").contains(request.work.candidate) &&
       c.get[String]("candidate_revision").contains(request.work.revision) &&
-      c.get[String]("route").toOption.exists(_routes) &&
+      c.get[String]("route").toOption.exists(_route_allowed(request, _)) &&
       Vector("model", "attempt_id").forall(field => c.get[String](field).toOption.exists(WorkflowAiDispatch.WorkflowAiId.isValidValue)) &&
       c.get[Option[String]]("evidence_continuation").contains(request.continuation.map(_.reference)) &&
       request.continuation.forall(prior =>

@@ -1010,7 +1010,7 @@ private[smworkflow] object WorkflowAiDispatch {
   /** A completed result is admitted only for the active, identity-bound route
     * and the producer receipt must agree with the returned execution facts. */
   def phaseReceiptValid(metadata: Map[String, String], request: String, work: String, model: Option[String],
-    allowClaude: Boolean = false): Boolean =
+    allowClaude: Boolean = false, allowPrepaid: Boolean = false): Boolean =
     metadata.get("ai.task.route_attempts").flatMap(raw => io.circe.parser.parse(raw).toOption).exists { json =>
       val cursor = json.hcursor
       val active = cursor.get[String]("active_attempt_id").toOption
@@ -1039,7 +1039,7 @@ private[smworkflow] object WorkflowAiDispatch {
               (route.contains("openai-daily") && provider.contains("openai") && basis.contains("verified-daily-reservation")) ||
               (route.contains("openai-complimentary-monthly") && provider.contains("openai") &&
                 basis.contains("verified-promotional-credit-reservation")) ||
-              (!allowClaude && route.contains("openai-prepaid-credit") && provider.contains("openai") &&
+              ((!allowClaude || allowPrepaid) && route.contains("openai-prepaid-credit") && provider.contains("openai") &&
                 basis.contains("provider-prepaid-balance")) ||
               (allowClaude && route.contains("claude-cli") && provider.contains("claude-code") && basis.isEmpty))
         }

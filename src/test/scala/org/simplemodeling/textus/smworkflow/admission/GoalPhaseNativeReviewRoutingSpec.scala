@@ -37,6 +37,11 @@ import SplitPhaseExplicitPartitionFixture.take
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseNativeReviewRoutingSpec extends GoalPhaseNativeReviewRoutingFixture(false)
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseCoreWorkOrderProgressionSpec
+    extends GoalPhaseNativeReviewRoutingFixture(false, workOrderOnly = true)
+
 /** Native mechanical persistence plus the reconstruction check used by the
   * strategic history walker. These are controlled historical wire fixtures,
   * not an installed CLI replay or a provider/validation qualification. */
@@ -348,7 +353,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     codexReviewOnly: Boolean = false,
     reviewOversizeOnly: Boolean = false, codexObservationOnly: Boolean = false, formattingOnly: Boolean = false,
     repairPreparationOnly: Boolean = false, prepaidOnly: Boolean = false, explicitFreeOnly: Boolean = false,
-    retainedCompileExcerptOnly: Boolean = false)
+    retainedCompileExcerptOnly: Boolean = false, workOrderOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -475,7 +480,13 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     val compile = super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
       fields("sbtPrograms").getOrElse(fail("sbtPrograms absent")).mapArray(_.map(_.mapObject(
         _.add("operation", Json.fromString("compile")))))))
-    val base = P34ControlledMetalsFixture.withProgram(compile, root)
+    val configured = if (workOrderOnly) compile.mapObject { fields =>
+      val programs = fields("gitPrograms").get.mapArray(_.map(_.mapObject { program =>
+        program.add("limits", program("limits").get.mapObject(_.add("stdoutBytes", 1048576.asJson)))
+      }))
+      fields.add("gitPrograms", programs)
+    } else compile
+    val base = P34ControlledMetalsFixture.withProgram(configured, root)
     if (!formattingOnly) base else {
       val capability = WorkflowScalaToolProcess.capability
       val limits = Json.obj(Vector("launchTimeoutMillis" -> 10000L, "executionTimeoutMillis" -> 180000L,
@@ -843,7 +854,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       "automatic-daily-exhausted")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
     val auditCaller = reviewOversizeOnly || codexObservationOnly
-    val modes = if (_advisory_replay.nonEmpty) Vector("claude-compiler-local-success-evidence-empty")
+    val modes = if (workOrderOnly) Vector("work-order-review", "work-order-large-review", "work-order-review-preflight",
+      "compiler-preflight-work-order-uncertain")
+      else if (_advisory_replay.nonEmpty) Vector("claude-compiler-local-success-evidence-empty")
       else if (formattingOnly) Vector("claude-compiler-local-success", "claude-compiler-openai-success",
         "claude-compiler", "claude-compiler-refused").flatMap(mode =>
           Vector(mode + "-evidence-empty", mode + "-evidence-rejected"))
@@ -905,7 +918,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val defaultprofile = Set("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy")(mode)
         val excluded = mode == "compiler-preflight-excluded"
         val compileconfig = mode == "compiler-preflight-provider-config"
-        val shortcompile = Set("compiler-preflight-local", "compiler-preflight-daily")(mode)
+        val shortcompile = Set("compiler-preflight-local", "compiler-preflight-daily",
+          "compiler-preflight-work-order-uncertain")(mode)
         val prepaidfallback = prepaidOnly && Set("claude-fake-review", "claude-compiler-refused")(mode)
         val groupedReview = mode == "grouped-completed" || groupedClaudeOnly
         val input = V.GoalPhaseStartInput("native-review-fixture", "sm-workflow")
@@ -935,7 +949,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           partitionModes.contains(mode) || groupedClaudeRepairOnly || interruptedGroup || interruptedDaily
         val repairing = localrepair || repairpreparation ||
           Set("review-repair", "generic-repair-uncertain", "generic-repair-timeout", "file-effect-uncertain")(mode)
-        val expected = if (formattingOnly)
+        val expected = if (mode == "work-order-large-review")
+          "object RepairExample { val value: Int = 42 }\n" +
+            Vector.tabulate(6200)(i => "// Review statement " + i + " " + ("x" * 73) + "\n").mkString
+        else if (formattingOnly)
           "import java.net.URI\n\nobject RepairExample {\n  val uri = URI.create(\"urn:fixture\")\n" +
             "  val value: Int = 42\n}\n"
         else if (independent || compiler || !repairing) "object RepairExample { val value: Int = 42 }\n"
@@ -984,7 +1001,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           Option.when(explicitOrigin || retainedCompileExcerptOnly)(GoalPhaseNativeExecution.logicalOrigin.name -> caller) ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
           Option.when(auditCaller && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
-          (if (auditCaller && !auditRepair) {
+          (if (workOrderOnly || auditCaller && !auditRepair) {
             val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => fields.add("records",
               Json.fromValues(fields("records").get.asArray.get :+ Json.obj(
                 "componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
@@ -1007,6 +1024,63 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         var liverepairintents = Map.empty[String, String]
         var fixtureErrors = Vector.empty[String]
         var replayStarted = Option.empty[Long]
+        var workOrders = Vector.empty[(String, Json)]
+
+        def _work_order_response_(req: AiRecordRequest): Consequence[AiRecordResponse] = {
+          val contract = req.metadata("ai.task.contract")
+          val large = contract == GoalPhaseCoreReview.largeWorkOrderCapability
+          val text = if (large) req.prompt else {
+            _materialize(req)
+            _materialized.get(req)
+          }
+          val packet = parse(text).fold(error => fail(error.message), identity)
+          workOrders :+= contract -> packet
+          if (mode == "work-order-review-preflight")
+            return Consequence.configurationInvalid("Fixture refuses the WorkOrder before route admission")
+          val request = packet.hcursor.get[String]("requestId").toOption.get
+          val work = packet.hcursor.get[String]("workIdentity").toOption.get
+          val candidate = packet.hcursor.get[String]("candidateIdentity").toOption.get
+          val revision = packet.hcursor.get[String]("candidateRevision").toOption.get
+          val classification = if (large) parse(req.metadata("ai.task.work-routing")).toOption.get.hcursor else _generic(req)
+          classification.get[String]("workKind") shouldBe Right(if (compiler) "compiler-repair" else "independent-review")
+          val purpose = classification.get[String]("workPurpose").toOption.get
+          if (!compiler && workOrders.size > 1 && purpose == "integration")
+            classification.get[String]("executionClass") shouldBe Right("advanced-thinking")
+          else {
+            purpose shouldBe (if (compiler) "compiler-diagnostic" else "implementation")
+            classification.get[String]("executionClass") shouldBe Right(if (compiler) "simple-thinking" else "standard-work")
+          }
+          val attempt = if (large) request else request + ":provider"
+          val route = if (large) "claude-cli" else if (compiler) "openai-complimentary-monthly" else "local-ollama"
+          val model = if (large) "fixture-claude" else "fixture-model"
+          val provider = if (large) "claude-code" else if (compiler) "openai" else "ollama"
+          val callback = req.properties.find(_.name == GoalPhaseReviewRouteAdmission.property).get.value
+            .asInstanceOf[java.util.function.Function[String, String]]
+          val admission = Json.obj("contract" -> "textus-ai.review-state-owner.v1".asJson, "operation" -> "admit".asJson,
+            "request_id" -> request.asJson, "work_identity" -> work.asJson, "candidate_identity" -> candidate.asJson,
+            "candidate_revision" -> revision.asJson, "route" -> route.asJson, "model" -> model.asJson,
+            "attempt_id" -> attempt.asJson, "evidence_continuation" -> Json.Null)
+          val disposition = if (compiler) "uncertain" else "completed"
+          callback.apply(admission.noSpaces) shouldBe """{"admitted":true}"""
+          callback.apply(admission.mapObject(_.add("operation", "observe".asJson).add("disposition", disposition.asJson)
+            .add("receipt", Json.obj("provider" -> provider.asJson, "model" -> model.asJson))).noSpaces) shouldBe
+            """{"recorded":true}"""
+          val facts = Map("ai.execution.provider" -> provider, "ai.execution.model" -> model)
+          val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson,
+            "request_id" -> request.asJson, "work_identity" -> work.asJson,
+            "active_attempt_id" -> attempt.asJson, "attempts" -> Json.arr(Json.obj("attempt_id" -> attempt.asJson,
+              "route" -> route.asJson, "disposition" -> disposition.asJson, "receipt" -> facts.asJson)))
+          val metadata = facts ++ Map("ai.task.contract" -> contract, "ai.task.id" -> request,
+            "ai.task.work_identity" -> work, "ai.task.encoded_bytes" -> text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toString,
+            "ai.task.disposition" -> (if (compiler) "api-uncertain" else if (large) "completed" else "api-completed")) ++
+            (if (large) Map("ai.task.route" -> route, "ai.task.attempt_id" -> attempt,
+              "ai.task.candidate_identity" -> candidate, "ai.task.candidate_revision" -> revision)
+             else Map("ai.task.route_attempts" -> routes.noSpaces, "ai.task.routing_policy" -> "verified-free-v1"))
+          val result = if (compiler) Record.empty else Record.dataAuto("outcome" -> "accept",
+            "summary" -> "Fixture review accepts the actual source", "findings" -> Vector.empty[String])
+          Consequence.success(AiRecordResponse(result, Some(model), metadata))
+        }
+
         def _repaired_(packet: Json, disposed: Boolean = true): Record = {
           val literal = _advisory_replay.fold("42") { case (candidate, replacement, _) =>
             packet.hcursor.get[String]("candidate").toOption shouldBe Some(candidate)
@@ -1037,6 +1111,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = try {
+            if (req.metadata.get("ai.task.contract").exists(
+                Set(GoalPhaseCoreReview.workOrderCapability, GoalPhaseCoreReview.largeWorkOrderCapability)))
+              return _work_order_response_(req)
             if (req.metadata.get("ai.task.contract").contains("textus-ai.codex-caller-observation.v1")) {
               codexObservationOnly shouldBe true
               req.prompt shouldBe empty
@@ -1475,7 +1552,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               SpiMemberMetadata(contract, provider.name, ComponentInstanceId.default(provider),
                 capabilities = Set(contract), isDefault = true))))
           }
-          val socket = if (((profileDefaultsOnly || codexObservationOnly) && !callerOnly) || disabledproviders && !genericonly)
+          val socket = if (workOrderOnly || ((profileDefaultsOnly || codexObservationOnly) && !callerOnly) ||
+              disabledproviders && !genericonly)
             component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
             fail("The standard component did not expose its provider-routing socket")
           } else component.port.entries.collectFirst {
@@ -1492,7 +1570,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 else "textus-ai.generic-dispatch.v1") ++
                 Option.when((profileDefaultsOnly || codexObservationOnly) && !genericonly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
-                  "grouped-completed")(mode) || preflightOnly || prepaidOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1"),
+                  "grouped-completed")(mode) || preflightOnly || prepaidOnly || localrepair || canonicalreissue || retainedempty || claudeOnly || workOrderOnly)(
+                    WorkflowAiDispatch.phaseRoutingCapability) ++
+                (if (workOrderOnly) Set(GoalPhaseCoreReview.workOrderCapability, GoalPhaseCoreReview.largeWorkOrderCapability,
+                  WorkflowAiDispatch.evaluationCapability) else Set.empty[String]),
               isDefault = true)))
           if (!callerOnly || disabledproviders) socket.installSpiMembers(scenariomembers)
           prepare(call => for {
@@ -1638,6 +1719,34 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
+          if (workOrderOnly) {
+            val first = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            val initialOrder = workOrders.headOption.getOrElse(fail("Ordinary Advance never selected a WorkOrder"))
+            val sameWork = initialOrder._2.hcursor.get[String]("workIdentity").toOption.get
+            val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
+
+            Then("the issued candidate keeps one dispatch and the runtime distinguishes requested repair from review acceptance")
+            withClue(s"Fixture provider errors for $mode: ") { fixtureErrors shouldBe empty }
+            initialOrder._1 shouldBe (if (mode == "work-order-large-review") GoalPhaseCoreReview.largeWorkOrderCapability
+              else GoalPhaseCoreReview.workOrderCapability)
+            first.sessionId shouldBe session.value
+            second.sessionId shouldBe session.value
+            workOrders.count(_._2.hcursor.get[String]("workIdentity").contains(sameWork)) shouldBe 1
+            if (compiler || mode == "work-order-review-preflight") {
+              val pending = if (compiler) "RepairStep" else "ReviewStep"
+              first.work.map(_.kind) shouldBe Some(pending)
+              second.work.map(_.kind) shouldBe Some(pending)
+            }
+            if (compiler) {
+              Files.readString(checkout.resolve(_source_path)) should include ("\"broken\"")
+            } else if (mode != "work-order-review-preflight") {
+              val events = Files.readString(checkout.resolve("target/sm-workflow/logs/ai-opportunities.jsonl"))
+                .linesIterator.map(line => parse(line).toOption.get.hcursor).toVector
+              events.count(row => row.get[String]("continuation").contains(sameWork) &&
+                row.get[String]("event").contains("result-admitted") && row.get[String]("reason").contains("accept")) shouldBe 1
+            }
+            scala.util.boundary.break(())
+          }
           if (prepaidOnly) {
             val response = _advance_()
             val first = read_value[V.GoalPhaseAdvanceResult](response)

@@ -74,7 +74,7 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
       io.circe.Encoder.encodeString.contramap(_.wire))
   }
 
-  /** Routing data for an already issued independent review. The workflow retains its own Claude lane. */
+  /** Work requirements for an already issued independent review. */
   final case class ReviewRouting(purpose: ReviewPurpose, executionClass: ExecutionClass) derives io.circe.Codec.AsObject {
     def valid: Boolean = purpose != null && executionClass != null && executionClass.ordinal >= purpose.minimum.ordinal
     def forIntegration: ReviewRouting = reviewRouting(ReviewPurpose.Integration, Some(executionClass.wire))
@@ -87,6 +87,29 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
 
   def nativeReviewRouting(kind: WorkKind, issuedClass: Option[String] = None): ReviewRouting =
     reviewRouting(if (kind == WorkKind.ReviewStep) ReviewPurpose.Implementation else ReviewPurpose.Integration, issuedClass)
+
+  enum RepairPurpose(val wire: String, val kind: WorkKind, val minimum: ExecutionClass) {
+    case CompilerDiagnostic extends RepairPurpose("compiler-diagnostic", WorkKind.CompilerRepair, ExecutionClass.SimpleThinking)
+    case TestFailure extends RepairPurpose("test-failure", WorkKind.ProgramRepair, ExecutionClass.StandardWork)
+    case ReviewFinding extends RepairPurpose("review-finding", WorkKind.ProgramRepair, ExecutionClass.StandardWork)
+    case UnexplainedFailure extends RepairPurpose("unexplained-failure", WorkKind.ProgramRepair, ExecutionClass.AdvancedThinking)
+  }
+
+  final case class RepairRouting(purpose: RepairPurpose, executionClass: ExecutionClass)
+
+  def repairRouting(failure: Option[WorkflowSbtValidation.Facts], reviewOrigin: Boolean,
+    issuedClass: Option[String]): RepairRouting = {
+    import WorkflowSbtValidation.{Kind, Outcome}
+    val purpose = failure match {
+      case Some(facts) if facts.kind == Kind.Compile && facts.outcome == Outcome.Failed => RepairPurpose.CompilerDiagnostic
+      case Some(facts) if Set(Kind.Test, Kind.TestOnly)(facts.kind) && facts.outcome == Outcome.Failed &&
+          (facts.reason.contains("FailedTests") || facts.selection.exists(_.testsRun > 0)) => RepairPurpose.TestFailure
+      case None if reviewOrigin => RepairPurpose.ReviewFinding
+      case _ => RepairPurpose.UnexplainedFailure
+    }
+    val captured = issuedClass.flatMap(value => ExecutionClass.values.find(_.wire == value))
+    RepairRouting(purpose, captured.filter(_.ordinal >= purpose.minimum.ordinal).getOrElse(purpose.minimum))
+  }
 
   enum ThinkingModel(val wire: String) {
     case LightweightThinking extends ThinkingModel("lightweight-thinking")

@@ -380,8 +380,10 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
         identity <- item.get[String]("attempt_id").toOption
           .filter(value => value.length <= 512 && value.replace("%3A", ":").matches("[A-Za-z0-9:_.+@#/-]{1,512}") &&
             !value.toLowerCase(java.util.Locale.ROOT).contains("sk-"))
-        route <- item.get[String]("route").toOption.filter(
-          Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit"))
+        route <- item.get[String]("route").toOption.collect {
+          case "claude-cli" => "claude-code"
+          case value @ ("local-ollama" | "openai-daily" | "openai-complimentary-monthly" | "openai-prepaid-credit") => value
+        }
         disposition <- item.get[String]("disposition").toOption.filter(Set("completed", "declined", "failed", "uncertain"))
       } yield _provider_route_events(entry, identity, route, disposition)
       events.toVector.flatten
@@ -404,7 +406,11 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     } yield encoded -> maximum
     val receipt = item.downField("receipt")
     val status = _http_status(receipt)
-    val expected = if (route == "local-ollama") "ollama" else "openai"
+    val expected = route match {
+      case "local-ollama" => "ollama"
+      case "claude-code" => "claude-code"
+      case _ => "openai"
+    }
     val completed = disposition == "completed" && receipt.get[String]("ai.execution.provider").contains(expected)
     // A judged answer came from the route, so the route was launched.
     val judged = _evaluation(item.downField("evaluation"))
@@ -441,6 +447,7 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     }
     val route = provider.collect {
       case "ollama" => "local-ollama"
+      case "claude-code" if receipt.get[String]("ai.task.route").contains("claude-cli") => "claude-code"
       case "openai" => receipt.get[String]("ai.usage.reservation_basis").toOption match {
         case Some("verified-daily-reservation") => "openai-daily"
         case Some("verified-promotional-credit-reservation") => "openai-complimentary-monthly"

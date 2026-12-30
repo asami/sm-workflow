@@ -126,11 +126,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     verifiedFreePolicy: Option[Boolean] = None, prepaidRouting: Option[Boolean] = None,
     selectedEvidence: Option[Boolean] = None,
     reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting] = None,
-    coreRouting: Option[Boolean] = None) {
+    coreRouting: Option[Boolean] = None, workOrderRouting: Option[Boolean] = None) {
     /** An attempt that was retained before evidence was selected keeps its complete package. */
     def selectsEvidence: Boolean = selectedEvidence.contains(true)
     def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
     def usesCoreRouting: Boolean = coreRouting.contains(true)
+    def usesWorkOrderRouting: Boolean = workOrderRouting.contains(true)
     def verifiedFree: Boolean =
       !usesPrepaidRouting && (claudeProgram.nonEmpty || groupedVerifiedFree.contains(true) || verifiedFreePolicy.contains(true))
     def managesProviderOrder: Boolean = verifiedFree || usesPrepaidRouting
@@ -149,12 +150,13 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       session == other.session && kind == other.kind && step == other.step && plan == other.plan &&
         phase == other.phase && repository == other.repository && generation == other.generation &&
         candidate == other.candidate && checksReceipt == other.checksReceipt && origin == other.origin &&
-        intervening == other.intervening && reviewRouting == other.reviewRouting && coreRouting == other.coreRouting
+        intervening == other.intervening && reviewRouting == other.reviewRouting && coreRouting == other.coreRouting &&
+        workOrderRouting == other.workOrderRouting
   }
   object Binding {
     given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
       Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting", "selectedEvidence", "reviewRouting",
-        "coreRouting").foldLeft(fields)((current, key) =>
+        "coreRouting", "workOrderRouting").foldLeft(fields)((current, key) =>
         if (current(key).contains(Json.Null)) current.remove(key) else current))
     given Decoder[Binding] = deriveDecoder
   }
@@ -171,7 +173,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     Option[(String, String)] = {
     val facts = receipt.facts.hcursor
     val active = for {
-      raw <- facts.get[String]("ai.task.route_attempts").toOption if _phase_receipt(binding, receipt)
+      raw <- facts.get[String]("ai.task.route_attempts").toOption
+      if _phase_receipt(binding, receipt) || (binding.usesWorkOrderRouting && _core_receipt(binding, receipt))
       routes <- io.circe.parser.parse(raw).toOption
       id <- routes.hcursor.get[String]("active_attempt_id").toOption.filter(_identifier)
       entries <- routes.hcursor.get[Vector[Json]]("attempts").toOption
@@ -1036,6 +1039,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def skipped(reason: String): Outcome = Outcome("not-dispatched", reason)
 
+  private[admission] def coreDispatchFailure(conclusion: org.goldenport.Conclusion, notStarted: Boolean): Outcome = {
+    val receipt = Receipt(None, None, _project(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+    if (notStarted) Outcome("not-dispatched", "core-review-work-order-refused-before-send", Some(receipt))
+    else Outcome("uncertain", "provider-result-unconfirmed", Some(receipt))
+  }
+
   def routePreflight(block: GoalPhaseOperatingProfiles.ProviderBlock): Outcome =
     skipped(block.reason).copy(receipt = Some(Receipt(None, None,
       Json.obj("routePreflightSource" -> Json.fromString(block.configurationSource)))))
@@ -1182,8 +1191,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val status = metadata.getOrElse("ai.task.disposition", "")
     val provider = metadata.get("ai.execution.provider")
     val model = response.model
-    val active = if (metadata.get("ai.task.contract").contains(GoalPhaseCoreReview.largeCapability))
-      metadata.get("ai.task.attempt_id").map("claude-cli" -> _)
+    val active = if (metadata.get("ai.task.contract").contains(_core_large_contract(binding)))
+      metadata.get("ai.task.attempt_id").filter(_ => !binding.usesWorkOrderRouting ||
+        metadata.get("ai.task.route").contains("claude-cli")).map("claude-cli" -> _)
     else _core_bounded_attempt(metadata)
     val disposition = if (status == "needs-additional-context") "needs-evidence" else "completed"
     val effectMatches = effect.exists { value =>
@@ -1193,7 +1203,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         facts.get[String]("model").toOption == model &&
         facts.get[String]("provider_request_id").toOption == metadata.get("ai.provider.http.request-id") &&
         (provider match {
-          case Some("openai") => Set("openai-daily", "openai-complimentary-monthly")(value.route)
+          case Some("openai") => Set("openai-daily", "openai-complimentary-monthly")(value.route) ||
+            (binding.usesWorkOrderRouting && binding.usesPrepaidRouting && value.route == "openai-prepaid-credit")
           case Some("claude-code") => value.route == "claude-cli"
           case Some("ollama") => value.route == "local-ollama"
           case _ => false
@@ -1207,6 +1218,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val continuation = Option.when(localContinuation)("sm.workflow.review_continuation_route" -> "local-ollama").toVector
     val receipt = Receipt(provider, model, Json.obj((kept.toVector ++ ownerFacts ++ continuation).map((key, value) =>
       key -> Json.fromString(value))*))
+    if (binding.usesWorkOrderRouting && !_core_wire_receipt(binding, receipt))
+      return Outcome("uncertain", "provider-result-unbound")
     status match {
       case "api-completed" | "completed" | "needs-additional-context"
           if effectMatches && _core_receipt(binding, receipt) =>
@@ -1681,13 +1694,22 @@ private[admission] object GoalPhaseNativeReviewAttempt {
             else None
           Retained(retained.record, result.value.copy(outcome = effective), Some(retained))
         case Some(retained) => Retained(retained.record, result.value.copy(outcome = None), Some(retained))
-        case None if result.value.outcome.exists(_.status == "timed-out") => result
+        case None if unissuedFollowupResult(result).nonEmpty => result
         case None => result.copy(value = result.value.copy(outcome = None))
       }
     }
   } yield complete
 
   final case class RetainedFollowup(record: InstanceRecord, value: FollowupCheckpoint)
+
+  private[admission] def unissuedFollowupResult(value: Retained): Option[Outcome] =
+    Option.when(value.grouped.isEmpty && value.followup.isEmpty && value.value.binding.followupSlotsVersion.contains(2))(
+      value.value.outcome).flatten.flatMap { first =>
+      if (first.status == "timed-out") Some(skippedFollowup(first))
+      else if (!value.value.binding.usesWorkOrderRouting || first.status == "configuration-error") None
+      else if (first.status == "context-request") Some(skipped("followup-evidence-unavailable"))
+      else Some(skippedFollowup(first))
+    }
 
   /** Store exactly one adjacent follow-up slot. The initial result must
     * already be retained; a result must match the separately retained intent. */
@@ -1837,7 +1859,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     "complete-review-package-unavailable", "dependency-review-context-unavailable", "included-allowance-declined", "provider-budget-blocked",
     "no-verified-candidate", "known-exhausted", "followup-not-configured", "followup-not-required", "followup-evidence-unavailable",
     "followup-first-usage-unavailable", "followup-cumulative-budget-unavailable", "followup-input-limit-exceeded",
-    "grouped-first-not-completed", "core-review-not-started")
+    "grouped-first-not-completed", "core-review-not-started", "core-review-work-order-over-limit",
+    "core-review-work-order-not-encoded", "core-review-work-order-runner-unavailable",
+    "core-review-large-work-order-runner-unavailable", "core-review-state-owner-unavailable",
+    "core-review-work-order-refused-before-send")
   private val _unknown = Set("provider-result-unconfirmed", "provider-result-unbound", _result_not_admitted)
   private val _usage = Vector("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens")
     .flatMap(key => Vector("ai.usage." + key, "ai.usage." + key + "_source")).toSet
@@ -1881,8 +1906,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       binding.prepaidRouting != null && binding.prepaidRouting.forall(identity) &&
       binding.selectedEvidence != null && binding.selectedEvidence.forall(identity) &&
       binding.coreRouting != null && binding.coreRouting.forall(identity) &&
-      (!binding.usesCoreRouting || (binding.reviewRouting.nonEmpty && binding.verifiedFree && binding.claudeProgram.isEmpty &&
-        binding.dailyOnly.isEmpty)) &&
+      binding.workOrderRouting != null && binding.workOrderRouting.forall(identity) &&
+      (!binding.usesWorkOrderRouting || binding.usesCoreRouting) &&
+      (!binding.usesCoreRouting || (binding.reviewRouting.nonEmpty && binding.claudeProgram.isEmpty &&
+        binding.dailyOnly.isEmpty && (binding.verifiedFree || (binding.usesWorkOrderRouting && binding.usesPrepaidRouting)))) &&
       binding.reviewRouting != null && binding.reviewRouting.forall(value => value.valid &&
         value.purpose == (if (binding.kind == "ReviewPhase") WorkflowAiThinkingPolicy.ReviewPurpose.Integration
           else WorkflowAiThinkingPolicy.ReviewPurpose.Implementation)) &&
@@ -1990,7 +2017,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val metadata = receipt.facts.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) =>
       value.asString.map(key -> _) }.toMap
     if (binding.usesCoreRouting) _core_receipt(binding, receipt) &&
-      metadata.get("ai.task.contract").contains(GoalPhaseCoreReview.boundedCapability)
+      metadata.get("ai.task.contract").contains(_core_bounded_contract(binding))
     else _generic_receipt(binding, receipt) &&
       WorkflowAiDispatch.phaseReceiptValid(metadata, binding.attempt, binding.continuation, receipt.model) &&
       receipt.provider == metadata.get("ai.execution.provider")
@@ -2026,17 +2053,22 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       metadata.get("sm.workflow.review_owner_disposition").exists(Set("completed", "needs-evidence"))
     _core_wire_receipt(binding, receipt) &&
       metadata.get("ai.execution.model") == receipt.model && receipt.model.exists(_identifier) &&
+      (!binding.usesWorkOrderRouting || metadata.get("ai.execution.provider") == receipt.provider) &&
       (metadata.get("ai.task.contract") match {
-        case Some(GoalPhaseCoreReview.boundedCapability) =>
-          metadata.get("ai.task.routing_policy").contains("verified-free-v1") &&
+        case Some(contract) if contract == _core_bounded_contract(binding) =>
+          val policy = if (binding.usesWorkOrderRouting && binding.usesPrepaidRouting) "default-v1" else "verified-free-v1"
+          metadata.get("ai.task.routing_policy").contains(policy) &&
             owned && _core_bounded_attempt(metadata).exists { (route, attempt) =>
               metadata.get("sm.workflow.review_owner_route").contains(route) &&
                 metadata.get("sm.workflow.review_owner_attempt").contains(attempt) &&
                 (!metadata.contains("sm.workflow.review_continuation_route") || route == "local-ollama")
             } && WorkflowAiDispatch.phaseReceiptValid(metadata, _core_request_identity(binding, receipt),
-              binding.continuation, receipt.model, allowClaude = true)
-        case Some(GoalPhaseCoreReview.largeCapability) =>
+              binding.continuation, receipt.model, allowClaude = true,
+              allowPrepaid = binding.usesWorkOrderRouting && binding.usesPrepaidRouting)
+        case Some(contract) if contract == _core_large_contract(binding) =>
           owned && receipt.provider.contains("claude-code") &&
+            (!binding.usesWorkOrderRouting || (metadata.get("ai.task.route").contains("claude-cli") &&
+              metadata.get("sm.workflow.review_owner_route").contains("claude-cli"))) &&
             metadata.get("ai.task.work_identity").contains(binding.continuation) &&
             metadata.get("ai.task.candidate_identity").contains(binding.candidate.tree) &&
             metadata.get("ai.task.candidate_revision").contains(binding.revision.toString) &&
@@ -2050,8 +2082,15 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val fields = receipt.facts.hcursor
     binding.usesCoreRouting && fields.get[String]("ai.task.id").contains(_core_request_identity(binding, receipt)) &&
       receipt.facts.asObject.exists(_.values.forall(_.isString)) &&
-      fields.get[String]("ai.task.contract").toOption.exists(Set(GoalPhaseCoreReview.boundedCapability, GoalPhaseCoreReview.largeCapability))
+      fields.get[String]("ai.task.contract").toOption.exists(Set(_core_bounded_contract(binding), _core_large_contract(binding))) &&
+      (!binding.usesWorkOrderRouting || fields.get[String]("ai.task.work_identity").contains(binding.continuation))
   }
+
+  private def _core_bounded_contract(binding: Binding): String =
+    if (binding.usesWorkOrderRouting) GoalPhaseCoreReview.workOrderCapability else GoalPhaseCoreReview.boundedCapability
+
+  private def _core_large_contract(binding: Binding): String =
+    if (binding.usesWorkOrderRouting) GoalPhaseCoreReview.largeWorkOrderCapability else GoalPhaseCoreReview.largeCapability
 
   private def _core_request_identity(binding: Binding, receipt: Receipt): String = {
     val fields = receipt.facts.hcursor
