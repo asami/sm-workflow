@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec. 23, 2026
+ * @version Dec. 30, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -102,8 +102,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         .toOption.getOrElse(fail("Missing decoded closed Step admission")).admission shouldBe Some(admission)
     }
 
-    "provide the canonical project identity without granting runtime authority" in {
-      Given("the style-less CML project and its canonical schema-3 CAR identity descriptor")
+    "provide the canonical project identity and import only the Claude WorkOrder capabilities" in {
+      Given("the style-less CML project and its canonical schema-3 CAR descriptor")
       val source = Paths.get("src/main/car/component-descriptor.json")
 
       When("the framework loads the actual descriptor through its standard loader")
@@ -119,10 +119,22 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       descriptor.componentId shouldBe Some(ComponentId("org.simplemodeling.textus.SmWorkflow"))
       descriptor.version shouldBe Some(PackagingInputs.version)
 
-      And("the descriptor supplies no settings or extensions that manufacture storage or user authority")
+      And("the sole binding imports Sonnet and Opus in order from the installed AiRuntime Claude WorkOrder group")
+      val bindings = descriptor.extensionBindings.toJsonStringC.toOption.getOrElse(fail("Invalid extension bindings"))
+      parse(bindings).fold(error => fail(error.message), identity) shouldBe Json.obj(
+        "processProgramImports" -> Json.arr(Json.obj(
+          "provider" -> Json.fromString("org.simplemodeling.textus.AiRuntime"),
+          "group" -> Json.fromString("claude-work-order"),
+          "capabilities" -> Json.arr(
+            Json.fromString("textus-ai-claude-file-work-order-sonnet-v2"),
+            Json.fromString("textus-ai-claude-file-work-order-opus-v2")
+          )
+        ))
+      )
+
+      And("the descriptor leaves settings, other extensions and component style absent")
       descriptor.config shouldBe Map.empty
       descriptor.extensions shouldBe Map.empty
-      descriptor.extensionBindings.fields shouldBe empty
       descriptor.componentStyleSnapshot shouldBe None
     }
   }

@@ -36,6 +36,16 @@ capture, validation and review. A possibly partial edit remains unresolved.
 Evidence follow-up requires a recorded request for evidence and retains its
 route and model. Existing inline records retain their original protocol.
 
+The selected installed AiRuntime CAR exports the Sonnet and Opus bridge
+programs in `claude-work-order`. The selected installed SmWorkflow CAR imports
+those two capabilities. CNCF resolves the program and its execution grant from
+these declarations and the file-backed Home settings. Existing workspace grants
+define which workspaces are accessible. Enablement and the host environment
+are set in Home, with no per-project program registration needed.
+Explicit Home disablement also blocks a matching legacy registration. Review
+remains read-only, and repair can edit only the exact source paths selected by
+the issued WorkOrder within the authorized workspace.
+
 ## Shared form
 
 `WorkflowEvidenceForm` describes evidence without naming a language, a build
