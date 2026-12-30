@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 29, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -389,12 +389,32 @@ private[smworkflow] object WorkflowAiDispatch {
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
     verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None,
-    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting] = None) {
+    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting] = None, strategicAdvisory: Boolean = false) {
     def withReviewRouting(routing: WorkflowAiThinkingPolicy.ReviewRouting, supported: Boolean): GenericWork =
       copy(reasoning = routing.executionClass.wire, reviewRouting = Option.when(supported)(routing))
     /** The same work as a new complete request. textus-ai-core owns the order of the routes. */
     def again(identity: String): GenericWork = copy(scope = scope.copy(identity = identity), continuationExchange = None)
   }
+
+  /** Advisory preflight is only a qualification, never a provider reservation.
+    * The selected runner must still enforce the free allowance on dispatch. */
+  private[admission] def advisoryPreflight(work: GenericWork, task: GoalPhaseApiReview.BoundedRecordTask,
+    binding: GoalPhaseStrategicTaskDesign.AdvisoryBinding,
+    free: GoalPhaseStrategicTaskDesign.FreeAllowance, runnerAvailable: Boolean): Either[String, GenericWork] =
+    if (work == null || task == null || binding == null || binding.candidate == null || free == null ||
+        !runnerAvailable || !free.eligible || !free.includedOnly || !free.verified)
+      Left("verified free Astra route unavailable")
+    else if (task.kind != "strategic-advisory" || !task.verifiedDaily || task.requestedModel != Some("gpt-6-astra") ||
+        work.scope == null || work.scope.kind != WorkKind.StrategicDesign || work.scope.identity != task.attempt ||
+        work.scope.candidate != Some(binding.candidate.tree) || !work.scope.evidence.contains(task.inputReference) ||
+        work.workIdentity != task.continuation || work.schema != task.schema || !work.strategicAdvisory ||
+        !work.phaseRoutingCapability.contains(phaseRoutingCapability) ||
+        !work.workKind.contains(WorkKind.StrategicDesign) || work.reasoning != "deep-thinking" || work.reviewRouting.nonEmpty ||
+        !work.requestedModel.contains("gpt-6-astra") || !work.verifiedFreeOnly ||
+        work.caller.nonEmpty || work.budgetMicrounits != 0 || work.continuationExchange.nonEmpty ||
+        work.maxInputBytes <= 0 || work.maxOutputCharacters <= 0 || work.maxLatencyMillis <= 0)
+      Left("advisory route or limits invalid")
+    else Right(work)
 
   /** The latency of work that has no time limit of its own. The settings of textus-ai-core then decide. */
   private[admission] val noLatencyLimitMillis: Long = 86400000L
@@ -566,7 +586,7 @@ private[smworkflow] object WorkflowAiDispatch {
     tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
     legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange],
     verifiedFreeOnly: Boolean, callerRole: Option[String],
-    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting])
+    reviewRouting: Option[WorkflowAiThinkingPolicy.ReviewRouting], strategicAdvisory: Boolean)
 
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
@@ -585,6 +605,12 @@ private[smworkflow] object WorkflowAiDispatch {
           work.workKind.contains(WorkKind.IndependentReview) && work.scope.kind.isReview &&
           work.reasoning == value.executionClass.wire && work.phaseRoutingCapability.nonEmpty &&
           work.contextAccess == ContextAccess.SuppliedContent.wire && !diagnostic) &&
+        (!work.strategicAdvisory || (work.scope.kind == WorkKind.StrategicDesign &&
+          work.workKind.contains(WorkKind.StrategicDesign) && work.phaseRoutingCapability.contains(phaseRoutingCapability) &&
+          thinking.nonEmpty && work.verifiedFreeOnly && work.requestedModel.contains("gpt-6-astra") &&
+          work.reasoning == "deep-thinking" && work.budgetMicrounits == 0 && work.caller.isEmpty &&
+          work.callerRole.isEmpty && work.reviewRouting.isEmpty && work.continuationExchange.isEmpty &&
+          work.contextAccess == ContextAccess.SuppliedContent.wire && !diagnostic)) &&
         (!work.verifiedFreeOnly || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty && !diagnostic)) &&
         (work.continuationExchange.isEmpty || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty)) &&
         work.continuationExchange.forall(_.matches(work.workIdentity, work.scope.identity)) &&
@@ -613,7 +639,7 @@ private[smworkflow] object WorkflowAiDispatch {
         legacyReasoning = ReasoningClass(work.reasoning),
         caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort))),
         continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly, callerRole = work.callerRole,
-        reviewRouting = work.reviewRouting))
+        reviewRouting = work.reviewRouting, strategicAdvisory = work.strategicAdvisory))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
   private[admission] val preparationNoSendCode = "ai.task.generic.preparation.no-send"
@@ -820,6 +846,12 @@ private[smworkflow] object WorkflowAiDispatch {
   }.leftMap(original => original ++ Consequence.operationIllegal[Unit]("ai.dispatch.adapter",
     "Generic workflow dispatch failed").conclusion)
 
+  private[admission] def advisoryWireFields(intent: Work): Vector[(String, Json)] =
+    if (!intent.strategicAdvisory) Vector.empty else Vector(
+      "workPurpose" -> "step-strategy".asJson, "executionClass" -> "deep-thinking".asJson,
+      "independenceRequired" -> Json.False,
+      "requestedModel" -> intent.legacyModel.get.wire.asJson)
+
   private def _dispatch_wire_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload],
       target: Option[AiRecordDiagnosticService.Target], judge: Option[Judge])
       (using ExecutionContext): Consequence[GenericOutcome] = {
@@ -841,6 +873,7 @@ private[smworkflow] object WorkflowAiDispatch {
       intent.reviewRouting.toVector.flatMap(value => Vector(
         "workPurpose" -> value.purpose.wire.asJson, "executionClass" -> value.executionClass.wire.asJson,
         "independenceRequired" -> Json.True)) ++
+      advisoryWireFields(intent) ++
       target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
       Option.when(intent.verifiedFreeOnly)("routingPolicy" -> "verified-free-v1".asJson) ++
       intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
@@ -986,6 +1019,51 @@ private[smworkflow] object WorkflowAiDispatch {
             }
         }
       })
+
+  /** Classify only producer-attributed terminal records; unknown effects remain unknown. */
+  private[admission] def advisoryTerminalDisposition(disposition: Disposition, facts: Map[String, String],
+      request: String, work: String): String = {
+    val bound = Option(facts).flatMap(_.get("ai.task.route_attempts")).flatMap(io.circe.parser.parse(_).toOption)
+      .filter { value =>
+        val c = value.hcursor
+        c.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+          c.get[String]("request_id").contains(request) && c.get[String]("work_identity").contains(work) &&
+          c.get[Option[String]]("active_attempt_id").contains(None)
+      }.flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption).filter { entries =>
+        val ids = entries.flatMap(_.hcursor.get[String]("attempt_id").toOption)
+        entries.nonEmpty && ids.size == entries.size && ids.distinct.size == ids.size &&
+          ids.forall(ExternalId.isValidValue) && entries.forall { entry =>
+            val c = entry.hcursor
+            c.get[String]("route").toOption.exists(_provider_routes) &&
+              c.get[String]("disposition").contains("declined") &&
+              c.get[String]("reason").toOption.exists(_.nonEmpty)
+          }
+      }
+    def noSend(entry: Json): Boolean = entry.hcursor.downField("receipt").focus.isEmpty &&
+      entry.hcursor.downField("dispatch_selection").focus.isEmpty
+    def settled(entry: Json): Boolean = {
+      val c = entry.hcursor
+      val receipt = c.downField("receipt")
+      val keys = Vector("ai.execution.provider", "ai.execution.model", "ai.usage.reservation_basis",
+        "ai.usage.settlement_status", "ai.usage.total_tokens", "ai.usage.total_tokens_source", "ai.usage.cost_microunits")
+      c.get[String]("route").contains("openai-daily") &&
+        keys.forall(k => receipt.get[Option[String]](k).toOption.flatten == facts.get(k)) &&
+        facts.get("ai.execution.provider").contains("openai") &&
+        facts.get("ai.usage.reservation_basis").contains("verified-daily-reservation") &&
+        facts.get("ai.usage.settlement_status").contains("settled") &&
+        facts.get("ai.usage.total_tokens_source").contains("observed") &&
+        facts.get("ai.usage.total_tokens").flatMap(_.toLongOption).exists(_ >= 0) &&
+        facts.get("ai.usage.cost_microunits").forall(_.toLongOption.contains(0L))
+    }
+    val noEffects = bound.exists(_.forall(noSend))
+    val settledDecline = bound.exists(entries => entries.count(settled) == 1 &&
+      entries.forall(e => noSend(e) || settled(e)))
+    disposition match {
+      case Disposition.Unavailable if noEffects => "unavailable"
+      case Disposition.ApiDeclined if noEffects || settledDecline => "declined"
+      case _ => "unknown"
+    }
+  }
 
   def providerTimeout(facts: Json, request: String, work: String, terminalOnly: Boolean = false): Option[String] =
     facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)

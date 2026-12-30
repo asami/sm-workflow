@@ -211,6 +211,8 @@ private[smworkflow] object GoalPhaseNativeReview {
     value.findings.size <= 128 && value.findings.forall(finding => _bounded(finding) && finding.trim.nonEmpty) &&
     Set("accept", "repair", "decision-needed")(value.outcome) &&
     (value.outcome != "accept" || value.findings.isEmpty) && (value.outcome != "repair" || value.findings.nonEmpty) &&
+    value.advisorySelection != null && value.advisorySelection.forall(s => kind == "ReviewStep" &&
+      value.outcome == "repair" && S.AdvisorySelection.valid(s, value.findings.size)) &&
     GoalPhaseFixAssessment.admitC(kind, value.outcome, value.fixAssessment).isSuccess &&
     GoalPhaseFixIssues.validateReportOptionC(value.issueReport).isSuccess &&
     GoalPhaseFindingRecording.admitObservationsC(kind, value.reviewObservations).isSuccess &&
@@ -294,6 +296,9 @@ private[smworkflow] object GoalPhaseNativeReview {
       work.key.step.flatMap(identity => controller.plan.steps.find(_.identity == identity)).map(_.ownedPaths))
     _ <- GoalPhaseFixAssessment.admitC(work.key.kind.toString, result.outcome, result.fixAssessment)
     _ <- GoalPhaseFindingRecording.admitObservationsC(work.key.kind.toString, result.reviewObservations)
+    _ <- _check(result.advisorySelection != null && result.advisorySelection.forall(s =>
+      work.key.kind == O.WorkKind.ReviewStep && work.key.step.nonEmpty && result.outcome == "repair" &&
+      S.AdvisorySelection.valid(s, result.findings.size)), "Advisory selection requires the assigned Step repair report")
     _ <- GoalPhaseDependencyScope.admitResultC(work.key.kind.toString, result.outcome, result.dependencyProposal)
     _ <- request match {
       case Some(actual) => for {

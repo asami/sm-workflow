@@ -445,3 +445,89 @@ A deterministic selection primitive, an advisory bound context state and an exac
 S04 continuation authors a range-only GoalPhase validation path: the exact reference, selected check, candidate, Step and validation source revision are checked before using the existing bounded capture reader. A strict UTF-8 and digest check precedes state advancement, and the initial limits remain fixed. The authored retained-validation fixture reads two selected bytes through this path; those assertions have not been run. Projection retains a failed check as supplied evidence and a separate unresolved obligation. Source snapshots, other owner families, installed behavior and live provider accounting remain unverified; refusal does not constitute a passing assessment.
 
 The authored deterministic adapter now compares the authenticated owner head and tree with the selection, intersects route and assessment budgets, and measures the serialized assessment envelope. Its fixture exercises same-tree/different-head refusal and missing mandatory selection coverage. Per-turn input estimates and observed token counts are retained separately; the larger amount is reserved. These remain unexecuted fixture assertions. Split-union completeness and live provider dispatch remain outside this authored qualification.
+
+### S05 authored advisory path (validation pending)
+
+The source now separates deterministic disposition from an advisory proposal,
+retains the existing trend stop and introduces a Decision-specific intent and
+outcome history. The advisory is not an executable directive and does not admit
+repair. Its producer request is classified as strategic design, constrained to
+Astra and the registered verified-free route; the producer must still admit and
+reserve the actual allowance. No paid execution or provider call was made here.
+The authored codec and policy fixtures cover pending and unknown effects,
+candidate crossing, scope and check preservation, typed preflight and Japanese
+presentation alongside original evidence.
+
+The new Decision entry is deliberately narrow: it requires a reconstructed
+original opportunity, remaining repair allowance, candidate-bound complete
+validation receipts, retained prior observations, applicable criteria, original
+output and a bounded ready context. Missing or ambiguous material, unavailable
+external captures, unknown individual findings and absent runner leave the
+existing Decision without a send. The practical reachability of this branch
+from real retained owner records has not been demonstrated. The source changes
+and authored fixtures have not been compiled, tested or independently reviewed;
+intent persistence, interruption recovery, quota settlement and installed
+behavior require validation on the issued candidate. Later S06 and S09 retain
+their separate repair and connected reconstruction responsibilities.
+
+The subsequent authored continuation replaces the earlier check-only gate
+with a Step-review recurrence branch. It requires each comparable observation
+to match its retained review, owner occurrence and the same open issue IDs,
+and retains the actual intervening repair requests. Selected Validation output
+is read through the existing candidate-bound managed or external capture path;
+partial, crossed, unavailable or over-limit material remains unavailable. An
+existing retained managed-validation fixture now specifies selection, a crossed
+head and a bounded complete read. These source assertions have not been run;
+the full four-review owner-to-advisory route is not yet demonstrated.
+
+The free-route receipt policy now records a settled measured total without
+inventing a monetary charge or separate token counts. Earlier pre-dispatch
+declines can coexist with the active Astra receipt; an earlier dispatch or
+uncertain effect is not accepted as an unsent route. These are authored checks,
+not observed provider activity or a passing validation result.
+
+The authored ordinary strategic selector now accepts an explicit owner-supplied
+finding-strategy purpose. A routine disposition takes the existing no-provider
+path; justified ambiguity requires a reconstructed S04 selection and otherwise
+returns a decision-needed state. When the exact prior ReviewStep resource was
+confirmed during ordinary history replay, that resource can be reused for a
+same-candidate, same-receipt RepairStep. The existing source does not yet
+independently select this optional purpose, and a four-review installed
+qualification remains unverified. The controlled ADMISSION specifications
+cover the policy branches and reuse of a retained review selection; no test or
+provider call has been run for this continuation.
+
+### S05 owner selection continuation (authored, unvalidated)
+
+The original S05 findings issue-18 through issue-22 remain OPEN in the issued
+1760 work. Their original review is retained at
+`target/sm-workflow/host/inputs/phase-23-20261230/s05-review-1720-result.json`.
+No disposition or prior check is changed by this journal entry.
+
+- issue-18: The authored owner path resolves selected Review ordinals to the
+  existing canonical occurrences, checks the retained candidate, review and
+  receipts, and takes a deterministic CURRENT path for an admitted repair. A
+  bounded typed set of competing approaches can select the separate advisory
+  path. The source and focused fixtures have not been compiled or executed;
+  actual Repair-frontier dispatch, attestation and replay remain unverified.
+- issue-19: The existing observation binder matches each historical review to
+  its own occurrence IDs. The authored four-set fixture currently exercises
+  that binder and trend stop only; a complete four-review native owner route
+  to the advisory has not been demonstrated.
+- issue-20: Existing bounded advisory transport binds original evidence while
+  omitting it from the returned provider JSON; the retained candidate's size
+  boundary has not been revalidated in this continuation.
+- issue-21: The existing proposal validator binds the progress baseline and
+  required checks, and the new candidate branch requires an exact offered
+  action and paths. Whether all prohibited instructions are rejected remains
+  subject to candidate-bound review and tests.
+- issue-22: Existing outcome retention distinguishes observed non-dispatch,
+  unavailable, declined, invalid and unknown, retaining the no-replay boundary.
+  The new Repair-frontier path has authored pending and unknown codec cases;
+  actual live frontier and provider accounting have not been exercised.
+
+The previous candidate's Compile and admission receipts remain historical
+and are not evidence for these edits. Compile, test-admission, independent
+review, actual free-route accounting and the complete owner/replay regression
+are unrun. Original BSP UNKNOWN remains unchanged. No provider call, effect,
+Submit, publication or additional repair charge is asserted here.

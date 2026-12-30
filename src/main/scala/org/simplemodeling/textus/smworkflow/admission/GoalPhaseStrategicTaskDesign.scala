@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -16,6 +16,8 @@ import org.goldenport.cncf.workflow.WorkflowProtocolV1.{WorkflowContinuation, Wo
   */
 private[smworkflow] object GoalPhaseStrategicTaskDesign {
   final case class Candidate(head: String, tree: String)
+  given Encoder[Candidate] = deriveEncoder
+  given Decoder[Candidate] = deriveDecoder
   /** Passive facts from the actual issued request; this conveys no effect authority. */
   final case class IssuedContext(session: String, sourceRevision: String, generation: Long,
     workKind: String, step: Option[String], planIdentity: String, planRevision: String,
@@ -109,6 +111,208 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     reviewViewpoints: Vector[String], executionInstructions: Vector[String], repairStrategy: String,
     decomposition: Vector[String], requiredContext: Vector[String], expectedOutputs: Vector[String],
     validationConditions: Vector[String], requiredCapabilities: Vector[String], provenance: String)
+
+  /** Advisory output is not a Directive and grants no authority to edit or close work. */
+  final case class AdvisoryOpportunity(owner: String, session: String, sequence: String, trigger: String)
+  /** Owner-authenticated observation, not a model-selected measure or execution grant. */
+  final case class AdvisoryProgressBaseline(evidenceReference: String, openFindings: Vector[String],
+    check: String, mandatoryChecks: Vector[String])
+  final case class AdvisoryBinding(candidate: Candidate, planIdentity: String, planRevision: String,
+    opportunity: AdvisoryOpportunity, findings: Vector[String], evidenceReferences: Vector[String],
+    originalEvidence: Vector[String], mandatoryChecks: Vector[String], allowedPaths: Vector[String],
+    dependencies: Vector[String], priorApproachIds: Vector[String], priorActions: Vector[String],
+    progressBaseline: Option[AdvisoryProgressBaseline] = None,
+    candidates: Option[Vector[GoalPhaseNativeWork.AdvisoryApproach]] = None)
+  final case class AdvisoryProgress(check: String, measure: String, baseline: Long, target: Long,
+    direction: String, noNewMandatoryRegressions: Boolean, evidenceReference: String = "")
+  final case class AdvisoryPresentation(cause: String, choice: String, consequences: String,
+    uncertainty: String, nextVerification: String)
+  final case class AdvisoryProposal(binding: AdvisoryBinding, approachId: String, instructions: String,
+    rationale: String, cause: String, priorComparison: String, findings: Vector[String],
+    evidenceReferences: Vector[String], originalEvidence: Vector[String], checks: Vector[String],
+    paths: Vector[String], dependencies: Vector[String], openQuestions: Vector[String],
+    progress: AdvisoryProgress, presentation: AdvisoryPresentation)
+
+  /** Decision-stage advisory history is deliberately distinct from an issued
+    * executable WorkOrder. It never contains a boundInput or Directive. */
+  final case class AdvisoryIntent(participant: String, sourceRevision: String, requestReference: String,
+    binding: AdvisoryBinding, contextDigest: String, attempt: String, continuation: String,
+    inputReference: String, prompt: String, schemaDigest: String, outputBytes: Long, outputTokens: Long, inputLimit: Int)
+  final case class AdvisoryOutcome(disposition: String, proposal: Option[AdvisoryProposal], evidence: Option[Json])
+  final case class AdvisoryAttempt(intent: AdvisoryIntent, outcome: Option[AdvisoryOutcome])
+
+  given Encoder[AdvisoryOpportunity] = deriveEncoder
+  given Decoder[AdvisoryOpportunity] = deriveDecoder
+  given Encoder[AdvisoryProgressBaseline] = deriveEncoder
+  given Decoder[AdvisoryProgressBaseline] = deriveDecoder
+  given Encoder[AdvisoryBinding] = deriveEncoder[AdvisoryBinding].mapJson(_.mapObject(_.filter {
+    case (key, value) => key != "candidates" || !value.isNull
+  }))
+  given Decoder[AdvisoryBinding] = deriveDecoder
+  given Encoder[AdvisoryProgress] = deriveEncoder
+  given Decoder[AdvisoryProgress] = deriveDecoder
+  given Encoder[AdvisoryPresentation] = deriveEncoder
+  given Decoder[AdvisoryPresentation] = deriveDecoder
+  given Encoder[AdvisoryProposal] = deriveEncoder
+  given Decoder[AdvisoryProposal] = deriveDecoder
+  given Encoder[AdvisoryIntent] = deriveEncoder
+  given Decoder[AdvisoryIntent] = deriveDecoder
+  given Encoder[AdvisoryOutcome] = deriveEncoder
+  given Decoder[AdvisoryOutcome] = deriveDecoder
+  given Encoder[AdvisoryAttempt] = deriveEncoder
+  given Decoder[AdvisoryAttempt] = deriveDecoder
+
+  private def _advisoryAttemptValid(value: AdvisoryAttempt): Boolean = {
+    if (value == null || value.intent == null || value.outcome == null) return false
+    val i = value.intent
+    val b = i.binding
+    val bindingValid = b != null && b.candidate != null && b.opportunity != null &&
+      Vector(b.candidate.head, b.candidate.tree, b.planIdentity, b.planRevision, b.opportunity.owner,
+        b.opportunity.session, b.opportunity.sequence, b.opportunity.trigger, i.participant, i.sourceRevision,
+        i.requestReference, i.contextDigest, i.attempt, i.continuation, i.inputReference, i.schemaDigest).forall(_text) &&
+      _texts(b.findings) && b.findings.nonEmpty && _texts(b.evidenceReferences) && b.evidenceReferences.nonEmpty &&
+      b.originalEvidence != null && b.originalEvidence.nonEmpty && b.originalEvidence.forall(s => s != null && s.nonEmpty) &&
+      _texts(b.mandatoryChecks) && b.mandatoryChecks.nonEmpty && _texts(b.allowedPaths) && b.allowedPaths.nonEmpty &&
+      _texts(b.dependencies) && _texts(b.priorApproachIds) && _texts(b.priorActions) &&
+      _advisoryBaselineValid(b) && _advisoryCandidatesValid(b) && i.sourceRevision.toLongOption.exists(_ > 0) && i.prompt != null && i.prompt.nonEmpty &&
+      i.prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 512 * 1024 &&
+      i.outputBytes > 0 && i.outputTokens > 0 && i.inputLimit > 0 && i.inputLimit <= 512 * 1024
+    bindingValid && value.outcome.forall { result =>
+      result != null && result.proposal != null && result.evidence != null &&
+        result.evidence.exists(e => e != null && e.asObject.exists(_.nonEmpty)) && (result.disposition match {
+          case "completed" => result.proposal.exists(p => validateAdvisory(b, p).isRight)
+          case "no-dispatch" | "unavailable" | "declined" | "invalid" | "unknown" => result.proposal.isEmpty
+          case _ => false
+        })
+    }
+  }
+
+  val advisoryAttemptCodec: WorkflowResultJsonV1.PayloadCodec[AdvisoryAttempt] =
+    new WorkflowResultJsonV1.PayloadCodec[AdvisoryAttempt] {
+      val typeIdentity = "GoalPhaseStrategicAdvisoryAttempt"
+      def encode(value: AdvisoryAttempt): Json = Json.obj(
+        "schemaVersion" -> Json.fromString("sm-workflow.goal-phase-strategic-advisory.v1"),
+        "payload" -> value.asJson)
+      def decode(value: Json): Either[String, AdvisoryAttempt] = for {
+        raw <- Option(value).toRight("Advisory attempt is absent")
+        attempt <- raw.hcursor.get[AdvisoryAttempt]("payload").left.map(_.message)
+        _ <- Either.cond(_advisoryAttemptValid(attempt) && encode(attempt) == raw, (),
+          "Invalid or noncanonical advisory attempt")
+      } yield attempt
+    }
+
+  /** No result and unknown both keep the original stop and forbid redispatch. */
+  def advisoryReplay(value: AdvisoryAttempt): Either[String, Option[AdvisoryProposal]] =
+    if (!_advisoryAttemptValid(value)) Left("invalid retained advisory")
+    else value.outcome match {
+      case None => Left("pending advisory; no redispatch")
+      case Some(result) if result.disposition == "unknown" => Left("uncertain advisory; no redispatch")
+      case Some(result) if result.disposition == "completed" => Right(result.proposal)
+      case Some(_) => Right(None)
+    }
+
+  private def _advisoryCandidatesValid(binding: AdvisoryBinding): Boolean = binding != null && binding.candidates != null &&
+    binding.candidates.forall { rows =>
+      rows != null && rows.size >= 2 && rows.size <= 32 && rows.forall(_ != null) &&
+        GoalPhaseNativeWork.AdvisorySelection.valid(GoalPhaseNativeWork.AdvisorySelection(
+          rows.map(_.findingOrdinal).distinct, binding.evidenceReferences, "bound candidates",
+          Some(GoalPhaseNativeWork.AdvisoryApproaches(rows))), Int.MaxValue) && rows.forall(r => r != null &&
+        r.affectedPaths != null && r.affectedPaths.nonEmpty && r.affectedPaths.forall(binding.allowedPaths.contains) &&
+        binding.evidenceReferences.contains(r.reviewReference) && binding.evidenceReferences.contains(r.checksReference)) &&
+        rows.groupBy(_.findingOrdinal).values.forall(g => g.size >= 2 && g.map(_.kind).distinct.size == g.size &&
+          g.map(_.action).distinct.size == g.size)
+    }
+
+  private def _advisoryBaselineValid(binding: AdvisoryBinding): Boolean =
+    binding != null && binding.progressBaseline != null && binding.progressBaseline.exists { b =>
+      b != null && _text(b.evidenceReference) && binding.evidenceReferences.contains(b.evidenceReference) &&
+        b.openFindings != null && b.openFindings.nonEmpty && b.openFindings.forall(_text) &&
+        b.openFindings.distinct == b.openFindings && b.openFindings == binding.findings &&
+        b.mandatoryChecks != null && b.mandatoryChecks == binding.mandatoryChecks &&
+        b.mandatoryChecks.nonEmpty && b.check == b.mandatoryChecks.head
+    }
+
+  /** This only evaluates owner-supplied observations after the ordinary checks;
+    * it does not dispatch checks, admit work, or grant an execution authority. */
+  final case class AdvisoryProgressObservation(candidate: Candidate, planRevision: String,
+    openFindings: Vector[String], evidenceReference: String,
+    checks: Vector[GoalPhaseRuntimeRepairControl.RequiredCheckEvidence])
+  def advisoryProgressObserved(binding: AdvisoryBinding, proposal: AdvisoryProposal,
+      observation: AdvisoryProgressObservation): Boolean = {
+    import WorkflowDevelopmentController as C
+    validateAdvisory(binding, proposal).isRight && observation != null && observation.candidate != null &&
+      _text(observation.candidate.head) && _text(observation.candidate.tree) &&
+      observation.planRevision == binding.planRevision && _text(observation.evidenceReference) &&
+      observation.openFindings != null && observation.openFindings.distinct == observation.openFindings &&
+      observation.openFindings.forall(binding.findings.contains) &&
+      observation.openFindings.size.toLong <= proposal.progress.target && observation.checks != null &&
+      observation.checks.forall(_ != null) && observation.checks.map(_.identity) == binding.mandatoryChecks &&
+      observation.checks.forall { check =>
+        check.candidate == C.Candidate(observation.candidate.head, observation.candidate.tree) &&
+          check.planRevision == binding.planRevision && check.status == "satisfied" && _text(check.reference)
+      }
+  }
+
+  /** Owner-provided binding is authoritative; exact equality preserves original
+    * evidence, while check equality prevents an advisory from weakening tests. */
+  def validateAdvisory(binding: AdvisoryBinding, proposal: AdvisoryProposal): Either[String, AdvisoryProposal] = {
+    def nonempty(values: Vector[String]): Boolean = values != null && values.nonEmpty && values.forall(_text) &&
+      values.distinct == values
+    def optional(values: Vector[String]): Boolean = values != null && values.forall(_text) && values.distinct == values
+    def normal(value: String): String = value.toLowerCase(java.util.Locale.ROOT)
+      .replace("don't", "do not").replace("don’t", "do not").replaceAll("[^a-z0-9]+", " ").trim
+    def weakensChecks(value: String): Boolean = {
+      val words = normal(Option(value).getOrElse(""))
+      val tokens = words.split(" ").toSet
+      (tokens.exists(Set("skip", "omit", "disable", "bypass")) ||
+        words.matches(".*\\b(do not|dont|never|avoid) (run|execute|perform)\\b.*")) &&
+        tokens.exists(Set("test", "tests", "check", "checks", "validation", "validations"))
+    }
+    def english(value: String): Boolean = _text(value) && value.exists(c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+    def japanese(value: String): Boolean = _text(value) && value.exists(c =>
+      (c >= '\u3040' && c <= '\u30ff') || (c >= '\u3400' && c <= '\u9fff'))
+    def validPath(path: String): Boolean = _text(path) && !path.startsWith("/") &&
+      !path.split('/').exists(p => p.isEmpty || p == "." || p == ".." || p == ".git")
+    val validBinding = binding != null && binding.candidate != null &&
+      _text(binding.candidate.head) && _text(binding.candidate.tree) && _text(binding.planIdentity) &&
+      _text(binding.planRevision) && binding.opportunity != null &&
+      Vector(binding.opportunity.owner, binding.opportunity.session, binding.opportunity.sequence,
+        binding.opportunity.trigger).forall(_text) && nonempty(binding.findings) &&
+      nonempty(binding.evidenceReferences) && binding.originalEvidence != null &&
+      binding.originalEvidence.nonEmpty && binding.originalEvidence.forall(s => s != null && s.nonEmpty) &&
+      nonempty(binding.mandatoryChecks) && nonempty(binding.allowedPaths) && binding.allowedPaths.forall(validPath) &&
+      optional(binding.dependencies) && optional(binding.priorApproachIds) && optional(binding.priorActions) &&
+      _advisoryBaselineValid(binding) && _advisoryCandidatesValid(binding)
+    if (!validBinding || proposal == null || proposal.binding != binding) Left("advisory binding unavailable or crossed")
+    else if (weakensChecks(proposal.instructions)) Left("advisory instructions weaken required validation")
+    else if (!english(proposal.instructions) || !english(proposal.rationale) || !english(proposal.cause) ||
+        !english(proposal.priorComparison) || !_text(proposal.approachId) ||
+        binding.priorApproachIds.contains(proposal.approachId) || normal(proposal.instructions).isEmpty ||
+        binding.priorActions.exists(a => normal(a) == normal(proposal.instructions)))
+      Left("advisory action or prior comparison invalid")
+    else if (!nonempty(proposal.findings) || !proposal.findings.forall(binding.findings.contains) ||
+        proposal.evidenceReferences != binding.evidenceReferences || proposal.originalEvidence != binding.originalEvidence ||
+        proposal.checks != binding.mandatoryChecks || proposal.dependencies != binding.dependencies ||
+        !nonempty(proposal.paths) || !proposal.paths.forall(p => validPath(p) && binding.allowedPaths.exists(a =>
+          p == a || p.startsWith(a + "/"))) || !optional(proposal.openQuestions))
+      Left("advisory evidence, obligations or scope crossed")
+    else if (binding.candidates.exists(rows => proposal.findings != binding.findings ||
+        rows.count(r => r.action == proposal.instructions && r.affectedPaths == proposal.paths) != 1))
+      Left("advisory does not select one supplied candidate")
+    else if (proposal.progress == null || !proposal.progress.noNewMandatoryRegressions ||
+        !binding.progressBaseline.exists { baseline =>
+          proposal.progress.check == baseline.check && proposal.progress.measure == "open-review-findings" &&
+            proposal.progress.evidenceReference == baseline.evidenceReference &&
+            proposal.progress.baseline == baseline.openFindings.size.toLong &&
+            proposal.progress.direction == "decrease" && proposal.progress.target == proposal.progress.baseline - 1
+        })
+      Left("advisory progress is not measurable against a required check")
+    else if (proposal.presentation == null || !Vector(proposal.presentation.cause, proposal.presentation.choice,
+        proposal.presentation.consequences, proposal.presentation.uncertainty,
+        proposal.presentation.nextVerification).forall(japanese))
+      Left("Japanese advisory presentation is incomplete")
+    else Right(proposal)
+  }
   enum ExecutorFamily {
     case Terra, Sol
   }
@@ -121,8 +325,6 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     applicabilityEvidence: Vector[String], mandatoryValidation: Vector[String],
     templateReference: Option[String] = None, templateQualificationReference: Option[String] = None,
     executor: Option[ExecutorSelection] = None)
-  given Encoder[Candidate] = deriveEncoder
-  given Decoder[Candidate] = deriveDecoder
   given Encoder[Applicability] = deriveEncoder
   given Decoder[Applicability] = deriveDecoder
   given Encoder[Directive] = deriveEncoder
@@ -374,10 +576,21 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
   /** An owner may supply assessed facts only for the exact current issued candidate.
     * This performs no acquisition, reservation, inference, launch or state mutation.
     */
+  /** Optional finding-disposition purpose supplied by the same trusted owner.
+    * Absence keeps the existing strategic-design contract unchanged. */
+  final case class FindingStrategy(inventory: WorkflowDevelopmentController.FindingInventory,
+    active: Set[WorkflowDevelopmentController.OccurrenceKey], grounds: Vector[WorkflowDevelopmentController.Ground],
+    required: Vector[WorkflowDevelopmentController.RequiredObservation],
+    authenticatedChecks: Vector[GoalPhaseRuntimeRepairControl.RequiredCheckEvidence],
+    binding: WorkflowDevelopmentController.ContextBinding, context: WorkflowDevelopmentController.ContextResult,
+    ambiguityJustification: Option[String], selection: Option[GoalPhaseApiReview.IssuedAssessmentSelection] = None,
+    budget: Option[GoalPhaseBoundedContext.Budget] = None,
+    originalManifest: Vector[WorkflowDevelopmentController.ContextItem] = Vector.empty,
+    originalLimits: Option[WorkflowDevelopmentController.ContextLimits] = None)
   final case class IssuedAssessment(context: StrategyContext, deterministicRule: Option[(String, Vector[String])],
     template: Option[Directive], prepared: Option[Directive], free: FreeAllowance, subscription: Subscription,
     now: Long, outcomes: DesignOutcomes, qualifiedTemplates: Option[Vector[QualifiedTemplate]],
-    executorRoutes: Option[Vector[ExecutorRoute]])
+    executorRoutes: Option[Vector[ExecutorRoute]], findingStrategy: Option[FindingStrategy] = None)
   final case class WeeklyFact(session: String, sourceRevision: String, participant: String, caller: String,
     thread: String, turn: String, item: String, observedAt: String, rawExchange: String,
     workKind: String, step: String, generation: Long, candidate: Candidate)
@@ -439,6 +652,7 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
         case Right(IssuedResolution.Bound(bound)) => Consequence.success(bound)
         case Right(IssuedResolution.Pending(_)) =>
           Consequence.stateConflict("Issued strategy assessment requires its retained owner continuation before Work dispatch")
+        case Right(IssuedResolution.NeedsDecision(reason)) => Consequence.stateConflict(reason)
         case Left(reason) => Consequence.stateConflict(reason)
       }
     }
@@ -446,6 +660,7 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
   enum IssuedResolution {
     case Bound(request: GoalPhaseNativeWork.Request)
     case Pending(decision: Decision)
+    case NeedsDecision(reason: String)
   }
   def selectIssued(request: GoalPhaseNativeWork.Request, assessment: IssuedAssessment): Either[String, IssuedResolution] =
     for {
@@ -454,14 +669,65 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
       candidate <- _issued_candidate(request).toRight("Issued work has no admissible candidate")
       _ <- Either.cond(assessment != null && assessment.context != null && assessment.context.candidate == candidate,
         (), "Assessment crosses the issued candidate")
+      finding <- if (assessment.outcomes != null && assessment.outcomes.astra == RouteOutcome.NotAttempted &&
+        assessment.outcomes.sol == RouteOutcome.NotAttempted && assessment.outcomes.metered != null && assessment.outcomes.metered.isEmpty)
+        findingStrategyRoute(request, captured, assessment.findingStrategy)
+        else Right(None)
       decision = select(assessment.context, assessment.deterministicRule, assessment.template, assessment.prepared,
         assessment.free, assessment.subscription, assessment.now, assessment.outcomes, captured.checks,
         assessment.qualifiedTemplates, assessment.executorRoutes)
-      result <- decision match {
-        case value: Decision.Execute => attachIssued(request, value).map(IssuedResolution.Bound.apply)
-        case other => Right(IssuedResolution.Pending(other))
+      result <- finding match {
+        case Some(WorkflowDevelopmentController.AssessmentRoute.DecisionNeeded) =>
+          Right(IssuedResolution.NeedsDecision("Finding assessment has missing, crossed or unresolved evidence"))
+        case Some(WorkflowDevelopmentController.AssessmentRoute.Deterministic) => Right(IssuedResolution.Bound(request))
+        case Some(WorkflowDevelopmentController.AssessmentRoute.Advisory) =>
+          Right(IssuedResolution.NeedsDecision("Finding advisory requires its own retained assessment; executable strategy is not applicable"))
+        case _ => decision match {
+          case value: Decision.Execute => attachIssued(request, value).map(IssuedResolution.Bound.apply)
+          case other => Right(IssuedResolution.Pending(other))
+        }
       }
     } yield result
+
+  private[admission] def findingStrategyRoute(request: GoalPhaseNativeWork.Request, captured: IssuedContext,
+    supplied: Option[FindingStrategy]): Either[String, Option[WorkflowDevelopmentController.AssessmentRoute]] = {
+    import WorkflowDevelopmentController as C
+    if (supplied == null) Left("Finding strategy selection is invalid")
+    else supplied match {
+      case None => Right(None)
+      case Some(value) if value == null || request == null || captured == null || value.binding == null ||
+          value.inventory == null || value.active == null || value.grounds == null || value.required == null ||
+          value.authenticatedChecks == null ||
+          value.ambiguityJustification == null || captured.candidate.isEmpty || request.stepIdentity.isEmpty ||
+          value.binding.owner != "GoalPhaseWorkflow" || value.binding.session != request.instanceIdentity ||
+          value.binding.plan != request.selectedPlan.revision || value.binding.step != request.stepIdentity.get ||
+          value.binding.candidate != C.Candidate(captured.candidate.get.head, captured.candidate.get.tree) ||
+          !request.checksReceipt.contains(value.binding.checksReceipt) ||
+          value.binding.allowedChecks.toSet != captured.checks.toSet => Right(Some(C.AssessmentRoute.DecisionNeeded))
+      case Some(value) =>
+        val b = value.binding
+        val assessment = C.assessFindings(value.inventory, b.candidate, b.plan, value.active, value.grounds, value.required)
+        val projection = C.projectAdvisoryAssessment(b, value.inventory, assessment, value.active, value.authenticatedChecks)
+        val contextBound = for {
+          selection <- Option(value.selection).flatten
+          budget <- Option(value.budget).flatten
+          limits <- Option(value.originalLimits).flatten
+          if value.originalManifest != null
+          state <- Option(value.context).flatMap(x => Option(x.state).flatten)
+          entries <- projection.toOption
+          if C.contextStateValid(state) && state.binding == b &&
+            entries.forall(state.manifest.contains) && state.manifest.exists(item =>
+              item.id == "selected-evidence" && item.reference == "owner-selection" &&
+                item.availability == C.ContextAvailability.Supplied)
+          rebuilt = GoalPhaseApiReview.prepareAssessmentContext(selection, b, b.candidate, selection.selectionCandidate,
+            selection.request, selection.instructions, budget, value.originalManifest, limits,
+            value.inventory, assessment, value.active, Some(value.authenticatedChecks))
+          if rebuilt == value.context
+        } yield state
+        val context = if (contextBound.nonEmpty) value.context else null
+        Right(Some(C.assessmentRouting(assessment, b, context, value.ambiguityJustification).route))
+    }
+  }
 
   /** A native intent is tied to the actual WorkOrder, never a prospective Work. */
   final case class StrategicAttemptIntent(session: String, sourceRevision: String, workKind: String,

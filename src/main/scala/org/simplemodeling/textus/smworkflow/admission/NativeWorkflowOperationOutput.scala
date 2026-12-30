@@ -18,7 +18,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -61,7 +61,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       value.decisionContext.map(d => V.GoalPhaseOrderedDecisionContext(_goal_result(d.requestingResult), d.choice, d.rationale,
         d.decisionReference.map(reference => V.WorkflowArtifactReference(reference.identity, reference.revision)),
         d.inventoryContinuation.map(context => GoalPhaseNativeMetadata.record(context.asJson)),
-        deliveryRoute = d.deliveryRoute.map(route => GoalPhaseNativeMetadata.record(route.asJson)))),
+        deliveryRoute = d.deliveryRoute.map(route => GoalPhaseNativeMetadata.record(route.asJson)),
+        advisorySelection = _goal_advisory(d.requestingResult))),
       value.checkFailure.map(c => V.GoalPhaseCheckFailureContext(c.changedPaths, c.diff, goalValidation(c.validation),
         c.initialPhaseRepair.map(reference => V.WorkflowArtifactReference(reference.identity, reference.revision)),
         c.stepTestReportRepair.map(reference => V.WorkflowArtifactReference(reference.identity, reference.revision)))),
@@ -166,7 +167,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         value.sourceHistoryRecovery.map(GoalPhaseSourceHistoryRecovery.targetRecord),
         value.developmentReconstruction.map(context => GoalPhaseNativeMetadata.record(
           GoalPhaseDevelopmentReconstruction.codec.encode(context))),
-        dependencyDelivery = value.dependencyDelivery.map(offer => GoalPhaseNativeMetadata.record(offer.asJson)))),
+        dependencyDelivery = value.dependencyDelivery.map(offer => GoalPhaseNativeMetadata.record(offer.asJson)),
+        advisorySelection = _goal_advisory(value.result))),
       None, None, None, None, None, None, None, None, progress, None, None, None, None, Vector.empty,
       invocationMetrics = question.current match {
         case decision: WorkflowContinuation.Decision[GoalPhaseOrderedHumanDecision.Input] =>
@@ -426,6 +428,12 @@ private[smworkflow] object NativeWorkflowOperationOutput {
           V.GoalPhaseNativeCommit(c.completion.identity, c.completion.parent, c.completion.tree))),
       value.qualifiedCheckpoint.map(proof => GoalPhaseNativeMetadata.record(proof.asJson)))
   private def _goal_closed(value: GoalPhaseOrderedProgression.ClosedStep): V.GoalPhaseClosedStep = goalClosedStep(value)
+  private def _goal_advisory(value: GoalPhaseNativeWork.Result): Option[V.GoalPhaseReviewAdvisorySelection] =
+    value.advisorySelection.map(s => V.GoalPhaseReviewAdvisorySelection(s.findingOrdinals, s.evidenceReferences,
+      s.ambiguityRationale, s.competingApproaches.map(a => V.GoalPhaseReviewCompetingApproaches(a.items.map(i =>
+        V.GoalPhaseReviewCompetingApproach(i.findingOrdinal, i.kind, i.action, i.rationale, i.affectedPaths,
+          i.reviewReference, i.checksReference))))))
+
   private def _goal_result(value: GoalPhaseNativeWork.Result): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(value.outcome, value.summary, value.findings, GoalPhaseAcceptanceBoundary.publicReport(value.acceptance),
       GoalPhaseFixAssessment.publicReport(value.fixAssessment), GoalPhaseFixIssues.publicReport(value.issueReport),

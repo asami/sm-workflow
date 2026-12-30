@@ -18,7 +18,7 @@ import NativeExternalEvidence.Purpose
   * @since   Oct.  7, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: NativeExternalEvidence.Reader) {
@@ -437,7 +437,8 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
         val proposed = result.planRevision.fold(dependency)(value => dependency.add("planRevision", value.asJson))
         val completion = result.completionConditions.fold(proposed)(value => proposed.add("completionConditions", value.asJson))
         val conditions = result.reviewFollowup.fold(completion)(value => completion.add("reviewFollowup", value.asJson))
-        result.repairFindingSources.fold(conditions)(value => conditions.add("repairFindingSources", value.asJson))
+        val sourced = result.repairFindingSources.fold(conditions)(value => conditions.add("repairFindingSources", value.asJson))
+        result.advisorySelection.fold(sourced)(value => sourced.add("advisorySelection", value.asJson))
       }
   def repositoryReviewBindingC(core: ActionCall.Core, input: RepositorySyncNativeMergeReview.Request,
     submitted: ContinuationResult[RepositorySyncNativeMergeReview.Result]): Consequence[Json] = {

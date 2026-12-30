@@ -58,6 +58,15 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
     given Encoder[Observation] = deriveEncoder
     given Decoder[Observation] = deriveDecoder
   }
+  enum Trend {
+    case Recurrence, Oscillation, Regression
+    def stopReason: String = this match {
+      case Recurrence => "sustained recurrence/stall"
+      case Oscillation => "oscillation"
+      case Regression => "sustained regression"
+    }
+  }
+  final case class TrendEvidence(trend: Trend, observations: Vector[Observation])
   final case class Context(policy: String, selectedLimit: Int, observations: Vector[Observation] = Vector.empty,
     restoration: Option[RestorationLink] = None) {
     def effectiveLimit: Int = math.min(selectedLimit, ceiling)
@@ -69,18 +78,20 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
       if (comparable.exists(_.reference == reference)) this
       else copy(observations = (comparable :+ Observation(scope, reference, findings.toSet)).takeRight(window))
     }
-    def stop: Option[String] = {
+    def trend: Option[TrendEvidence] = {
       val sets = observations.map(_.findings)
       if (sets.size != window || sets.exists(_.isEmpty)) None
       else {
-        val reason = if (sets.distinct.size == 1) Some("sustained recurrence/stall")
-          else if (sets(0) == sets(2) && sets(1) == sets(3) && sets(0) != sets(1)) Some("oscillation")
+        val reason = if (sets.distinct.size == 1) Some(Trend.Recurrence)
+          else if (sets(0) == sets(2) && sets(1) == sets(3) && sets(0) != sets(1)) Some(Trend.Oscillation)
           else if (sets.sliding(2).forall(pair => pair(0).subsetOf(pair(1)) && pair(0) != pair(1)))
-            Some("sustained regression")
+            Some(Trend.Regression)
           else None
-        reason.map(value => policy + ": " + value + "; evidence=" + observations.map(_.reference).mkString(", "))
+        reason.map(value => TrendEvidence(value, observations))
       }
     }
+    def stop: Option[String] = trend.map(value =>
+      policy + ": " + value.trend.stopReason + "; evidence=" + value.observations.map(_.reference).mkString(", "))
   }
   object Context {
     given Encoder[Context] = deriveEncoder

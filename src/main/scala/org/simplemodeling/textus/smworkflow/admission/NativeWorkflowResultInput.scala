@@ -24,7 +24,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Native completion consumes the typed result and owns its state, scope,
   * participant and update boundary. Public callers supply no control envelope.
   * @since   Oct.  9, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowResultInput {
@@ -164,9 +165,10 @@ private[smworkflow] object NativeWorkflowResultInput {
     _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
     _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
     followup <- GoalPhaseReviewFollowup.fromResultC(record)
+    advisory <- GoalPhaseNativeWork.AdvisorySelection.fromResultC(record)
     value <- NativeWorkflowOperationInput.valueC[V.GoalPhaseWorkResult](request, "result")
     result <- goalReviewResultC(value, followup)
-  } yield result.copy(callerRouteObservation = caller)
+  } yield result.copy(callerRouteObservation = caller, advisorySelection = advisory)
 
   private[admission] def goalReviewResultC(value: V.GoalPhaseWorkResult,
     followup: Option[GoalPhaseReviewFollowup.Request]): Consequence[GoalPhaseNativeWork.Result] = for {

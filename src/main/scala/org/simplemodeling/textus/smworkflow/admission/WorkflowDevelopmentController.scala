@@ -156,7 +156,8 @@ private[smworkflow] object WorkflowDevelopmentController {
   final case class Assessment(proposals: Vector[Proposal], missingEdges: Vector[MissingEdge],
     requiredChecks: Vector[RequiredObservation], unidentified: Vector[FindingOccurrence],
     decisionReasons: Vector[String], usage: Option[String] = None, disputedEdges: Vector[MissingEdge] = Vector.empty,
-    missingActiveOccurrences: Vector[OccurrenceKey] = Vector.empty)
+    missingActiveOccurrences: Vector[OccurrenceKey] = Vector.empty,
+    evidenceIncomplete: Boolean = true)
 
   /** Only occurrences explicitly selected by an owner for this candidate are active.
     * Historical variants stay in the inventory and do not create current edges. */
@@ -203,7 +204,7 @@ private[smworkflow] object WorkflowDevelopmentController {
     val mandatoryKinds = Set(GroundKind.Correctness, GroundKind.Security, GroundKind.UsageContract, GroundKind.RequiredFailure)
     val seeds = validGrounds.filter(g => mandatoryKinds(g.kind)).map(_.key).distinct.sortBy(findingKeySort)
     val currentBy = activeKeys.toVector.map(k => k -> seeds.filter(seed => closures(seed)(k))).toMap
-    val proposals = inventory.findings.filter(f => activeOccurrences(f.key).nonEmpty).map { f =>
+    val assessed = inventory.findings.filter(f => activeOccurrences(f.key).nonEmpty).map { f =>
       val os = activeOccurrences(f.key)
       val es = selected(f.key)
       val gs = validGrounds.filter(_.key == f.key)
@@ -240,11 +241,12 @@ private[smworkflow] object WorkflowDevelopmentController {
         Option.when(requiredBy.isEmpty && optional.size == 1 && !uncertain && !cyclic)("owner-supplied " + optional.head.toString + " ground")
       ).flatten
       val owners = gs.flatMap(_.owner).filter(text).distinct.sorted
-      Proposal(f.key, disposition, reasons, if (disposition == Disposition.UNDECIDED || uncertain) "unresolved" else "assessed",
+      (Proposal(f.key, disposition, reasons, if (disposition == Disposition.UNDECIDED || uncertain) "unresolved" else "assessed",
         if (uncertain || disposition == Disposition.UNDECIDED) "uncertain" else "evidenced",
         es.flatMap(_.sourceRefs).distinct.sorted, (reach - f.key).toVector.sortBy(findingKeySort),
-        missingTargets, requiredBy, Option.when(owners.size == 1)(owners.head))
+        missingTargets, requiredBy, Option.when(owners.size == 1)(owners.head)), uncertain || cyclic)
     }
+    val proposals = assessed.map(_._1)
     val checks = required.map { value =>
       if (value.reference.exists(text) && Set("satisfied", "unsatisfied", "not-evaluated")(value.status)) value
       else value.copy(status = "not-evaluated", reference = None)
@@ -263,7 +265,8 @@ private[smworkflow] object WorkflowDevelopmentController {
       Option.when(disputed.nonEmpty)("prerequisite edges disputed")
     ).flatten
     Assessment(proposals, missing, checks, unidentified, reasons, disputedEdges = disputed,
-      missingActiveOccurrences = missingActiveOccurrences)
+      missingActiveOccurrences = missingActiveOccurrences,
+      evidenceIncomplete = !valid(candidate) || !text(planRevision) || assessed.exists(_._2))
   }
 
   /** Assessment context is advisory and never changes the owner's admission or verdict. */
@@ -292,6 +295,52 @@ private[smworkflow] object WorkflowDevelopmentController {
   enum ContextDecision { case Ready, Requesting, Refused }
   final case class ContextResult(decision: ContextDecision, state: Option[ContextState], reason: String,
     unresolved: Vector[String])
+
+  /** A routing recommendation only: it neither changes dispositions nor admits
+    * an assessment, repair, or owner decision. The owner authenticates the
+    * supplied assessment and binding before calling this policy. */
+  enum AssessmentRoute { case Deterministic, Advisory, DecisionNeeded }
+  final case class AssessmentRouting(route: AssessmentRoute, reason: String,
+    obligations: Vector[RequiredObservation], proposals: Vector[Proposal])
+
+  /** The opportunity deliberately excludes the examined candidate and provider:
+    * neither a new candidate nor a new route creates another opportunity. */
+  final case class DivergenceOpportunity(owner: String, session: String, sequence: String, trigger: String)
+  final case class DivergenceAuthority(terminal: Boolean, competingTakeOver: Boolean,
+    unresolvedEffect: Boolean, remainingRepairs: Int, scopeApproved: Boolean, alreadyAssessed: Boolean)
+  def divergenceEligible(opportunity: DivergenceOpportunity, control: GoalPhaseRuntimeRepairControl.Context,
+    authority: DivergenceAuthority): Either[String, DivergenceOpportunity] = {
+    if (opportunity == null || !Vector(opportunity.owner, opportunity.session, opportunity.sequence,
+        opportunity.trigger).forall(text) || control == null || authority == null)
+      Left("opportunity or authority unavailable")
+    else if (control.trend.isEmpty)
+      Left("comparable divergence evidence unavailable")
+    else if (authority.terminal || authority.competingTakeOver || authority.unresolvedEffect ||
+        authority.remainingRepairs <= 0 || !authority.scopeApproved || authority.alreadyAssessed)
+      Left("owner authority or opportunity unavailable")
+    else Right(opportunity)
+  }
+
+  def assessmentRouting(assessment: Assessment, binding: ContextBinding, context: ContextResult,
+    ambiguityJustification: Option[String]): AssessmentRouting = {
+    val checks = Option(assessment).map(_.requiredChecks).getOrElse(Vector.empty)
+    val proposals = Option(assessment).map(_.proposals).getOrElse(Vector.empty)
+    def result(route: AssessmentRoute, reason: String) = AssessmentRouting(route, reason, checks, proposals)
+    if (assessment == null || ambiguityJustification == null)
+      result(AssessmentRoute.DecisionNeeded, "assessment unavailable")
+    else if (assessment.unidentified.nonEmpty || assessment.missingActiveOccurrences.nonEmpty ||
+        assessment.missingEdges.nonEmpty || assessment.disputedEdges.nonEmpty || assessment.evidenceIncomplete)
+      result(AssessmentRoute.DecisionNeeded, "finding or prerequisite evidence unresolved")
+    else if (!proposals.exists(_.disposition == Disposition.UNDECIDED))
+      result(AssessmentRoute.Deterministic, "dispositions resolved by authenticated evidence")
+    else if (!ambiguityJustification.exists(text))
+      result(AssessmentRoute.DecisionNeeded, "ambiguity requires an explicit justification")
+    else if (context == null || context.decision != ContextDecision.Ready || context.unresolved == null ||
+        context.unresolved.nonEmpty || context.state == null || !context.state.exists(s =>
+          s.binding == binding && contextStateValid(s)))
+      result(AssessmentRoute.DecisionNeeded, "assessment context unavailable, incomplete or crossed")
+    else result(AssessmentRoute.Advisory, "justified ambiguity with bound complete context")
+  }
 
   private def contextDigest(value: String): String = GoalPhaseApiReview.diffDigest(value)
   private def contextStateDigest(instructions: String, encoded: String, limits: ContextLimits): String =
@@ -340,7 +389,24 @@ private[smworkflow] object WorkflowDevelopmentController {
   }
   /** Project the owner's S03 assessment without promoting historical observations into active facts. */
   def projectAssessment(binding: ContextBinding, inventory: FindingInventory, assessment: Assessment,
-    active: Set[OccurrenceKey]): Either[String, Vector[ContextItem]] = {
+    active: Set[OccurrenceKey]): Either[String, Vector[ContextItem]] =
+    projectAssessmentInternal(binding, inventory, assessment, active, allowObservedFailure = false)
+
+  /** The owner supplies check executions already authenticated against its
+    * retained validation and candidate. A failed result remains a failed
+    * obligation; only its availability as evidence changes here. */
+  def projectAdvisoryAssessment(binding: ContextBinding, inventory: FindingInventory, assessment: Assessment,
+    active: Set[OccurrenceKey], checks: Vector[GoalPhaseRuntimeRepairControl.RequiredCheckEvidence]): Either[String, Vector[ContextItem]] = {
+    if (binding == null || assessment == null || checks == null || checks.exists(_ == null) ||
+        assessment.requiredChecks.exists(c => c.status == "unsatisfied" && (c.scope != "check" ||
+          !checks.exists(x => x.candidate == binding.candidate && x.planRevision == binding.plan &&
+            x.identity == c.identity && x.status == "unsatisfied" && c.reference.contains(x.reference) && text(x.reference)))))
+      Left("failed-check-evidence-unavailable-or-crossed")
+    else projectAssessmentInternal(binding, inventory, assessment, active, allowObservedFailure = true)
+  }
+
+  private def projectAssessmentInternal(binding: ContextBinding, inventory: FindingInventory, assessment: Assessment,
+    active: Set[OccurrenceKey], allowObservedFailure: Boolean): Either[String, Vector[ContextItem]] = {
     if (!contextBindingValid(binding) || inventory == null || assessment == null || active == null)
       Left("assessment-binding-unavailable")
     else {
@@ -384,14 +450,16 @@ private[smworkflow] object WorkflowDevelopmentController {
         }
         val occurrenceGaps = activeFindings.collect { case (k, o) if o.incomplete =>
           "incomplete-occurrence:" + key(k) + ":" + occurrence(o.key) }
-        val checkGaps = assessment.requiredChecks.filter(c => c.status != "satisfied" || c.reference.isEmpty)
+        val checkGaps = assessment.requiredChecks.filter(c =>
+          (c.status != "satisfied" && !(allowObservedFailure && c.status == "unsatisfied")) || c.reference.isEmpty)
           .map(c => "unresolved-required:" + c.scope + ":" + c.identity)
         val proposalGaps = assessment.proposals.filter(_.sourceRefs.isEmpty).map(p => "missing-finding-reference:" + key(p.key))
         val gaps = occurrenceGaps ++ checkGaps ++ proposalGaps ++ assessment.missingEdges.map(e => "missing:" + key(e.from) + ":" + key(e.to)) ++
           assessment.disputedEdges.map(e => "disputed:" + key(e.from) + ":" + key(e.to)) ++
           assessment.unidentified.map(o => "unidentified:" + occurrence(o.key)) ++
           assessment.missingActiveOccurrences.map(o => "missing-active:" + occurrence(o)) ++
-          assessment.decisionReasons.map("decision:" + _)
+          (if (allowObservedFailure) Option.when(assessment.evidenceIncomplete)("decision:evidence-incomplete").toVector
+            else assessment.decisionReasons.map("decision:" + _))
         val missing = gaps.distinct.sorted.map(id => item(id, id, "unavailable:" + id, id, unavailable = true))
         val all = proposals ++ occurrences ++ checks ++ missing
         if (all.map(_.id).distinct.size != all.size) Left("ambiguous-assessment-identities")

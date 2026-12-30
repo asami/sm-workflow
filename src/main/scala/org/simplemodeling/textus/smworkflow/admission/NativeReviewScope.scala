@@ -11,7 +11,7 @@ import NativeExternalEvidence.Purpose
   * @since   Oct.  8, 2026
   *  version Oct. 26, 2026
   *  version Nov. 17, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeReviewScope {
@@ -23,16 +23,26 @@ private[smworkflow] object NativeReviewScope {
       owner <- text(root, "componentInstance")
       body <- at(root, "attestation")
       input <- at(body, "target")
+      rawResult <- at(body, "result")
+      rawVerdict <- at(rawResult, "verdict")
+      _ <- Either.cond(purpose == Purpose.GoalReview || rawVerdict("advisorySelection").isEmpty, (),
+        "Advisory selection is only supported for Goal review")
       target <- if (purpose == Purpose.StandaloneReview) {
         Json.fromJsonObject(input).as[StandaloneFixExecution.Work].left.map(_.message).flatMap(work =>
           Either.cond(work.kind == "Review", _standalone_target(_standalone(work).asJson), "Standalone scope is not actual review work"))
       } else if (purpose == Purpose.GoalReview) goal(input) else repository(input)
-      result <- at(body, "result").flatMap(resultTarget(_, purpose))
+      result <- resultTarget(rawResult, purpose)
       _ <- if (purpose != Purpose.GoalReview) Right(()) else {
         val conditions = result.hcursor.downField("verdict").downField("completionConditions").focus
         Either.cond(conditions.isEmpty || (input("workKind").flatMap(_.asString).contains("ReviewStep") &&
           input("step").flatMap(_.asString).exists(_.nonEmpty)), (),
           "Completion conditions require an assigned Step review")
+      }
+      _ <- if (purpose != Purpose.GoalReview) Right(()) else {
+        val selection = result.hcursor.downField("verdict").downField("advisorySelection").focus
+        Either.cond(selection.isEmpty || (input("workKind").flatMap(_.asString).contains("ReviewStep") &&
+          input("step").flatMap(_.asString).exists(_.nonEmpty)), (),
+          "Advisory selection requires an assigned Step review")
       }
       _ <- if (purpose != Purpose.GoalReview) Right(()) else {
         val sources = result.hcursor.downField("verdict").downField("repairFindingSources").focus
@@ -202,6 +212,13 @@ private[smworkflow] object NativeReviewScope {
       case None => Right(None)
       case Some(value) => value.as[GoalPhaseReviewFollowup.Request].left.map(_.message).map(result => Some(result.asJson))
     }
+    advisory <- input("advisorySelection") match {
+      case None => Right(None)
+      case Some(value) => advisorySelection(value, findings.size).flatMap { selected =>
+        Either.cond(outcome == "repair" && findings.nonEmpty && findings.forall(_.trim.nonEmpty),
+          Some(selected), "Advisory selection requires an original repair report")
+      }
+    }
     selected = Json.obj("outcome" -> Json.fromString(outcome), "findings" -> Json.fromValues(findings.map(Json.fromString)), "repairSummary" -> summary)
     quality = acceptance.fold(selected)(value => selected.mapObject(_.add("acceptance", value)))
     reported = issues.fold(quality)(value => quality.mapObject(_.add("issueReport", value)))
@@ -210,7 +227,17 @@ private[smworkflow] object NativeReviewScope {
     revised = revision.fold(proposed)(value => proposed.mapObject(_.add("planRevision", value)))
     completed = conditions.fold(revised)(value => revised.mapObject(_.add("completionConditions", value)))
     sourced = sources.fold(completed)(value => completed.mapObject(_.add("repairFindingSources", value)))
-  } yield followup.fold(sourced)(value => sourced.mapObject(_.add("reviewFollowup", value)))
+    followed = followup.fold(sourced)(value => sourced.mapObject(_.add("reviewFollowup", value)))
+  } yield advisory.fold(followed)(value => followed.mapObject(_.add("advisorySelection", value)))
+
+  /** Preserve the complete selected evidence in both review attestation paths.
+    * Ordinals refer to the original report, never to reviewer-assigned IDs.
+    */
+  private[smworkflow] def advisorySelection(value: Json, findingCount: Int): Either[String, Json] = for {
+    parsed <- value.as[GoalPhaseNativeWork.AdvisorySelection].left.map(_.message)
+    _ <- Either.cond(GoalPhaseNativeWork.AdvisorySelection.valid(parsed, findingCount), (),
+      "Advisory selection does not match the original findings")
+  } yield parsed.asJson
 
   private def _effective(input: JsonObject): Either[String, Option[Json]] = input("effectiveAcceptance").filterNot(_.isNull) match {
     case None => Right(None)
