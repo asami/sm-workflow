@@ -723,8 +723,9 @@ private[smworkflow] object GoalPhaseApiReview {
       .map(_.map(base => limit - base + 2).filter(_ > 2))
 
   private def _native_base_bytes_c(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
-    reviewIssueScope: Option[Set[String]], material: Option[Json] = None): Consequence[Option[Int]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
+    reviewIssueScope: Option[Set[String]], material: Option[Json] = None,
+    referencePreparation: Boolean = false): Consequence[Option[Int]] =
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || (!referencePreparation && limit > packageCeiling))
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
@@ -871,16 +872,18 @@ private[smworkflow] object GoalPhaseApiReview {
   }
 
   def measuredNativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
-    requiredPaths: Vector[String], reviewIssueScope: Option[Set[String]], reviewMaterial: Option[Json] = None)(
+    requiredPaths: Vector[String], reviewIssueScope: Option[Set[String]], reviewMaterial: Option[Json] = None,
+    referencePreparation: Boolean = false)(
     materialC: Int => Consequence[GoalPhaseNativeReviewPackage.MaterialObservation]
   ): Consequence[NativePackagePreparation] = {
     import NativePackagePreparation.*
-    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope, reviewMaterial).flatMap {
+    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope, reviewMaterial, referencePreparation).flatMap {
       case None => Consequence.success(Unavailable)
       case Some(base) if base > limit => Consequence.success(Oversized(base.toLong, limit))
       case Some(base) => materialC(limit - base + 2).flatMap { material =>
         material.files match {
-          case Some(files) => nativePackageC(actual, workResource, files, limit, requiredPaths, reviewIssueScope, reviewMaterial)
+          case Some(files) => nativePackageC(actual, workResource, files, limit, requiredPaths, reviewIssueScope,
+            reviewMaterial, referencePreparation)
             .map(_.fold[NativePackagePreparation](Unavailable)(Ready.apply))
           case None => Consequence.success(material.minimumBytes.map(_ + base - 2).filter(_ > limit)
             .fold[NativePackagePreparation](Unavailable)(Oversized(_, limit)))
@@ -892,8 +895,9 @@ private[smworkflow] object GoalPhaseApiReview {
   /** Assemble the public packet shape from an issued native review and its exact tree material. */
   def nativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String,
     files: Vector[(String, String)], limit: Int, requiredPaths: Vector[String] = Vector.empty,
-    reviewIssueScope: Option[Set[String]] = None, reviewMaterial: Option[Json] = None): Consequence[Option[String]] =
-    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > packageCeiling)
+    reviewIssueScope: Option[Set[String]] = None, reviewMaterial: Option[Json] = None,
+    referencePreparation: Boolean = false): Consequence[Option[String]] =
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || (!referencePreparation && limit > packageCeiling))
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {

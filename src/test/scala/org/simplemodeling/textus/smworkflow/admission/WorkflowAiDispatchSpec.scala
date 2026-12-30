@@ -395,6 +395,35 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
   }
 
   "The shared AI encoding boundary" should {
+    "route a compact manifest by the original file WorkOrder size" in {
+      Given("a candidate with an original WorkOrder larger than the inline and bounded limits")
+      import GoalPhaseReviewRouteAdmission.{FileReference, FileScope, Request, Work}
+      import GoalPhaseCoreReview.{Entry, Policy}
+      val scope = FileScope("candidate", 3L * 1024 * 1024,
+        Vector(FileReference("src/Example.scala", "source", false), FileReference("target/evidence.txt", "evidence", false)))
+      val work = Work("fixture-session", "fixture-work", "fixture-candidate", "17")
+      val classification = GoalPhaseCoreReview.reviewClassification(WorkflowAiThinkingPolicy.nativeReviewRouting(WorkKind.ReviewStep))
+      val shape = Record.dataAuto("type" -> "object")
+
+      When("the issued review is encoded by reference")
+      val request = Request(work, "fixture-request", fileScope = Some(scope))
+      val wire = GoalPhaseCoreReview.fileWorkOrderC(request, classification, "Review the issued files.", shape,
+        Policy.VerifiedFree).TAKE
+      val editableReview = request.copy(fileScope = Some(scope.copy(files = Vector(scope.files.head.copy(editable = true)))))
+      val boundedWork = request.copy(fileScope = Some(scope.copy(originalWorkBytes = reviewMaximumBytes.toLong)))
+
+      Then("only the file entry accepts the original large work, and the reference cannot grant review writes")
+      wire.operationBytes shouldBe 3L * 1024 * 1024
+      wire.largeBytes should be < 1024
+      wire.entry(reviewMaximumBytes, None) shouldBe Some(Entry.Large)
+      wire.entry(reviewMaximumBytes, Some(Entry.Bounded)) shouldBe None
+      wire.contract(Entry.Large) shouldBe "textus-ai.claude-file-work-order.v2"
+      GoalPhaseCoreReview.fileWorkOrderC(editableReview, classification, "Review the issued files.", shape,
+        Policy.VerifiedFree).isSuccess shouldBe false
+      GoalPhaseCoreReview.fileWorkOrderC(boundedWork, classification, "Review the issued files.", shape,
+        Policy.VerifiedFree).isSuccess shouldBe false
+    }
+
     "use the inclusive WorkOrder boundary without bypassing a lower configured limit" in {
       Given("an issued WorkOrder with a complete output shape")
       import GoalPhaseCoreReview.{Entry, Policy, reviewClassification, workOrderC}

@@ -32,7 +32,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
     dirty: Vector[G.DirtyPath], files: Vector[SourceFile], work: String, maximumBytes: Int,
     promptForm: Option[String] = None, issuedPrompt: Option[String] = None,
     followupSlotsVersion: Option[Int] = None, prepaidRouting: Option[Boolean] = None,
-    workOrderRouting: Option[Boolean] = None) {
+    workOrderRouting: Option[Boolean] = None,
+    fileScope: Option[GoalPhaseReviewRouteAdmission.FileScope] = None) {
     def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
     def usesWorkOrderRouting: Boolean = workOrderRouting.contains(true)
     def verifiedFreeRouting: Boolean = !usesPrepaidRouting && verifiedFree(followupSlotsVersion)
@@ -40,6 +41,10 @@ private[admission] object GoalPhaseNativeProgramRepair {
   final case class Proposal(result: S.Result, files: Vector[P.File])
   final case class Application(attempt: String, request: P.Request, status: Option[String])
   final case class Applied(record: InstanceRecord, value: Application)
+  final case class DirectObservation(paths: Vector[String], contentDigests: Option[Vector[String]]) {
+    def observed: Boolean = contentDigests.nonEmpty
+  }
+  final case class ObservedDirect(record: InstanceRecord, value: DirectObservation)
   enum ProviderSlot {
     case GroupLocal(unit: Int)
     case GroupDaily(unit: Int)
@@ -52,8 +57,9 @@ private[admission] object GoalPhaseNativeProgramRepair {
   final case class Progress(attempt: A.Retained, material: Material, application: Option[Applied] = None,
     followup: Option[A.RepairFollowup] = None, units: Vector[A.Retained] = Vector.empty,
     providerBindings: Vector[A.Binding] = Vector.empty, pendingSlot: Option[ProviderSlot] = None,
-    claude: Option[A.RetainedClaude] = None, groupedClaude: Map[Int, A.RetainedClaude] = Map.empty) {
-    def complete: Boolean = application.exists(_.value.status.contains("applied"))
+    claude: Option[A.RetainedClaude] = None, groupedClaude: Map[Int, A.RetainedClaude] = Map.empty,
+    direct: Option[ObservedDirect] = None) {
+    def complete: Boolean = application.exists(_.value.status.contains("applied")) || direct.exists(_.value.observed)
     def completedClaude: Vector[A.RetainedClaude] =
       (claude.toVector ++ groupedClaude.toVector.sortBy(_._1).map(_._2))
         .filter(_.value.outcome.exists(_.status == "completed"))
@@ -85,7 +91,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
       val withprompt = if (value.issuedPrompt.isEmpty) prior.remove("issuedPrompt") else prior
       val withslots = if (value.followupSlotsVersion.isEmpty) withprompt.remove("followupSlotsVersion") else withprompt
       val prepaid = if (value.prepaidRouting.isEmpty) withslots.remove("prepaidRouting") else withslots
-      if (value.workOrderRouting.isEmpty) prepaid.remove("workOrderRouting") else prepaid
+      val workorder = if (value.workOrderRouting.isEmpty) prepaid.remove("workOrderRouting") else prepaid
+      if (value.fileScope.isEmpty) workorder.remove("fileScope") else workorder
     }
   }
   private[admission] given Decoder[Material] = deriveDecoder
@@ -170,7 +177,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
   def preflightC(source: F.Session, d: F.Declaration, core: ActionCall.Core, original: InstanceRecord,
     controller: O.State, candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
     work: WorkflowInteraction[S.Request, Nothing], version: Int, discoverGroups: Boolean,
-    prepaidRouting: Boolean = false, workOrderRouting: Boolean = false): Consequence[Either[String, Preflight]] = for {
+    prepaidRouting: Boolean = false, workOrderRouting: Boolean = false,
+    referencePreparation: Boolean = false): Consequence[Either[String, Preflight]] = for {
     input <- NativeWorkflowOperationOutput.workInputC(work)
     raw <- WorkflowWorkOrderJsonV1.encodeC(work, S.inputCodec)
     result <- candidate.payload.candidate match {
@@ -183,7 +191,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
             !retained.exists((actual, diff) => actual == paths && GoalPhaseNativeCandidate.workDiff(candidate.payload).contains(diff)))
           Consequence.success(Left("incomplete-context: retained candidate does not cover the repair files"))
         else _prepare_c(d, core, source, original, controller, candidate, validation, raw, input, snapshot,
-          paths, retained.get._2, Some(version), discoverGroups, prepaidRouting, workOrderRouting)
+          paths, retained.get._2, Some(version), discoverGroups, prepaidRouting, workOrderRouting, referencePreparation)
       case _ => Consequence.success(Left("unsupported-work-shape: no ordinary failed check or original review finding"))
     }
   } yield result
@@ -191,7 +199,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private def _prepare_c(d: F.Declaration, core: ActionCall.Core, source: F.Session, original: InstanceRecord,
     controller: O.State, candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
     raw: String, input: S.Request, snapshot: O.Snapshot, paths: Vector[String], diff: String, version: Option[Int],
-    discovergroups: Boolean, prepaidrouting: Boolean, workorderrouting: Boolean):
+    discovergroups: Boolean, prepaidrouting: Boolean, workorderrouting: Boolean, referencePreparation: Boolean):
     Consequence[Either[String, Preflight]] = for {
     limit <- if (workorderrouting) Consequence.success(GoalPhaseCoreReview.largeLimit)
       else GoalPhaseApiReview.packageLimitC(core)
@@ -286,15 +294,19 @@ private[admission] object GoalPhaseNativeProgramRepair {
         if (groupVersion.nonEmpty) Consequence.success(Right(Preflight.Grouped(groupVersion.get)))
         else if (grouped.exists(count => count != units.size || !units.forall(unitPrompt(_, material, assigned).nonEmpty)))
           Consequence.success(Left("incomplete-context: no complete set of independently attributable repair units"))
-        else if (reviewfinding && scoped.forall(_.getBytes(UTF_8).length > limit))
+        else if (!referencePreparation && reviewfinding && scoped.forall(_.getBytes(UTF_8).length > limit))
           Consequence.success(Left(scopeRefusal(scoped, limit)))
         else {
-          val (prompt, bounded) = selectFirstPrompt(_prompt(input, material, diff, managedDiagnostics), scoped, limit)
+          val full = _prompt(input, material, diff, managedDiagnostics)
+          val (prompt, bounded) = if (referencePreparation &&
+              full.getBytes(UTF_8).length > WorkflowAiDispatch.reviewMaximumBytes) (full, false)
+            else selectFirstPrompt(full, scoped, limit)
           val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"),
             issuedPrompt = Option.when(bounded)(prompt), followupSlotsVersion = version,
             prepaidRouting = Option.when(prepaidrouting)(true), workOrderRouting = Option.when(workorderrouting)(true))
           val bytes = prompt.getBytes(UTF_8).length
-          if (bytes > limit) Consequence.success(Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes"))
+          if (bytes > limit && !referencePreparation)
+            Consequence.success(Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes"))
           else GoalPhaseNativeReviewPackage.materialC(core, snapshot.tree, paths, diff, Int.MaxValue).map {
             case None => Left("incomplete-context: candidate diff cannot be attributed to all replacement files")
             case Some(_) => Right(Preflight.Ready(A.Binding(source.current.identity.value, original.revision.value, kind,
@@ -323,6 +335,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
       material.promptForm.forall(Set("full", "bounded")) && material.followupSlotsVersion != null &&
       material.prepaidRouting != null && material.prepaidRouting.forall(identity) &&
       material.workOrderRouting != null && material.workOrderRouting.forall(identity) &&
+      material.fileScope != null && material.fileScope.forall(scope => material.usesWorkOrderRouting &&
+        scope.files.filter(_.editable).map(_.path) == material.files.map(_.path)) &&
       (!material.usesWorkOrderRouting || material.followupSlotsVersion.contains(2)) &&
       (!material.usesPrepaidRouting || material.usesWorkOrderRouting || verifiedFree(material.followupSlotsVersion)) &&
       material.followupSlotsVersion.forall(v => Set(2, 3, 5, 6, 7)(v) || groupCount(Some(v)).nonEmpty) && material.issuedPrompt != null &&
@@ -1051,6 +1065,116 @@ private[admission] object GoalPhaseNativeProgramRepair {
       Consequence.unit else F.invalid("Repair files differ from their retained complete UTF-8 bytes")
   } yield ()
 
+  private[admission] def stageReferencesC(d: F.Declaration, core: ActionCall.Core, material: Material,
+    prompt: String, originalBytes: Long): Consequence[GoalPhaseReferencedWork.Issued] = for {
+    text <- prompt.linesIterator.toVector.lastOption.map(Consequence.success)
+      .getOrElse(F.invalid("Referenced repair has no issued material"))
+    packet <- io.circe.parser.parse(text).fold(_ => F.invalid("Referenced repair material is malformed"), Consequence.success)
+    diff <- packet.hcursor.get[String]("diff").fold(_ => F.invalid("Referenced repair has no issued diff"), Consequence.success)
+    source = material.files.map(file => file.path -> file.text)
+    evidence = packet.mapObject(_.remove("diff").remove("replaceableFiles"))
+    issued <- GoalPhaseReferencedWork.stageC(core, originalBytes, source, source.map(_._1).toSet, diff, evidence.noSpaces)
+    _ <- currentC(d, core, material, Vector.empty).recoverWith(error =>
+      GoalPhaseReferencedWork.discardC(core, issued.scope).flatMap(_ => Consequence.Failure(error)))
+  } yield issued
+
+  private[admission] def directlyObservedC(d: F.Declaration, core: ActionCall.Core, material: Material,
+    paths: Vector[String]): Consequence[Vector[String]] = for {
+    before <- _observe_c(d, core, material.head, material.tree)
+    edits = paths.toSet
+    allowed = material.fileScope.toVector.flatMap(_.files).filter(_.editable).map(_.path).toSet
+    expected = material.dirty.map(row => if (edits(row.path)) row.copy(worktree = 'M') else row)
+    _ <- if (paths.nonEmpty && paths.size == edits.size && edits.subsetOf(allowed) &&
+        edits.subsetOf(material.dirty.filter(_.worktree == ' ').map(_.path).toSet) && before == expected) Consequence.unit
+      else F.invalid("Direct Claude repair disagrees with the observed issued worktree delta")
+    contents <- GoalPhaseReferencedWork.readSourcesC(core, material.files.map(_.path))
+    after <- _observe_c(d, core, material.head, material.tree)
+    original = material.files.map(file => file.path -> file.text).toMap
+    _ <- if (before == after && contents.forall { (path, text) =>
+        original.get(path).exists(value => (value != text) == edits(path))
+      }) Consequence.unit
+      else F.invalid("Direct Claude repair does not match the selected source contents")
+    byPath = contents.toMap
+  } yield paths.map(path => _source_digest(byPath(path)))
+
+  private def _direct_reference(attempt: String, event: String): WorkflowMechanicalTransition.Reference =
+    WorkflowMechanicalTransition.Reference(attempt + ":workspace-observation-" + event, "1")
+
+  private given Encoder[DirectObservation] = deriveEncoder
+  private given Decoder[DirectObservation] = deriveDecoder
+  private val _direct_codec = new WorkflowResultJsonV1.PayloadCodec[DirectObservation] {
+    val typeIdentity = "GoalPhaseNativeProgramRepairWorkspaceObservation"
+    def encode(value: DirectObservation): Json = value.asJson
+    def decode(value: Json): Either[String, DirectObservation] = value.as[DirectObservation].left.map(_.message).flatMap(result =>
+      Either.cond(result.asJson == value && result.paths.nonEmpty && result.paths.distinct == result.paths &&
+        result.contentDigests.forall(digests => digests.size == result.paths.size && digests.forall(_.matches("[0-9a-f]{64}"))),
+        result, "invalid direct repair observation"))
+  }
+
+  private[admission] def retainedDirectC(source: F.Session, core: ActionCall.Core, progress: Progress):
+    Consequence[Option[ObservedDirect]] = GoalPhaseCoreRepair.usesDirectEdit(progress.attempt.binding) match {
+    case false => Consequence.success(None)
+    case true => for {
+      adapter <- source.storage.bindMechanicalC(F.advanceOperation, _direct_codec)
+      attempt = A.identity(progress.attempt.binding)
+      intentReference = _direct_reference(attempt, "intent")
+      resultReference = _direct_reference(attempt, "result")
+      intention <- adapter.loadRetainedC(intentReference)(using core.executionContext)
+      result <- adapter.loadRetainedC(resultReference)(using core.executionContext)
+      saved <- intention match {
+        case None if result.isEmpty => Consequence.success(None)
+        case Some(value) => for {
+          edit <- progress.attempt.outcome.flatMap(GoalPhaseCoreRepair.directEdit(progress.attempt.binding, _))
+            .map(Consequence.success).getOrElse(F.invalid("Direct observation has no retained terminal edit"))
+          expected = DirectObservation(edit.changedPaths, None)
+          _ <- if (value.receipt.current == progress.attempt.record && value.receipt.payload.value == expected) Consequence.unit
+            else F.invalid("Direct observation crossed its retained terminal edit")
+          intended <- GoalPhaseSourceHistoryRecovery._adjacent_c(source.current, progress.attempt.record,
+            value.receipt.next, intentReference.identity)
+          observed <- result match {
+            case None if intended == source.current => Consequence.success(ObservedDirect(intended, expected))
+            case Some(found) if found.receipt.current == intended &&
+                found.receipt.payload.value.paths == expected.paths && found.receipt.payload.value.observed =>
+              GoalPhaseSourceHistoryRecovery._adjacent_c(source.current, intended, found.receipt.next, resultReference.identity)
+                .map(ObservedDirect(_, found.receipt.payload.value))
+            case _ => F.invalid("Direct observation does not match its saved intent")
+          }
+        } yield Some(observed)
+        case _ => F.invalid("Direct observation result has no exact retained intent")
+      }
+    } yield saved
+  }
+
+  private[admission] def observeDirectC(source: F.Session, d: F.Declaration, core: ActionCall.Core, progress: Progress,
+    edit: GoalPhaseCoreRepair.DirectEdit, digests: Vector[String]): Consequence[ObservedDirect] = {
+    def _save_(adapter: WorkflowManagedMechanicalTransition[DirectObservation], previous: InstanceRecord,
+      value: DirectObservation, event: String): Consequence[InstanceRecord] = {
+      val reference = _direct_reference(A.identity(progress.attempt.binding), event)
+      val entry = F.history(previous, "phase.Repair", reference.identity)
+      val program = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
+      for {
+        expected <- previous.appendC(previous.revision, entry)
+        persisted <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference, previous,
+          previous.revision, entry, TypedValue(_direct_codec.typeIdentity, value)), program)(using core.executionContext)
+        _ <- if (persisted.receipt.current == previous && persisted.receipt.next == expected &&
+            persisted.receipt.payload.value == value) Consequence.unit
+          else F.invalid("Direct repair observation differs from the retained checkpoint")
+      } yield expected
+    }
+    for {
+      adapter <- source.storage.bindMechanicalC(F.advanceOperation, _direct_codec)
+      baseline = DirectObservation(edit.changedPaths, None)
+      intended <- progress.direct match {
+        case Some(value) if value.value == baseline && value.record == source.current => Consequence.success(value.record)
+        case None if progress.attempt.record == source.current =>
+          _save_(adapter, progress.attempt.record, baseline, "intent")
+        case _ => F.invalid("Direct observation lost its retained repair frontier")
+      }
+      actual = baseline.copy(contentDigests = Some(digests))
+      saved <- _save_(adapter, intended, actual, "result")
+    } yield ObservedDirect(saved, actual)
+  }
+
   private def _supported(input: S.Request, validation: GoalPhaseNativeValidation.Payload): Boolean = {
     val check = input.checkFailure.exists(failure => failure.validation == validation && failure.initialPhaseRepair.isEmpty &&
       failure.stepTestReportRepair.isEmpty && GoalPhaseNativeValidation.repairable(validation) &&
@@ -1115,6 +1239,22 @@ private[admission] object GoalPhaseNativeProgramRepair {
   } yield expected
 
   private val _schema = _repair_schema(bounded = false, acceptance = None)
+
+  private[admission] def directResultSchema(input: S.Request): Record = {
+    val acceptance = input.selectedPlan.effectiveAcceptance.exists(value =>
+      GoalPhaseAcceptanceBoundary.applicable(value, "RepairStep").nonEmpty)
+    val issues = GoalPhaseFixIssues.assigned(input).nonEmpty
+    val required = Vector("outcome", "summary", "findings") ++ Option.when(acceptance)("acceptance") ++
+      Option.when(issues)("issueReport")
+    Record.dataAuto("type" -> "object", "required" -> required,
+      "properties" -> Record.dataAuto(
+        "outcome" -> Record.dataAuto("enum" -> Vector("completed", "decision-needed")),
+        "summary" -> Record.dataAuto("type" -> "string"),
+        "findings" -> Record.dataAuto("type" -> "array", "items" -> Record.dataAuto("type" -> "string")),
+        "issueReport" -> Record.dataAuto("type" -> "object"),
+        "acceptance" -> Record.dataAuto("type" -> "object"),
+        "fixAssessment" -> Record.dataAuto("type" -> "object")))
+  }
 
   /** A model that writes only what the form requires must still give an edit that can be admitted. */
   private def _result_schema(binding: A.Binding): Record = {

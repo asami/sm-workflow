@@ -9,7 +9,7 @@ components:
   - namespace: org.simplemodeling.textus
     id: AiRuntime
     version: 0.2.4-SNAPSHOT
-    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.generic-result-evaluation.v1, textus-ai.work-routing.v1, textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1, textus-ai.codex-assignment-resolution.v2, textus-ai.independent-review.v1, textus-ai.claude-large-review.v1, textus-ai.work-order-routing.v1, textus-ai.claude-large-work-order.v1]
+    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.generic-result-evaluation.v1, textus-ai.work-routing.v1, textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1, textus-ai.codex-assignment-resolution.v2, textus-ai.independent-review.v1, textus-ai.claude-large-review.v1, textus-ai.work-order-routing.v1, textus-ai.claude-large-work-order.v1, textus-ai.claude-file-work-order.v2]
 spi:
   bindings:
     - socket:

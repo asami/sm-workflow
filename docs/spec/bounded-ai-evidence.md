@@ -22,10 +22,19 @@ AI Core owns destination selection and byte limits. At most one external
 destination can execute for an attempt. A confirmed pre-send decline can
 leave another destination eligible. An unsuccessful or uncertain external
 effect cannot. Above 524,288 UTF-8 WorkOrder bytes the caller uses AI Core's
-large WorkOrder operation, subject to that operation's envelope limit.
+file-referenced Claude WorkOrder operation when the installed runner advertises
+that capability. Only the compact instruction, schema and reference envelope
+counts against its 128 KiB limit. The reference names the issued workspace
+and its selected files. Candidate source, diff and evidence are read through
+the authorized file bridge. An in-process callback compares the bytes used by
+the bridge with the issued text. AI Core checks later reads of an edited file
+against its last confirmed write. A crossed read ends the attempt without
+returning the crossed text. Review access is read-only. Repair can edit only
+the issued editable source paths. sm-workflow compares the confirmed edits
+with the actual worktree, then submits the semantic result to normal candidate
+capture, validation and review. A possibly partial edit remains unresolved.
 Evidence follow-up requires a recorded request for evidence and retains its
-route and model. A provider result remains a candidate for the workflow's
-review or repair admission. Existing records retain their original protocol.
+route and model. Existing inline records retain their original protocol.
 
 ## Shared form
 

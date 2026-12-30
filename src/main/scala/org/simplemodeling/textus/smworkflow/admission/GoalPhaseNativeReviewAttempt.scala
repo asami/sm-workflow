@@ -1191,7 +1191,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val status = metadata.getOrElse("ai.task.disposition", "")
     val provider = metadata.get("ai.execution.provider")
     val model = response.model
-    val active = if (metadata.get("ai.task.contract").contains(_core_large_contract(binding)))
+    val active = if (metadata.get("ai.task.contract").exists(_core_large_contracts(binding)))
       metadata.get("ai.task.attempt_id").filter(_ => !binding.usesWorkOrderRouting ||
         metadata.get("ai.task.route").contains("claude-cli")).map("claude-cli" -> _)
     else _core_bounded_attempt(metadata)
@@ -1496,9 +1496,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   /** Resolve source only from the immutable tree named by this issued review. */
   private[admission] def prepareSourceFollowupC(core: ActionCall.Core, binding: Binding, input: S.Request,
-    outcome: Outcome, workResource: String, packet: String, routeLimit: Int): Consequence[Either[String, String]] = {
+    outcome: Outcome, workResource: String, packet: String, routeLimit: Int,
+    referencedPaths: Option[Set[String]] = None): Consequence[Either[String, String]] = {
     val bound = for {
       req <- Option(outcome).flatMap(_.missingSource)
+      if referencedPaths.forall(_.contains(req.path))
       context <- Option(input).flatMap(_.review)
       receipt <- outcome.receipt
       if binding != null && binding.matches(input) && _valid_outcome(binding, outcome) &&
@@ -1529,7 +1531,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         selected = GoalPhaseNativeReviewPackage.selectedRanges(content)
         if selected.forall(_.forall(_.path == path))
       } yield acc ++ selected.getOrElse(Vector(GoalPhaseBoundedContext.EvidenceRange(path, 1, Int.MaxValue))) }
-    } yield (req, paths, prior)
+    } yield (req, paths, if (referencedPaths.isDefined) Vector.empty else prior)
     bound match {
       case None => Consequence.success(Left("source-evidence-unavailable-or-crossed"))
       case Some((req, paths, prior)) =>
@@ -1861,7 +1863,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     "followup-first-usage-unavailable", "followup-cumulative-budget-unavailable", "followup-input-limit-exceeded",
     "grouped-first-not-completed", "core-review-not-started", "core-review-work-order-over-limit",
     "core-review-work-order-not-encoded", "core-review-work-order-runner-unavailable",
-    "core-review-large-work-order-runner-unavailable", "core-review-state-owner-unavailable",
+    "core-review-large-work-order-runner-unavailable", "core-review-state-owner-unavailable", "core-review-file-scope-unavailable",
     "core-review-work-order-refused-before-send")
   private val _unknown = Set("provider-result-unconfirmed", "provider-result-unbound", _result_not_admitted)
   private val _usage = Vector("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens")
@@ -2065,7 +2067,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
             } && WorkflowAiDispatch.phaseReceiptValid(metadata, _core_request_identity(binding, receipt),
               binding.continuation, receipt.model, allowClaude = true,
               allowPrepaid = binding.usesWorkOrderRouting && binding.usesPrepaidRouting)
-        case Some(contract) if contract == _core_large_contract(binding) =>
+        case Some(contract) if _core_large_contracts(binding)(contract) =>
           owned && receipt.provider.contains("claude-code") &&
             (!binding.usesWorkOrderRouting || (metadata.get("ai.task.route").contains("claude-cli") &&
               metadata.get("sm.workflow.review_owner_route").contains("claude-cli"))) &&
@@ -2082,15 +2084,16 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val fields = receipt.facts.hcursor
     binding.usesCoreRouting && fields.get[String]("ai.task.id").contains(_core_request_identity(binding, receipt)) &&
       receipt.facts.asObject.exists(_.values.forall(_.isString)) &&
-      fields.get[String]("ai.task.contract").toOption.exists(Set(_core_bounded_contract(binding), _core_large_contract(binding))) &&
+      fields.get[String]("ai.task.contract").toOption.exists(_core_large_contracts(binding) + _core_bounded_contract(binding)) &&
       (!binding.usesWorkOrderRouting || fields.get[String]("ai.task.work_identity").contains(binding.continuation))
   }
 
   private def _core_bounded_contract(binding: Binding): String =
     if (binding.usesWorkOrderRouting) GoalPhaseCoreReview.workOrderCapability else GoalPhaseCoreReview.boundedCapability
 
-  private def _core_large_contract(binding: Binding): String =
-    if (binding.usesWorkOrderRouting) GoalPhaseCoreReview.largeWorkOrderCapability else GoalPhaseCoreReview.largeCapability
+  private def _core_large_contracts(binding: Binding): Set[String] =
+    if (binding.usesWorkOrderRouting) Set(GoalPhaseCoreReview.largeWorkOrderCapability, GoalPhaseCoreReview.fileWorkOrderCapability)
+    else Set(GoalPhaseCoreReview.largeCapability)
 
   private def _core_request_identity(binding: Binding, receipt: Receipt): String = {
     val fields = receipt.facts.hcursor

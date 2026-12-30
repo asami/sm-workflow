@@ -21,9 +21,16 @@ private[smworkflow] object WorkflowFileExecution {
     text: String, mode: FileWriteMode): Consequence[FileWriteTextResult] =
     _owning_c(core).flatMap(_.writeC(target, path, text, mode))
 
+  def writeTextC(core: ActionCall.Core, target: FileTarget, path: WorkspaceFilePath,
+    text: String, mode: FileWriteMode, policy: FileWritePolicy): Consequence[FileWriteTextResult] =
+    _owning_c(core).flatMap(_.writeC(target, path, text, mode, policy))
+
   def prepareDirectoryC(core: ActionCall.Core, target: FileTarget,
     path: WorkspaceFilePath): Consequence[FilePrepareDirectoryResult] =
     _owning_c(core).flatMap(_.prepareDirectoryC(target, path))
+
+  def deleteC(core: ActionCall.Core, target: FileTarget, path: WorkspaceFilePath): Consequence[FileDeleteResult] =
+    _owning_c(core).flatMap(_.deleteC(target, path))
 
   def writeBytesC(core: ActionCall.Core, target: FileTarget, path: WorkspaceFilePath,
     bytes: Vector[Byte], representation: FileRepresentation): Consequence[FileWriteBytesResult] =
@@ -56,8 +63,13 @@ private[smworkflow] object WorkflowFileExecution {
     def writeC(target: FileTarget, path: WorkspaceFilePath, text: String,
       mode: FileWriteMode): Consequence[FileWriteTextResult] =
       executeProgram(file_write_text(target, path, text, mode))
+    def writeC(target: FileTarget, path: WorkspaceFilePath, text: String,
+      mode: FileWriteMode, policy: FileWritePolicy): Consequence[FileWriteTextResult] =
+      executeProgram(file_write_text(target, path, text, mode, policy))
     def prepareDirectoryC(target: FileTarget, path: WorkspaceFilePath): Consequence[FilePrepareDirectoryResult] =
       executeProgram(file_prepare_directory(target, path))
+    def deleteC(target: FileTarget, path: WorkspaceFilePath): Consequence[FileDeleteResult] =
+      executeProgram(file_delete(target, path))
     def writeBytesC(target: FileTarget, path: WorkspaceFilePath, bytes: Vector[Byte],
       representation: FileRepresentation): Consequence[FileWriteBytesResult] =
       executeProgram(file_write_bytes(target, path, bytes, representation))

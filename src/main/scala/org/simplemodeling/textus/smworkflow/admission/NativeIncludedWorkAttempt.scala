@@ -158,7 +158,7 @@ private[admission] object NativeIncludedWorkAttempt {
 
   def summary(retained: Retained): String = {
     val provider = retained.outcome.flatMap(_.evidence).flatMap(_.hcursor.get[String]("ai.execution.provider").toOption)
-      .filter(Set("openai", "ollama")).getOrElse("OpenAI")
+      .filter(Set("openai", "ollama", "claude-code")).getOrElse("OpenAI")
     val work = provider + " " + retained.binding.kind + " " + retained.binding.continuation
     retained.outcome match {
       case None => work + " remains uncertain after its retained intent."
@@ -253,7 +253,8 @@ private[admission] object NativeIncludedWorkAttempt {
         value.kind == "RepairStep" && value.session == binding.session &&
         value.work == binding.continuation && value.candidate.tree == binding.candidate)
       val input = send.workOrder.fold(send.input)(_.wire.text)
-      val evaluate = judge(binding, send.admission)
+      val evaluate = if (GoalPhaseCoreRepair.usesDirectEdit(binding)) GoalPhaseCoreRepair.directJudge(binding)
+        else judge(binding, send.admission)
       var observed = Option.empty[Outcome]
       def _dispatch_(supply: () => Consequence[String]): Consequence[WorkflowAiDispatch.GenericOutcome] = send.workOrder match {
         case Some(dispatch) =>
@@ -517,7 +518,8 @@ private[admission] object NativeIncludedWorkAttempt {
   /** Call only after the owner has saved this exact follow-up intent. */
   private[admission] def sendRepairFollowup(core: ActionCall.Core, intent: RepairFollowup, send: Send,
     retainRejected: RejectionCapture = _skip_capture): Outcome =
-    if (!validRepairFollowup(intent) || intent.phase != "intent" || !_valid_send(intent.second, send) || intent.verifiedDailyTerra.contains(true))
+    if (!validRepairFollowup(intent) || intent.phase != "intent" || GoalPhaseCoreRepair.usesDirectEdit(intent.first) ||
+        !_valid_send(intent.second, send) || intent.verifiedDailyTerra.contains(true))
       Outcome("not-dispatched", "followup-evidence-unavailable")
     else if (send.workOrder.exists(dispatch => !dispatch.wire.request.continuation.exists(value =>
         GoalPhaseCoreRepair.continuation(intent.first, intent.firstOutcome, identity(intent.second)).contains(value) &&
@@ -771,6 +773,7 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _valid_binding(binding: Binding): Boolean =
     binding.sourceRevision > 0 && binding.sourceRevision <= Long.MaxValue - 2 && _task_kinds.contains(binding.kind) &&
       Vector(binding.session, binding.continuation, binding.candidate).forall(_text) && binding.input != null &&
+      GoalPhaseCoreRepair.directBindingValid(binding) &&
       binding.requestSuffix != null && binding.requestSuffix.forall(suffix => binding.kind == "phase-repair" &&
         (suffix == "followup-1" || _claude_slot(suffix) && _claude_slot_in_material(binding, suffix) || _daily_slot(suffix) ||
           (2 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-unit-$n"))) &&
@@ -802,10 +805,13 @@ private[admission] object NativeIncludedWorkAttempt {
 
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.forall(_.isObject) &&
     (if (GoalPhaseCoreRepair.applies(binding)) outcome.answered.isEmpty && outcome.earlier.isEmpty else _sends_valid(binding, outcome)) &&
+    (!GoalPhaseCoreRepair.usesDirectEdit(binding) || Set("not-dispatched", "returned", "uncertain")(outcome.status)) &&
     (outcome.status match {
     case "not-dispatched" if outcome.reason == _preparation_not_dispatched =>
       _repair_preparation_scope(binding) && _proved_preparation_no_send(outcome)
     case "not-dispatched" => (_skip_reasons(outcome.reason) || _refusal_reasons(outcome.reason)) && outcome.result.isEmpty
+    case "returned" if GoalPhaseCoreRepair.usesDirectEdit(binding) =>
+      GoalPhaseCoreRepair.directEdit(binding, outcome).nonEmpty
     case "returned" => outcome.reason == "included-provider-result" && outcome.result.exists(_.isObject) &&
       (if (GoalPhaseCoreRepair.applies(binding)) GoalPhaseCoreRepair.receiptValid(binding, outcome)
        else if (binding.requestSuffix.exists(_daily_slot)) _included_receipt(binding, outcome)

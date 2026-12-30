@@ -19,6 +19,8 @@ private[admission] object GoalPhaseCoreReview {
   val boundedCapability = Admission.capability
   val workOrderCapability = "textus-ai.work-order-routing.v1"
   val largeWorkOrderCapability = "textus-ai.claude-large-work-order.v1"
+  val fileWorkOrderCapability = "textus-ai.claude-file-work-order.v2"
+  val fileWorkOrderLimit = 128 * 1024
 
   enum Entry {
     case Bounded, Large
@@ -51,23 +53,35 @@ private[admission] object GoalPhaseCoreReview {
     def classification: Classification
     def policy: Policy
     def isWorkOrder: Boolean
-    lazy val text: String = packet.noSpaces
+    def referencedPrompt: Option[String] = None
+    lazy val text: String = referencedPrompt.getOrElse(packet.noSpaces)
     lazy val boundedBytes: Int = text.getBytes(UTF_8).length
-    lazy val largeBytes: Int = Json.obj("prompt" -> text.asJson, "schema" -> shape).noSpaces.getBytes(UTF_8).length
+    def operationBytes: Long = request.fileScope.fold(boundedBytes.toLong)(_.originalWorkBytes)
+    lazy val largeBytes: Int = {
+      val fields = request.fileScope.toVector.map(_ => "contract" -> fileWorkOrderCapability.asJson) ++
+        Vector("prompt" -> text.asJson, "schema" -> shape) ++ request.fileScope.map(scope => "files" -> scope.files.asJson)
+      Json.obj(fields*).noSpaces.getBytes(UTF_8).length
+    }
 
     def contract(entry: Entry): String = entry match {
       case Entry.Bounded => if (isWorkOrder) workOrderCapability else boundedCapability
+      case Entry.Large if request.fileScope.nonEmpty => fileWorkOrderCapability
       case Entry.Large => if (isWorkOrder) largeWorkOrderCapability else largeCapability
     }
 
     def entry(limit: Int, prior: Option[Entry]): Option[Entry] = {
-      val bounded = boundedBytes <= math.min(limit, WorkflowAiDispatch.reviewMaximumBytes)
-      def _large_ : Boolean = (!isWorkOrder || boundedBytes > WorkflowAiDispatch.reviewMaximumBytes) &&
-        largeBytes <= largeLimit
-      prior match {
-        case Some(Entry.Bounded) => Option.when(bounded)(Entry.Bounded)
-        case Some(Entry.Large) => Option.when(_large_)(Entry.Large)
-        case None => if (bounded) Some(Entry.Bounded) else Option.when(_large_)(Entry.Large)
+      if (request.fileScope.nonEmpty)
+        Option.when(prior.forall(_ == Entry.Large) && operationBytes > WorkflowAiDispatch.reviewMaximumBytes &&
+          largeBytes <= fileWorkOrderLimit)(Entry.Large)
+      else {
+        val bounded = boundedBytes <= math.min(limit, WorkflowAiDispatch.reviewMaximumBytes)
+        def _large_ : Boolean = (!isWorkOrder || boundedBytes > WorkflowAiDispatch.reviewMaximumBytes) &&
+          largeBytes <= largeLimit
+        prior match {
+          case Some(Entry.Bounded) => Option.when(bounded)(Entry.Bounded)
+          case Some(Entry.Large) => Option.when(_large_)(Entry.Large)
+          case None => if (bounded) Some(Entry.Bounded) else Option.when(_large_)(Entry.Large)
+        }
       }
     }
   }
@@ -80,7 +94,8 @@ private[admission] object GoalPhaseCoreReview {
   }
 
   final case class WorkOrderWire private[GoalPhaseCoreReview] (request: Admission.Request, packet: Json,
-    schema: Record, shape: Json, classification: Classification, policy: Policy) extends SentWire {
+    schema: Record, shape: Json, classification: Classification, policy: Policy,
+    override val referencedPrompt: Option[String] = None) extends SentWire {
     val isWorkOrder = true
   }
 
@@ -92,31 +107,67 @@ private[admission] object GoalPhaseCoreReview {
     WorkflowAiDispatch.selectedSupportsCapability(core, runner, workOrderCapability) &&
       WorkflowAiDispatch.selectedSupportsCapability(core, runner, WorkflowAiDispatch.evaluationCapability)
 
+  def fileWorkOrderAvailable(core: ActionCall.Core, runner: AiRunner): Boolean =
+    WorkflowAiDispatch.selectedSupportsCapability(core, runner, fileWorkOrderCapability) &&
+      WorkflowAiDispatch.selectedSupportsCapability(core, runner, WorkflowAiDispatch.evaluationCapability)
+
   def wireC(request: Admission.Request, routing: WorkflowAiThinkingPolicy.ReviewRouting,
     prompt: String, criteria: Vector[String], checks: String, schema: Record): Consequence[Wire] =
-    _output_shape_c(schema).map(shape => Wire(request, _packet(request, prompt, criteria, checks, shape), schema, shape, routing))
+    if (request.fileScope.nonEmpty) _invalid("An inline review cannot carry a file scope")
+    else _output_shape_c(schema).map(shape => Wire(request, _packet(request, prompt, criteria, checks, shape), schema, shape, routing))
 
   def workOrderC(request: Admission.Request, classification: Classification, prompt: String,
     acceptance: Vector[String], checks: String, schema: Record, policy: Policy): Consequence[WorkOrderWire] =
-    if (request.allowPrepaid != (policy == Policy.Default)) _invalid("WorkOrder policy differs from the admitted credit authorization")
+    if (request.fileScope.nonEmpty) _invalid("An inline WorkOrder cannot carry a file scope")
+    else if (request.allowPrepaid != (policy == Policy.Default)) _invalid("WorkOrder policy differs from the admitted credit authorization")
     else _output_shape_c(schema).map(shape =>
       WorkOrderWire(request, _packet(request, prompt, acceptance, checks, shape), schema, shape, classification, policy))
 
+  def fileWorkOrderC(request: Admission.Request, classification: Classification, instructions: String,
+    schema: Record, policy: Policy): Consequence[WorkOrderWire] = for {
+    _ <- if (request.allowPrepaid == (policy == Policy.Default)) Consequence.unit
+      else _invalid("WorkOrder policy differs from the admitted credit authorization")
+    scope <- request.fileScope.filter(_.valid).fold(_invalid[Admission.FileScope]("Invalid file WorkOrder scope"))(Consequence.success)
+    _ <- if (_file_access_valid(scope, classification) && Option(instructions).exists(_.trim.nonEmpty)) Consequence.unit
+      else _invalid("WorkOrder classification or instructions cross the issued file scope")
+    shape <- _output_shape_c(schema, fileWorkOrder = true)
+    wire = WorkOrderWire(request, Json.obj(), schema, shape, classification, policy, Some(instructions))
+    _ <- if (wire.largeBytes <= fileWorkOrderLimit) Consequence.unit else _invalid("File WorkOrder envelope exceeds its UTF-8 limit")
+  } yield wire
+
+  private def _file_access_valid(scope: Admission.FileScope, classification: Classification): Boolean =
+    classification.kind match {
+      case WorkflowAiThinkingPolicy.WorkKind.IndependentReview =>
+        classification.independenceRequired && !scope.files.exists(_.editable)
+      case WorkflowAiThinkingPolicy.WorkKind.ProgramRepair | WorkflowAiThinkingPolicy.WorkKind.CompilerRepair =>
+        !classification.independenceRequired && scope.files.exists(_.editable)
+      case _ => false
+    }
+
   def executeC(runner: AiRunner, wire: SentWire, entry: Entry, limit: Int,
     store: Admission.Store, current: () => Consequence[Boolean], judge: WorkflowAiDispatch.Judge,
-    encode: Option[() => Consequence[String]] = None)(using ExecutionContext):
+    encode: Option[() => Consequence[String]] = None,
+    files: Option[GoalPhaseReferencedWork.Issued] = None)(using ExecutionContext):
     Consequence[(AiRecordResponse, Option[Admission.Effect])] = {
     val request = wire.request
     if (request.allowPrepaid != (wire.policy == Policy.Default))
       return _invalid("WorkOrder policy differs from the admitted credit authorization")
+    if (wire.referencedPrompt.nonEmpty != request.fileScope.nonEmpty || (!wire.isWorkOrder && request.fileScope.nonEmpty))
+      return _invalid("WorkOrder instructions differ from the selected input form")
+    if (request.fileScope != files.map(_.scope))
+      return _invalid("WorkOrder file contents cross its issued scope")
     if (wire.isWorkOrder && !wire.entry(limit, Some(entry)).contains(entry))
       return _invalid("WorkOrder input is outside the selected operation's byte limit")
+    if (request.fileScope.exists(scope =>
+        !scope.valid || !_file_access_valid(scope, wire.classification) || wire.referencedPrompt.forall(_.trim.isEmpty)))
+      return _invalid("WorkOrder crosses the issued file scope")
 
     val contract = wire.contract(entry)
     val base = Vector("candidateIdentity" -> request.work.candidate.asJson, "candidateRevision" -> request.work.revision.asJson) ++
       request.continuation.map(value => "evidenceContinuation" -> value.reference.asJson)
     val properties = Vector(Property(Admission.property, Admission.callback(request, store, current), None),
-      WorkflowAiDispatch.evaluationProperty(judge))
+      WorkflowAiDispatch.evaluationProperty(judge)) ++ files.map(issued =>
+        Property(GoalPhaseReferencedWork.contentMatcherProperty, issued.contentMatcher, None))
     val classification = wire.classification.fields
     val record = entry match {
       case Entry.Bounded =>
@@ -142,14 +193,16 @@ private[admission] object GoalPhaseCoreReview {
           "attemptId" -> request.identity.asJson))*)
         AiRecordRequest(wire.text, wire.schema, requirement = AiRunnerRequirement(purpose = Some("software-analysis")),
           metadata = Map("ai.task.contract" -> contract, "ai.task.review" -> review.noSpaces,
-            "ai.task.work-routing" -> Json.obj(classification*).noSpaces), properties = properties)
+            "ai.task.work-routing" -> Json.obj(classification*).noSpaces) ++
+            request.fileScope.map(scope => "ai.task.work-order-files" -> scope.manifest.noSpaces), properties = properties)
     }
     for {
       response <- WorkflowAiDispatch.executeRecordC(runner, record)
       _ <- if (response.metadata.get("ai.task.contract").contains(contract) &&
         response.metadata.get("ai.task.id").contains(request.identity) &&
         (!wire.isWorkOrder || (response.metadata.get("ai.task.work_identity").contains(request.work.work) &&
-          response.metadata.get("ai.task.encoded_bytes").forall(_.toIntOption.contains(wire.boundedBytes)) &&
+          (if (request.fileScope.nonEmpty) _file_scope_matches(wire, response.metadata)
+            else response.metadata.get("ai.task.encoded_bytes").forall(_.toIntOption.contains(wire.boundedBytes))) &&
           (entry != Entry.Large || response.metadata.get("ai.task.route").contains("claude-cli")))) &&
         (entry == Entry.Bounded || (
           response.metadata.get("ai.task.work_identity").contains(request.work.work) &&
@@ -161,9 +214,20 @@ private[admission] object GoalPhaseCoreReview {
     } yield (response, effect)
   }
 
-  private def _output_shape_c(schema: Record): Consequence[Json] =
-    schema.toJsonStringC.flatMap(source => io.circe.parser.parse(source).toOption.filter(_.isObject)
+  private def _file_scope_matches(wire: SentWire, metadata: Map[String, String]): Boolean =
+    wire.request.fileScope.exists(scope =>
+      metadata.get("ai.task.workspace_id").contains(scope.workspaceId) &&
+        metadata.get("ai.task.encoded_bytes").flatMap(_.toLongOption).contains(scope.originalWorkBytes) &&
+        metadata.get("ai.task.process_input_bytes").flatMap(_.toIntOption).contains(wire.largeBytes) &&
+        (!wire.classification.independenceRequired || metadata.get("ai.task.changed_paths").forall(value =>
+          io.circe.parser.parse(value).toOption.flatMap(_.asArray).exists(_.isEmpty))))
+
+  private def _output_shape_c(schema: Record, fileWorkOrder: Boolean = false): Consequence[Json] = {
+    val raw = if (fileWorkOrder) schema.getString("schemaJson").fold(schema.toJsonStringC)(Consequence.success)
+      else schema.toJsonStringC
+    raw.flatMap(source => io.circe.parser.parse(source).toOption.filter(_.isObject)
       .fold(_invalid[Json]("Invalid review output shape"))(Consequence.success))
+  }
 
   private def _packet(request: Admission.Request, prompt: String, acceptance: Vector[String], checks: String,
     shape: Json): Json =

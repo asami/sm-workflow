@@ -1,13 +1,16 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.Json
+import io.circe.{Codec, Json}
 import io.circe.jawn.JawnParser
+import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.Base64
+import java.text.Normalizer
+import java.util.{Base64, Locale}
 import java.util.function.Function
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.datastore.{ComponentRecordStorage, DataStore}
+import org.goldenport.cncf.workspace.{WorkspaceFilePath, WorkspaceId}
 import org.goldenport.record.Record
 
 /** Workflow-owned reservations and observed provider effects for an issued review. */
@@ -25,8 +28,24 @@ private[admission] object GoalPhaseReviewRouteAdmission {
       "candidate" -> Json.fromString(candidate), "revision" -> Json.fromString(revision))
   }
   final case class Continuation(request: String, attempt: String, route: String, model: String, reference: String)
+  final case class FileReference(path: String, kind: String, editable: Boolean) derives Codec.AsObject {
+    private[GoalPhaseReviewRouteAdmission] def valid: Boolean =
+      WorkspaceFilePath.parseC(path).isSuccess && !path.exists(value => value == '\\' || value == ':' || value.isControl) &&
+        !path.split("/").exists(value => Set(".git", ".claude")(value.toLowerCase(Locale.ROOT))) &&
+        Set("source", "diff", "evidence")(kind) && (!editable || kind == "source")
+  }
+  final case class FileScope(workspaceId: String, originalWorkBytes: Long,
+    files: Vector[FileReference]) derives Codec.AsObject {
+    def manifest: Json = this.asJson
+
+    def valid: Boolean =
+      WorkspaceId.parseC(workspaceId).isSuccess && originalWorkBytes > WorkflowAiDispatch.reviewMaximumBytes &&
+        files != null && files.nonEmpty && files.forall(value => value != null && value.valid) &&
+        files.map(value => Normalizer.normalize(value.path, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
+          .distinct.size == files.size
+  }
   final case class Request(work: Work, identity: String, continuation: Option[Continuation] = None,
-    allowPrepaid: Boolean = false)
+    allowPrepaid: Boolean = false, fileScope: Option[FileScope] = None)
   final case class Effect(route: String, model: String, attempt: String, disposition: String, receipt: Json)
 
   private final case class Entry(index: Int, binding: Json, observation: Option[Json]) {
@@ -63,7 +82,8 @@ private[admission] object GoalPhaseReviewRouteAdmission {
   def callback(request: Request, store: Store, current: () => Consequence[Boolean]): Function[String, String] =
     new Function[String, String] {
       def apply(text: String): String = {
-        val parsed = Option(text).filter(_.length <= 65536).flatMap(_parser.parse(_).toOption)
+        val limit = if (request.fileScope.nonEmpty) 256 * 1024 else 65536
+        val parsed = Option(text).filter(_.length <= limit).flatMap(_parser.parse(_).toOption)
         val operation = parsed.flatMap(_.hcursor.get[String]("operation").toOption)
         val response = if (operation.contains("observe")) "recorded" else "admitted"
         val accepted = scala.util.Try(parsed.filter(value => _request_matches(request, value)).exists { value =>
@@ -76,22 +96,23 @@ private[admission] object GoalPhaseReviewRouteAdmission {
     }
 
   def effectC(request: Request, store: Store): Consequence[Option[Effect]] =
-    _history_c(request.work, store).map(_.findLast(entry =>
+    _history_c(request.work, store).flatMap(_.findLast(entry =>
       !entry.disposition("not-started") && entry.binding.hcursor.get[String]("request_id").contains(request.identity) &&
-        entry.binding.hcursor.get[Option[String]]("evidence_continuation").contains(request.continuation.map(_.reference))).flatMap { entry =>
-      val claim = entry.binding.hcursor
-      for {
-        route <- claim.get[String]("route").toOption
-        model <- claim.get[String]("model").toOption
-        attempt <- claim.get[String]("attempt_id").toOption
-      } yield Effect(route, model, attempt,
-        entry.observation.flatMap(_.hcursor.get[String]("disposition").toOption).getOrElse("uncertain"),
-        entry.observation.flatMap(_.hcursor.downField("receipt").focus).getOrElse(Json.Null))
-    }).flatMap {
-      case Some(value) if !_route_allowed(request, value.route) =>
-        _invalid("Retained route exceeds the WorkOrder credit authorization")
-      case value => Consequence.success(value)
-    }
+        (request.fileScope.nonEmpty || _same_continuation(request, entry.binding))) match {
+      case None => Consequence.success(None)
+      case Some(entry) =>
+        val claim = entry.binding.hcursor
+        val actual = for {
+          route <- claim.get[String]("route").toOption.filter(_route_allowed(request, _))
+          model <- claim.get[String]("model").toOption
+          attempt <- claim.get[String]("attempt_id").toOption
+          if _same_file_scope(request, entry.binding) && _same_continuation(request, entry.binding)
+        } yield Effect(route, model, attempt,
+          entry.observation.flatMap(_.hcursor.get[String]("disposition").toOption).getOrElse("uncertain"),
+          entry.observation.flatMap(_.hcursor.downField("receipt").focus).getOrElse(Json.Null))
+        actual.fold(_invalid[Option[Effect]]("Retained route crosses the WorkOrder authorization"))(
+          value => Consequence.success(Some(value)))
+    })
 
   /** A readable history with no applicable claim confirms that this round never sent. */
   def confirmedNotStarted(request: Request, store: Store): Boolean =
@@ -99,16 +120,32 @@ private[admission] object GoalPhaseReviewRouteAdmission {
 
   private val _common = Set("contract", "operation", "request_id", "work_identity", "candidate_identity",
     "candidate_revision", "route", "model", "attempt_id", "evidence_continuation")
+  private val _file_fields = Set("workspace_id", "original_work_bytes", "file_scope", "admitted_text")
   private val _routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "claude-cli")
   private val _dispositions = Set("not-started", "completed", "failed", "uncertain", "needs-evidence")
   private def _route_allowed(request: Request, route: String): Boolean =
-    _routes(route) || (request.allowPrepaid && route == "openai-prepaid-credit")
+    if (request.fileScope.nonEmpty) route == "claude-cli"
+    else _routes(route) || (request.allowPrepaid && route == "openai-prepaid-credit")
+
+  private def _same_file_scope(request: Request, binding: Json): Boolean = request.fileScope match {
+    case Some(scope) =>
+      val fields = binding.hcursor
+      scope.valid && fields.get[String]("workspace_id").contains(scope.workspaceId) &&
+        fields.get[Long]("original_work_bytes").contains(scope.originalWorkBytes) &&
+        fields.get[Boolean]("admitted_text").contains(true) &&
+        fields.downField("file_scope").focus.contains(scope.files.asJson)
+    case None => binding.asObject.exists(fields => !_file_fields.exists(fields.contains))
+  }
+
+  private def _same_continuation(request: Request, binding: Json): Boolean =
+    binding.hcursor.get[Option[String]]("evidence_continuation").contains(request.continuation.map(_.reference))
 
   private def _request_matches(request: Request, value: Json): Boolean = {
     val c = value.hcursor
     val operation = c.get[String]("operation").toOption
     val observing = operation.contains("observe")
-    val schema = if (observing) _common ++ Set("disposition", "receipt") else _common
+    val fields = if (request.fileScope.nonEmpty) _common ++ _file_fields else _common
+    val schema = if (observing) fields ++ Set("disposition", "receipt") else fields
     value.asObject.exists(_.keys.toSet == schema) &&
       (observing || operation.contains("admit")) && c.get[String]("contract").contains(_contract) &&
       c.get[String]("request_id").contains(request.identity) &&
@@ -116,8 +153,10 @@ private[admission] object GoalPhaseReviewRouteAdmission {
       c.get[String]("candidate_identity").contains(request.work.candidate) &&
       c.get[String]("candidate_revision").contains(request.work.revision) &&
       c.get[String]("route").toOption.exists(_route_allowed(request, _)) &&
+      _same_file_scope(request, value) &&
+      (request.fileScope.isEmpty || c.get[String]("attempt_id").contains(request.identity)) &&
       Vector("model", "attempt_id").forall(field => c.get[String](field).toOption.exists(WorkflowAiDispatch.WorkflowAiId.isValidValue)) &&
-      c.get[Option[String]]("evidence_continuation").contains(request.continuation.map(_.reference)) &&
+      _same_continuation(request, value) &&
       request.continuation.forall(prior =>
         c.get[String]("route").contains(prior.route) && c.get[String]("model").contains(prior.model)) &&
       (!observing || (c.get[String]("disposition").toOption.exists(_dispositions) &&
@@ -140,7 +179,8 @@ private[admission] object GoalPhaseReviewRouteAdmission {
           entry.binding.hcursor.get[String]("request_id").contains(prior.request) &&
           entry.binding.hcursor.get[String]("attempt_id").contains(prior.attempt) &&
           entry.binding.hcursor.get[String]("route").contains(prior.route) &&
-          entry.binding.hcursor.get[String]("model").contains(prior.model)
+          entry.binding.hcursor.get[String]("model").contains(prior.model) &&
+          _same_file_scope(request, entry.binding)
         case _ => false
       }
     }
