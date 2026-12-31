@@ -531,3 +531,48 @@ and are not evidence for these edits. Compile, test-admission, independent
 review, actual free-route accounting and the complete owner/replay regression
 are unrun. Original BSP UNKNOWN remains unchanged. No provider call, effect,
 Submit, publication or additional repair charge is asserted here.
+
+### S07 review boundary (authored, unvalidated)
+
+The GoalPhase native review path checks the issued request, candidate, check
+receipt and saved Plan before admission. The authored transition carries the
+issued identity, revision and effective acceptance observations to the existing
+review action. An unsatisfied required observation remains an obligation that
+can support an independently admitted repair; an absent or not-evaluated
+required observation does not establish coverage. The authored fixtures cover
+the GoalPhase ordered transition and native request admission, including a
+crossed request and a decision-needed outcome. These are source-level fixtures;
+no execution or reopened-session result has been observed for this candidate.
+
+Purpose, authority and acceptance changes remain with their existing decision
+owners. In the standalone work-entry source, `findingApplicabilityC` consumes
+the admitted task, current amendments and receipts before the work bundle is
+issued; the ReviewFix inventory is checked against original findings and
+references. Candidate capture separately checks the adopted paths and current
+checkout before staging. In RepositorySync, `selectedC` reads the admitted
+direction against the retained candidate and validation intent; adoption
+rechecks the target and participant, admits evidence and re-observes before
+storing a direction. Its `Defer` branch stores no direction. These are source
+observations, not proof of an installed or reopened owner route. The authored
+answer fixture checks the explicit prior-effect and uncertainty gates and
+Defer without claiming an adoption or effect. Existing standalone applicability
+fixtures retain amended conditions and historical receipt references.
+
+The complete authority-difference classifier, denial through every owner and
+reopened runtime behavior have not been established by this entry. No accepted
+result, new authority, review, check, effect or closed obligation is asserted.
+
+
+### S07 issue-25 owner fixture (authored, unvalidated)
+
+The selected admission suite now calls a focused isolated native Plan revision
+scenario. It submits a changed-purpose proposal, preserves the captured question
+across repeated reads, and uses independently prepared specification-owned
+answers for rejection and adoption in separate scenarios. It also specifies
+refusal of an unoffered choice and an answer without imported evidence, along
+with unchanged source bytes and no SBT executions during the decision interval.
+The existing native review fixture exercises the covered repair and rejects
+crossed or absent observations. Inventory recognition remains separate from
+permission to execute. These are authored fixtures, not observed test results
+or real Human directions. Issue-25 remains OPEN pending candidate validation
+and independent review; no check, adoption or closure is claimed here.

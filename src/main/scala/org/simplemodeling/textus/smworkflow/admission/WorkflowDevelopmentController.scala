@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 14, 2026
- * @version Dec. 30, 2026
+ * @version Dec. 31, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -158,6 +158,20 @@ private[smworkflow] object WorkflowDevelopmentController {
     decisionReasons: Vector[String], usage: Option[String] = None, disputedEdges: Vector[MissingEdge] = Vector.empty,
     missingActiveOccurrences: Vector[OccurrenceKey] = Vector.empty,
     evidenceIncomplete: Boolean = true)
+
+  /** Classifies only acceptance coverage. The owner must first authenticate the
+    * issued action, candidate, participant and evidence; this never grants an
+    * effect or substitutes for its independent repair or closure gate. */
+  enum DecisionCoverage { case Covered, EvidenceGap, BoundaryChange }
+  def assessDecisionCoverage(expected: Option[GoalPhaseAcceptanceBoundary.Effective],
+    observed: Option[GoalPhaseAcceptanceBoundary.Effective], kind: String,
+    report: Option[GoalPhaseAcceptanceBoundary.Report]): DecisionCoverage = {
+    if (expected == null || observed == null || report == null) DecisionCoverage.EvidenceGap
+    else if (expected != observed) DecisionCoverage.BoundaryChange
+    else if (GoalPhaseAcceptanceBoundary.repairCoverage(observed, kind, report) ==
+        GoalPhaseAcceptanceBoundary.RepairCoverage.Covered) DecisionCoverage.Covered
+    else DecisionCoverage.EvidenceGap
+  }
 
   /** Only occurrences explicitly selected by an owner for this candidate are active.
     * Historical variants stay in the inventory and do not create current edges. */

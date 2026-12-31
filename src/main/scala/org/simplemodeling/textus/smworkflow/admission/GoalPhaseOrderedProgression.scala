@@ -14,7 +14,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 30, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -212,13 +212,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     issuedRevision: Option[String], observationIdentities: Option[Vector[String]], resultOutcome: String,
     key: WorkKey, snapshot: Snapshot, checksReceipt: String,
     occurrences: Option[Vector[ReviewFindingOccurrence]] = None) extends OwnerFindingEvidence
+  final case class ReviewAcceptanceBinding(instanceIdentity: String, sourceRevision: String,
+    effective: Option[GoalPhaseAcceptanceBoundary.Effective], report: Option[GoalPhaseAcceptanceBoundary.Report])
   final case class RepairableChecksObserved(snapshot: Snapshot, selected: Vector[String],
     receipt: String, directive: RepairDirective, comparableFindings: Boolean = true,
     findingEvidence: Option[ValidationFindingEvidence] = None) extends Event
   final case class ReviewAdmitted(key: WorkKey, snapshot: Snapshot, checksReceipt: String,
     evidence: String, outcome: ReviewOutcome, repairDirective: Option[RepairDirective] = None,
     allowPhaseRepair: Boolean = false, decisionQuestion: Option[String] = None,
-    findingEvidence: Option[ReviewFindingEvidence] = None) extends Event
+    findingEvidence: Option[ReviewFindingEvidence] = None,
+    acceptanceBinding: Option[ReviewAcceptanceBinding] = None) extends Event
   /** Mechanical admission by the native completion owner; this event grants no effect authority. */
   final case class CoveredReviewCompletionObserved(snapshot: Snapshot, checksReceipt: String,
     originalGeneration: Long, originalCandidate: Snapshot, originalReviewReference: String,
@@ -1268,8 +1271,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           originalcandidate.head == snapshot.head && snapshot.head == candidateBase.head &&
           originalcandidate.tree != snapshot.tree && text(originalreview) && text(completion) &&
           closureIntent.isEmpty && !stepReviewRequired => success(Stage.Closing, newReview = Some(originalreview))
-      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question, findingEvidence) if
+      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question, findingEvidence, acceptanceBinding) if
           candidate.contains(snapshot) && checksReceipt.contains(validation) && text(evidence) &&
+          acceptanceBinding != null && acceptanceBinding.forall(b => b != null && text(b.instanceIdentity) &&
+            text(b.sourceRevision) && b.effective == plan.effectiveAcceptance && b.report != null &&
+            findingEvidence.exists(e => e.instanceIdentity.contains(b.instanceIdentity) && e.issuedRevision.contains(b.sourceRevision))) &&
           findingEvidence.forall(e => e != null && e.reference == evidence && e.key == value && e.snapshot == snapshot &&
             e.checksReceipt == validation && e.occurrences.forall(xs => xs != null &&
               xs.map(_.ordinal) == (1 to xs.size).toVector && xs.forall(x => x != null &&
@@ -1292,6 +1298,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
             })).flatMap {
         case WorkflowDevelopmentController.Next.Accept => success(if (phaseWide) Stage.PhaseClosing else Stage.Closing,
           newReview = Some(evidence))
+        case WorkflowDevelopmentController.Next.Repair if plan.effectiveAcceptance.exists(boundary =>
+            GoalPhaseAcceptanceBoundary.applicable(boundary, value.kind.toString).exists(_.required)) &&
+            !acceptanceBinding.exists(b => WorkflowDevelopmentController.assessDecisionCoverage(plan.effectiveAcceptance,
+              b.effective, value.kind.toString, b.report) == WorkflowDevelopmentController.DecisionCoverage.Covered) =>
+          success(Stage.Decision, reason = Some("Required acceptance evidence is unavailable for the admitted repair: " + evidence))
         case WorkflowDevelopmentController.Next.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             repairs < effectiveRepairLimit && !directive.exists(_valid_directive) =>
           invalid("repair requires the independent review's assigned reason and findings")

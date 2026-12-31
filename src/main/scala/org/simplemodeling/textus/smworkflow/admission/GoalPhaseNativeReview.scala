@@ -16,7 +16,7 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct.  6, 2026
   *  version Oct. 26, 2026
   *  version Nov. 18, 2026
-  * @version Dec. 30, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeReview {
@@ -342,7 +342,9 @@ private[smworkflow] object GoalPhaseNativeReview {
       decisionQuestion = result.reviewFollowup.flatMap(_.question),
       findingEvidence = Some(O.ReviewFindingEvidence(evidence, request.map(_.instanceIdentity),
         request.map(_.sourceRevision), result.reviewObservations.map(_.items.map(_.identity)), result.outcome,
-        work.key, checked.candidate, checked.checksReceipt, Some(occurrences)))))
+        work.key, checked.candidate, checked.checksReceipt, Some(occurrences))),
+      acceptanceBinding = request.map(actual => O.ReviewAcceptanceBinding(actual.instanceIdentity,
+        actual.sourceRevision, actual.selectedPlan.effectiveAcceptance, result.acceptance))))
   } yield next
   private def _bounded(value: String) = value != null && !value.contains('\u0000')
 }

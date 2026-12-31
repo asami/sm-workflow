@@ -6,6 +6,10 @@ import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.time.Instant
+import org.goldenport.Consequence
+import org.goldenport.protocol.operation.OperationResponse
+import org.goldenport.record.RecordPresentable
+import org.goldenport.record.io.RecordDecoder
 import org.scalatest.{GivenWhenThen}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -20,7 +24,8 @@ import GoalPhaseOrderedProgression as O
   * scoped Step commit after independently admitted specification-owned review.
   * @since   Oct. 18, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -82,20 +87,77 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
     path.toUri.toASCIIString
   }
   private def _submit(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult,
-    result: V.GoalPhaseWorkResult, name: String): V.GoalPhaseWorkSubmissionResult = {
+    result: V.GoalPhaseWorkResult, name: String, decisionOnly: Boolean = false): V.GoalPhaseWorkSubmissionResult = {
+    val reference = _reference(name)
+    val execution = if (decisionOnly) {
+      val disposition = DevelopmentOperationalView.json(request.issuedWorkContext.get.executionRequirement)
+        .hcursor.downField("disposition")
+      val dispatch = DevelopmentOperationalView.json(request.work.get.operatingProfile.get).hcursor.downField("dispatch")
+      val executor = "specification-owned-implementer"
+      val observation = V.WorkflowExecutionObservation(disposition.get[String]("placement").toOption.get,
+        disposition.get[String]("origin_context_identity").orElse(disposition.get[String]("originContextIdentity")).toOption.get,
+        executor, dispatch.get[String]("role").toOption.get)
+      Vector("--executionEvidence", json(V.WorkflowExecutionEvidence(Vector(reference), Some(executor), None,
+        Some(observation)).toRecord()).noSpaces)
+    } else Vector.empty
     val accepted = scenario.call("command", request.submitOperation.get,
       Vector("--sessionId", request.submitSessionId.get, "--result", json(result.toRecord()).noSpaces,
-        "--resultReference", json(_reference(name).toRecord()).noSpaces)).business[V.GoalPhaseWorkSubmissionResult]
+        "--resultReference", json(reference.toRecord()).noSpaces) ++ execution).business[V.GoalPhaseWorkSubmissionResult]
     accepted.accepted shouldBe true
     accepted.outcome shouldBe "accepted"
     accepted.message.trim should not be empty
     accepted.sessionId shouldBe request.sessionId
     accepted
   }
+  private val _strategyCaller = "strategy-fixture-caller"
+
+  /** Consume only actual caller-ready design requests in the isolated decision fixture. */
+  private def _designedAdvance(scenario: F.Scenario, task: Path, remaining: Int = 4): (F.Result, V.GoalPhaseAdvanceResult) = {
+    val actual = scenario.advance(task)
+    val response = scenario.readGoalPhaseResult(actual)
+    val control = response.controlSummary.map { record =>
+      val value = parse(take(record.toJsonStringC)).toOption.get
+      GoalPhaseNativeMetadata.record(GoalPhaseNativeMetadata.normalizePublicJson(value).toOption.get)
+    }
+    val ready = response.copy(controlSummary = control)
+    val kind = ready.controlSummary.filter(_.getString("disposition").contains("caller-ready"))
+      .flatMap(_.getString("strategyKind"))
+    kind match {
+      case None => (actual, response)
+      case Some(selected) =>
+        remaining should be > 0
+        GoalPhaseStrategyCallerFixture.adopt(scenario.root, selected, ready, _strategyCaller) { (operation, parameters) =>
+          val input = parameters.head.value.asInstanceOf[RecordPresentable]
+          val result = scenario.call("command", operation, Vector("--input", json(input.toRecord()).noSpaces))
+          if (result.exitCode != 0) Consequence.stateConflict(result.boundedDiagnostic)
+          else new RecordDecoder().json(Files.readString(result.invocation.stdout, UTF_8))
+            .map(OperationResponse.RecordResponse(_))
+        }
+        _designedAdvance(scenario, task, remaining - 1)
+    }
+  }
   private def _selected(name: String, check: String = "test", issuequestion: Boolean = true,
-    remainingpurpose: Boolean = false): Selected = {
+    remainingpurpose: Boolean = false, decisionOnly: Boolean = false): Selected = {
     Given("a fresh isolated Phase 1, two owned Steps and a fixed normal typed SBT policy; all semantic inputs are SPECIFICATION-OWNED")
     val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true)
+    if (decisionOnly && !sys.props.contains("smworkflow.spec.installedCommand")) {
+      // This isolated development-classpath decision fixture does not use Scala tools.
+      scenario.selectOfflineAiRuntime(isolateHome = true)
+      val config = scenario.root.resolve(".textus/config.json")
+      val settings = parse(Files.readString(config, UTF_8)).toOption.get.mapObject(_
+        .add("textus.subsystem.process-execution.packaged-scala-tools", Json.fromString("[]"))
+        .add("textus.ai.profile", Json.fromString("codex-cli"))
+        .add("textus.ai.bounded-task.openai", Json.False)
+        .add("textus.ai.bounded-task.local-ollama", Json.False))
+      Files.writeString(config, settings.noSpaces, UTF_8)
+    }
+    if (decisionOnly) {
+      scenario.enablePreparedImportRetention()
+      val config = scenario.root.resolve(".textus/config.json")
+      val settings = parse(Files.readString(config, UTF_8)).toOption.get
+      Files.writeString(config, settings.mapObject(_.add(GoalPhaseNativeExecution.logicalOrigin.name,
+        Json.fromString(_strategyCaller))).noSpaces, UTF_8)
+    }
     if (remainingpurpose && sys.props.get("smworkflow.spec.installedCommand").exists(_.trim.nonEmpty)) {
       val config = scenario.root.resolve(".textus/config.json")
       val settings = parse(Files.readString(config, UTF_8)).toOption.get
@@ -107,7 +169,8 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
     When("separate ordinary Start and Advance commands select the initial implementation")
     val started = scenario.start().business[V.GoalPhaseStartResult]
     scenario.retain(task, started)
-    val initial = scenario.advance(task).business[V.GoalPhaseAdvanceResult]
+    val initial = if (decisionOnly) _designedAdvance(scenario, task)._2
+      else scenario.advance(task).business[V.GoalPhaseAdvanceResult]
     Then("the original two-Step Plan and base are retained with no checks or completed Step")
     scenario.host.goal.input.phaseIdentity shouldBe "1"
     initial.sessionId shouldBe started.sessionId
@@ -127,7 +190,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
     val result = V.GoalPhaseWorkResult("decision-needed", "Explicit current-Step design decision", Vector.empty,
       None, None, None, R.publicProposal(Some(proposed)), None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     When("a separate ordinary semantic Submit reports that proposal without changing source or executing checks")
-    _submit(scenario, initial, result, "proposal")
+    _submit(scenario, initial, result, "proposal", decisionOnly = decisionOnly)
     Then("the requesting semantic result is accepted and grants no consent, check or Plan adoption")
     _executions(scenario) shouldBe empty
     Files.readString(Path.of(scenario.host.target.root).resolve("value.txt"), UTF_8) shouldBe "initial\n"
@@ -136,20 +199,100 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       Given("the actual decision-needed proposal awaits explicit Human direction")
       When("a separate ordinary Advance captures and saves its actual revision question")
       val actual = scenario.advance(task)
-      val question = actual.business[V.GoalPhaseAdvanceResult]
+      val question = if (decisionOnly) scenario.readGoalPhaseResult(actual)
+        else actual.business[V.GoalPhaseAdvanceResult]
       val captured = _captured(question)
       Then("only adoption rejection defer and cancel are offered with saved complete capture host context and unchanged counts")
       question.kind shouldBe "Human"
       question.sessionId shouldBe initial.sessionId
       question.human.get.choices shouldBe Vector("AdoptPlanRevision", "RejectPlanRevision", "Defer", "Cancel")
       question.human.get.humanDecisionContext should not be empty
-      question.human.get.work shouldBe initial.work.get
+      if (decisionOnly) {
+        // The Human retains the source Work projection, without the live
+        // invocation's AI opportunity telemetry. All other fields must match.
+        val saved = question.human.get.work
+        val issued = initial.work.get
+        saved.copy(operatingProfile = None) shouldBe issued.copy(operatingProfile = None)
+        val issuedProfile = DevelopmentOperationalView.json(issued.operatingProfile.get)
+        val savedProfile = DevelopmentOperationalView.json(saved.operatingProfile.get)
+        issuedProfile.hcursor.downField("ai_opportunity").focus should not be empty
+        savedProfile.hcursor.downField("ai_opportunity").focus shouldBe None
+        issuedProfile.mapObject(_.remove("ai_opportunity")) shouldBe savedProfile
+      } else question.human.get.work shouldBe initial.work.get
       captured.proposal shouldBe proposed
       captured.plan.copy(effectiveAcceptance = None) shouldBe proposed.plan
       _progress(question)
       _executions(scenario) shouldBe empty
       selected.copy(question = Some(question), questionresult = Some(actual))
     } else selected
+  }
+
+  /** Exercise only the decision interval using independently prepared fixture evidence. */
+  private[admission] def exerciseS07OwnerRevision(): Unit = {
+    Vector("RejectPlanRevision", "AdoptPlanRevision").foreach { choice =>
+      val selected = _selected("s07-owner-" + choice.toLowerCase, decisionOnly = true)
+      val scenario = selected.scenario
+      val original = selected.initial.work.get
+      val question = selected.question.get
+      val source = Path.of(scenario.host.target.root).resolve("value.txt")
+      val before = Files.readAllBytes(source).toVector
+      val capture = _captured(question)
+      capture.proposal shouldBe selected.proposal
+      val questionReference = selected.questionresult.get.business[V.GoalPhaseAdvanceResult].retainedWork
+      questionReference should not be empty
+      Vector.fill(2)(scenario.advance(selected.task)).foreach { repeated =>
+        repeated.business[V.GoalPhaseAdvanceResult].retainedWork shouldBe questionReference
+        val saved = scenario.readGoalPhaseResult(repeated)
+        saved.copy(invocationMetrics = None) shouldBe question.copy(invocationMetrics = None)
+        _captured(saved) shouldBe capture
+        _progress(saved)
+      }
+      _executions(scenario) shouldBe empty
+      val answer = _answer(selected, choice)
+      _accepted(selected, _answer_submit(selected, answer))
+      val (successorResult, successor) = _designedAdvance(scenario, selected.task)
+      val successorReference = successorResult.business[V.GoalPhaseAdvanceResult].retainedWork
+      successorReference should not be empty
+      val work = successor.work.get
+      work.kind shouldBe "ImplementStep"
+      _retained(work, original)
+      work.selectedPlan.effectiveAcceptance shouldBe original.selectedPlan.effectiveAcceptance
+      work.candidate shouldBe original.candidate
+      work.checksReceipt shouldBe original.checksReceipt
+      successor.issuedWorkContext should not be selected.initial.issuedWorkContext
+      work.decisionContext.get.choice shouldBe choice
+      work.decisionContext.get.rationale shouldBe _provenance
+      if (choice == "RejectPlanRevision") {
+        work.selectedPlan shouldBe original.selectedPlan
+        work.purpose shouldBe original.purpose
+      } else {
+        work.selectedPlan.revision shouldBe selected.proposal.plan.revision
+        work.purpose shouldBe _purpose
+        work.selectedPlan.acceptance shouldBe original.selectedPlan.acceptance
+      }
+      _progress(successor)
+      Vector.fill(2)(scenario.advance(selected.task)).foreach { repeated =>
+        repeated.business[V.GoalPhaseAdvanceResult].retainedWork shouldBe successorReference
+        val saved = scenario.readGoalPhaseResult(repeated)
+        saved.copy(invocationMetrics = None) shouldBe successor.copy(invocationMetrics = None)
+        _progress(saved)
+      }
+      _executions(scenario) shouldBe empty
+      Files.readAllBytes(source).toVector shouldBe before
+    }
+    Vector("ResumeAssignedWork", "AdoptPlanRevision").foreach { choice =>
+      val selected = _selected("s07-owner-refuse-" + choice.toLowerCase, decisionOnly = true)
+      _answer_submit(selected, _answer(selected, choice, prepare = choice == "ResumeAssignedWork")).exitCode should not be 0
+      val questionReference = selected.questionresult.get.business[V.GoalPhaseAdvanceResult].retainedWork
+      questionReference should not be empty
+      Vector.fill(2)(selected.scenario.advance(selected.task)).foreach { repeated =>
+        repeated.business[V.GoalPhaseAdvanceResult].retainedWork shouldBe questionReference
+        val saved = selected.scenario.readGoalPhaseResult(repeated)
+        saved.copy(invocationMetrics = None) shouldBe selected.question.get.copy(invocationMetrics = None)
+        _progress(saved)
+      }
+      _executions(selected.scenario) shouldBe empty
+    }
   }
 
   "E4 CBD12-PLAN-HUMAN-409 installed remaining-purpose continuation" should afterWord(
@@ -299,7 +442,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
     val reference = _reference("answer-" + choice)
     val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("specification-owned-human-answer"), None, None)
     val requesturi = _save(scenario, "actual-question-" + choice,
-      Files.readString(selected.questionresult.get.invocation.stdout, UTF_8))
+      json(question.toRecord()).noSpaces)
     val resulturi = _save(scenario, "answer-" + choice, json(answer.toRecord()).noSpaces)
     val referenceuri = _save(scenario, "reference-" + choice, json(reference.toRecord()).noSpaces)
     val executionuri = _save(scenario, "execution-" + choice, json(execution.toRecord()).noSpaces)

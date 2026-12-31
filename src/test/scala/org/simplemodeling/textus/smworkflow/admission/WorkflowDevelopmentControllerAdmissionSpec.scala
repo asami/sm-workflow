@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 14, 2026
- * @version Dec. 30, 2026
+ * @version Dec. 31, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -2134,6 +2134,127 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
       recovery.findingProjection(emptyAdmitted).isDefined shouldBe true
       recovery.findingProjection(reviewState) shouldBe None
       GoalPhaseNativeReview.completedStateC(result, "review-ref", checking).isSuccess shouldBe false
+    }
+    "keep authenticated required observations bound to the ordered repair decision" in {
+      val o = GoalPhaseOrderedProgression
+      val a = GoalPhaseAcceptanceBoundary
+      val base = o.Snapshot("a" * 40, "b" * 40)
+      val candidate = o.Snapshot(base.head, "c" * 40)
+      val boundary = a.Effective(Some("original usage"), Vector(
+        a.EffectiveCondition("required", "step", true, "original behavior", "adopted"),
+        a.EffectiveCondition("optional", "step", false, "optional improvement", "project")))
+      val plan = o.Plan("plan", "1", "phase", "repo",
+        Vector(o.Step("S1", "purpose", Vector("src/A.scala"), Vector.empty, Vector("compile"))),
+        Vector("compile"), repairLimit = 2, effectiveAcceptance = Some(boundary))
+      val start = o.startC(plan, base).toOption.get
+      val ready = start.acceptC(o.SemanticCompleted(start.next.asInstanceOf[o.Semantic].key, "ready")).toOption.get
+      val checking = ready.acceptC(o.CandidateObserved(candidate)).toOption.get
+      val review = checking.acceptC(o.ChecksObserved(candidate, Vector("compile"), "checks", true)).toOption.get
+      val key = review.next.asInstanceOf[o.Semantic].key
+      val finding = o.ReviewFindingEvidence("review", Some("session"), Some("12"), None, "repair",
+        key, candidate, "checks", Some(Vector(o.ReviewFindingOccurrence(1, None))))
+      val report = a.Report(Vector(a.Observation("required", "unsatisfied", "broken")), Vector.empty)
+      val binding = o.ReviewAcceptanceBinding("session", "12", Some(boundary), Some(report))
+      val event = o.ReviewAdmitted(key, candidate, "checks", "review", o.ReviewOutcome.Repair,
+        Some(o.RepairDirective("repair", Vector("broken"))), findingEvidence = Some(finding),
+        acceptanceBinding = Some(binding))
+      val repaired = review.acceptC(event).toOption.get
+      repaired.stage shouldBe o.Stage.Repair
+      repaired.next.asInstanceOf[o.Semantic].key.kind shouldBe o.WorkKind.RepairStep
+      val repeated = review.acceptC(event).toOption.get
+      repeated.next shouldBe repaired.next
+      repeated.repairs shouldBe repaired.repairs
+      val gap = report.copy(conditions = Vector(a.Observation("required", "not-evaluated", "unknown"),
+        a.Observation("optional", "satisfied", "unrelated")))
+      val unresolved = review.acceptC(event.copy(acceptanceBinding = Some(binding.copy(report = Some(gap))))).toOption.get
+      unresolved.stage shouldBe o.Stage.Decision
+      unresolved.plan shouldBe review.plan
+      unresolved.candidate shouldBe review.candidate
+      unresolved.checksReceipt shouldBe review.checksReceipt
+      unresolved.repairs shouldBe review.repairs
+      review.acceptC(event.copy(acceptanceBinding = None)).toOption.get.stage shouldBe o.Stage.Decision
+      review.acceptC(event.copy(acceptanceBinding = Some(binding.copy(sourceRevision = "13")))).isSuccess shouldBe false
+      review.acceptC(event.copy(acceptanceBinding = Some(binding.copy(effective = Some(boundary.copy(usage = Some("changed"))))))).isSuccess shouldBe false
+      review.stage shouldBe o.Stage.Review
+      review.plan.effectiveAcceptance shouldBe Some(boundary)
+      review.candidate shouldBe Some(candidate)
+      review.checksReceipt shouldBe Some("checks")
+      a.repairCoverage(Some(boundary), "ReviewStep", Some(report)) shouldBe a.RepairCoverage.Covered
+      a.repairCoverage(Some(boundary), "ReviewStep", Some(gap)) shouldBe a.RepairCoverage.EvidenceGap
+      val c = WorkflowDevelopmentController
+      c.assessDecisionCoverage(Some(boundary), Some(boundary), "ReviewStep", Some(report)) shouldBe c.DecisionCoverage.Covered
+      c.assessDecisionCoverage(Some(boundary), Some(boundary), "ReviewStep", Some(gap)) shouldBe c.DecisionCoverage.EvidenceGap
+      c.assessDecisionCoverage(Some(boundary), Some(boundary.copy(usage = Some("changed"))),
+        "ReviewStep", Some(report)) shouldBe c.DecisionCoverage.BoundaryChange
+    }
+    "carry the admitted request and required failure through the native review transition" in {
+      val f = GoalPhaseReviewRepairAdoptionFixture
+      val a = GoalPhaseAcceptanceBoundary
+      val state = f.review(f.revised, repairs = 0)
+      val request = f.request(state)
+      val report = a.Report(Vector(a.Observation(f.added.identity, "unsatisfied", "actual defect")), Vector.empty)
+      val result = GoalPhaseNativeWork.Result("repair", "Fix the admitted defect", Vector("actual defect"),
+        acceptance = Some(report))
+      val next = GoalPhaseNativeReview.completedRequestC(request, result, "review", state, request.review).toOption.get
+      next.stage shouldBe GoalPhaseOrderedProgression.Stage.Repair
+      val replay1 = GoalPhaseNativeReview.completedRequestC(request, result, "review", state, request.review).toOption.get
+      val replay2 = GoalPhaseNativeReview.completedRequestC(request, result, "review", state, request.review).toOption.get
+      replay1.next shouldBe next.next
+      replay2.next shouldBe next.next
+      replay1.repairs shouldBe next.repairs
+      replay2.repairs shouldBe next.repairs
+      next.ownerFindingEvidence.last.asInstanceOf[GoalPhaseOrderedProgression.ReviewFindingEvidence].issuedRevision shouldBe Some(request.sourceRevision)
+      GoalPhaseNativeReview.completedRequestC(request.copy(candidate = Some(f.base)), result,
+        "review", state, request.review).isSuccess shouldBe false
+      GoalPhaseNativeReview.completedRequestC(request, result.copy(acceptance = Some(report.copy(conditions = Vector.empty))),
+        "review", state, request.review).isSuccess shouldBe false
+      val question = result.copy(outcome = "decision-needed", summary = "Owner decision needed", findings = Vector.empty)
+      val held = GoalPhaseNativeReview.completedRequestC(request, question, "decision", state, request.review).toOption.get
+      held.stage shouldBe GoalPhaseOrderedProgression.Stage.Decision
+      held.plan shouldBe state.plan
+      held.candidate shouldBe state.candidate
+      held.checksReceipt shouldBe state.checksReceipt
+      held.repairs shouldBe state.repairs
+      // A proposed purpose change is decided by the Plan owner, not by the
+      // review coverage classifier. No answer leaves the original frontier intact.
+      val revisedPurpose = held.plan.copy(revision = "purpose-revision",
+        steps = held.plan.steps.updated(held.cursor,
+          held.plan.steps(held.cursor).copy(purpose = "A materially different purpose")))
+      val inventory = held.plan.copy(revision = "inventory-revision",
+        steps = held.plan.steps.updated(held.cursor,
+          held.plan.steps(held.cursor).copy(ownedPaths = held.plan.steps(held.cursor).ownedPaths :+ "src/NewScoped.scala")))
+      GoalPhaseOrderedProgression.currentInventoryPathsC(held.plan, inventory, held.plan.steps(held.cursor).identity).toOption.get shouldBe Vector("src/NewScoped.scala")
+      GoalPhaseOrderedProgression.currentInventoryPathsC(held.plan, revisedPurpose, held.plan.steps(held.cursor).identity).isSuccess shouldBe false
+      GoalPhaseOrderedProgression.currentInventoryPathsC(held.plan, inventory.copy(allowDependencyRepair = Some(!held.plan.allowDependencyRepair.getOrElse(false))),
+        held.plan.steps(held.cursor).identity).isSuccess shouldBe false
+      held.plan shouldBe state.plan
+      held.candidate shouldBe state.candidate
+      held.checksReceipt shouldBe state.checksReceipt
+      held.repairs shouldBe state.repairs
+      val weakened = state.plan.copy(revision = "changed", acceptance = state.plan.acceptance.map(x =>
+        x.copy(conditions = x.conditions.map(c => if (c.identity == f.added.identity) c.copy(required = false) else c))),
+        effectiveAcceptance = state.plan.effectiveAcceptance.map(x => x.copy(conditions = x.conditions.map(c =>
+          if (c.identity == f.added.identity) c.copy(required = false) else c))))
+      GoalPhaseOrderedProgression.phaseAcceptanceDeferralConditionsC(state.plan, weakened).isSuccess shouldBe false
+      held.plan.effectiveAcceptance.get.conditions.find(_.identity == f.added.identity).get.required shouldBe true
+      held.candidate shouldBe state.candidate
+      held.checksReceipt shouldBe state.checksReceipt
+      held.repairs shouldBe state.repairs
+    }
+    "route a changed purpose through the native Plan owner and preserve its decision" in {
+      new NativeGoalPlanRevisionCliSpec().exerciseS07OwnerRevision()
+    }
+    "retain the RepositorySync owner's explicit uncertainty and defer gate" in {
+      import io.circe.Json
+      val c = RepositorySyncValidationContinuation
+      def answer(choice: String, ended: Boolean, accepted: Boolean) = Json.obj(
+        "choice" -> Json.fromString(choice), "rationale" -> Json.fromString("Actual owner direction"),
+        "priorExecutionEnded" -> Json.fromBoolean(ended),
+        "acceptOriginalUncertainty" -> Json.fromBoolean(accepted))
+      c.decodeAnswer(answer("AuthorizeNewValidation", true, true)).isRight shouldBe true
+      c.decodeAnswer(answer("AuthorizeNewValidation", true, false)).isLeft shouldBe true
+      c.decodeAnswer(answer("AuthorizeNewValidation", false, true)).isLeft shouldBe true
+      c.decodeAnswer(answer("Defer", false, false)).isRight shouldBe true
     }
     "retain only the failed check's bound compiler sidecar locator" in {
       import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult,
