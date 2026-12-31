@@ -45,6 +45,9 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | 21–24 | Structured output, AI tuning and investigation | [31](phase-31.md) (generated schemas, conditional on Cozy Phase 95) → [25.6](phase-25.6.md) (AI stabilization) → [25.5](phase-25.5.md) (repair strategies and instruction reuse) → [14](phase-14.md) (investigation) |
 | 25–30 | Workspace, publication, plan intake, delegation and quality | [15](phase-15.md) → [39](phase-39.md) → [40.1](phase-40.1.md) → [38](phase-38.md) → [22](phase-22.md) → [29](phase-29.md) |
 | 31–34 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| Unscheduled | Strategic convergence follow-up | [23.1](phase-23.1.md) ([checklist](phase-23.1-checklist.md)) — Phase 23 S08 and S10–S12, covering Journal handoffs, six entry points, convergence measurements and delivery |
+
+Phase 28.3 remains next after Phase 23. Phase 23.1 has a separate delivery.
 
 Current scheduling update — 2026-12-31. Phase 37 closed on 2026-12-25 at
 `aca6d58b` and Phase 36 on 2026-12-29 at `bd92a1b0`. After Phase 23, follow
