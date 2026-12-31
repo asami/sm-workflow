@@ -1,8 +1,8 @@
-# Phase 28.3: Scala Equality Diagnostics in Ordinary Builds
+# Phase 28.3: Scala Equality Diagnostics, Repair Data and FixCheck Activation
 
 Status: planned; execution not started
 Planned: 2026-11-29 (Asia/Tokyo)
-Scheduled: after [Phase 22](phase-22.md), before [Phase 29](phase-29.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 23](phase-23.md), before [Phase 40](phase-40.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Predecessor: [Phase 28.2](phase-28.2.md)
 Checklist: [Phase 28.3 acceptance](phase-28.3-checklist.md)
 Original decision: [Equality diagnostics in ordinary Scala builds](../journal/2026/11/2026-11-29-equality-diagnostics-in-ordinary-scala-builds.md). The comparison API and adoption policy below supersede the original helper proposal.
@@ -12,10 +12,14 @@ Original decision: [Equality diagnostics in ordinary Scala builds](../journal/20
 Let Scala 3 check direct equality where strict equality is active. Use
 Scalafix for comparison hazards the compiler still permits. Report an
 unresolved operand or collection key as incomplete analysis; preserve the
-reason and location. An equality analysis limitation alone neither blocks Step
-or RepositorySync nor issues a source repair; an executed but incomplete check
+reason and location. An equality analysis limitation alone cannot block a Step, Phase closure
+or RepositorySync, or trigger a source repair; an executed but incomplete check
 is not evidence that the expression passed analysis. Phase 28.2 qualified a narrow Vector membership rewrite. Its
 success did not establish the quality of ordinary FixCheck diagnostics.
+
+Begin collecting compiler and lint repair cases for AI tuning. Enable FixCheck
+in normal operation before [Phase 40](phase-40.md) starts and keep it enabled
+for subsequent development.
 
 ## Delivery groups
 
@@ -25,6 +29,8 @@ success did not establish the quality of ordinary FixCheck diagnostics.
 | P283-02 | Assign direct comparison checks | Prefer explicit imports in the narrowest useful Scala 3 source scope. Also recognize an effective existing module flag. After a successful compile of the same source and settings, omit the redundant incompatible-type check only for compiler-checked `==` / `!=` at that expression. Keep compiler failures visible and retain lint outside proven strict scope, including for `.equals`. |
 | P283-03 | Correct array and collection analysis | Resolve element access, chained collection transformations and key types. Preserve array reference-vs-element diagnostics and collection checks in either strict mode. Keep unresolvable cases visible as analysis limitations, without a violation or an automatic edit. |
 | P283-04 | Qualify the installed workflow | Run the before/after cases through actual Step and RepositorySync FixCheck with checking enabled in isolated hosts. Compare issued repairs, retained findings and safety controls, then verify an ordinary production-source candidate with the installed rules. |
+| P283-05 | Collect repair cases for AI tuning | Trace compiler and lint diagnostics through repair attempts to the verified outcome in ordinary work. |
+| P283-06 | Enable operational FixCheck | Publish and activate the qualified build. Verify effective settings and actual runs at Step, Phase close and RepositorySync. |
 
 ## Scala 3 strict equality and the Scalafix boundary
 
@@ -106,6 +112,62 @@ Record the expected compiler error or lint finding, location and severity.
 An unrelated failure, skipped check or blanket suppression cannot satisfy
 these controls. Report unrelated blockers separately from equality outcomes.
 
+## P283-05 — Collect repair cases for AI tuning
+
+Extend the existing repair observations in `target/sm-workflow/logs/ai-opportunities.jsonl`.
+Link typed records by Session, Phase, Step where applicable, candidate, validation,
+`opportunityId`, Request and attempt. Group related diagnostics into one repair
+case and retain each location. A case may end before AI dispatch or span several
+requests, providers and candidate revisions.
+
+- Capture the compiler code or lint rule, message, source span, relevant types,
+  effective settings and available cause, rationale and strategy version.
+  Distinguish compile failures inside test execution from failing assertions.
+- Record fixed-rule and Metals outcomes, including skips and reasons. Keep
+  Scalafix cleanup distinct from error repair.
+- For local LLM, OpenAI API, Claude Code CLI and Codex, link the actual prompt,
+  supplied evidence and follow-up material to each attempt. Reuse existing
+  routing and caller records. Distinguish selection, dispatch, failure, fallback
+  and admission. Retain actual model, reasoning effort, input/output tokens and
+  elapsed time when available. Keep unknown values distinct from zero.
+- Link applied edits, before/after candidates, repeat attempts, recompile,
+  relevant lint and test results and any review outcome. Count repairs separately
+  from provider attempts. Mark a diagnostic resolved only when the applicable
+  recheck confirms it. Preserve unresolved, superseded and pending cases.
+
+Keep large payloads and diffs in existing controlled files with stable references.
+Exclude credentials. Resume or reread must not duplicate attempts. Missing
+observations are reported as gaps and cannot block normal work. Verify the
+chain on an ordinary installed workflow run. Continue collection during Phases
+40 and 21. [Phase 25.6](phase-25.6.md) evaluates outcomes and total cost across
+all attempts. [Phase 25.5](phase-25.5.md) uses the cases to tune shared repair
+strategies and prompts.
+
+## P283-06 — Enable operational FixCheck
+
+After the P283-04 replay meets the acceptance criteria and P283-05 collection
+is available, run normal `publishLocal`, verify the installed CLI loads the
+qualified artifacts and enable the operational settings. Record the prior and
+effective values of the [FixCheck switches](../spec/goal-phase-validation-recovery.md).
+Enable `sm-workflow.fix-check` and, for Phase-owned work,
+`sm-workflow.goal-phase.fix-check-all`. Check each narrower switch and the
+effective project lint configuration.
+
+| Entry point | Switch under `sm-workflow` | Paths subject to findings |
+| --- | --- | --- |
+| Step | `goal-phase.step.fix-check` | Current Step delta |
+| Phase close | `goal-phase.fix-check` | Cumulative Phase delta from the Phase base |
+| RepositorySync | `repository-sync.fix-check` | Changes in the synchronization candidate |
+
+Use the same effective rules and severity for the same project at all three
+sites. Apply the Phase master only to Phase-owned work. Verify actual execution
+on eligible Scala changes through each ordinary installed entry point. Retain
+candidate, baseline, selected paths, effective rules, execution result, findings
+and repair decisions. Include an earlier Step change at Phase close and exclude
+unrelated unchanged files. A skip, an enabled flag or an isolated run alone
+cannot establish operational activation. Keep the settings enabled at handoff
+to Phase 40.
+
 ## Boundaries
 
 Use ordinary application source for acceptance. Keep the P254-01 Spec as a
@@ -119,5 +181,4 @@ in the Scala 2 Cozy backend.
 
 Phase 7.2 owns FixCheck selection and repair during synchronization. This
 Phase owns the findings produced once FixCheck runs. Phase 29 owns broader
-lint quality. Qualification uses isolated enablement and preserves operating
-master settings. Report skipped checks separately from executed checks.
+lint quality. P283-04 uses isolated settings. P283-06 completes operational activation. Report skipped checks separately from executed checks.
