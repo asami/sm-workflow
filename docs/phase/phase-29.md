@@ -2,14 +2,14 @@
 
 Status: planned
 Planned: 2026-11-22 (Asia/Tokyo)
-Scheduled: after [Phase 28.3](phase-28.3.md) and before [Phase 13](phase-13.md)
+Scheduled: after [Phase 22](phase-22.md) and before [Phase 13](phase-13.md)
 Depends on: Phase 23; consumes applicable Phase 28 deterministic auto-fix integration
 Checklist: [Phase 29 acceptance](phase-29-checklist.md)
 Strategy: [Scala lint quality strategy](../journal/2026/11/2026-11-22-scala-lint-quality-strategy.md)
 
 ## Current scheduling
 
-The [current roadmap](README.md#adopted-development-priority--2026-11-24) places Phase 29 after Phase 28.3 and before Phase 13. Earlier scheduling notes below are historical.
+The [current roadmap](README.md#adopted-development-priority--2026-11-24) places Phase 29 after Phase 22 and before Phase 13. Earlier scheduling notes below are historical.
 
 ## Goal
 Strengthen Scala static quality analysis and Bad Smell detection without multiplying brittle prohibitions, unnecessary AI work or defensive code. Resolve warnings by a justified code fix or a source-local annotation that the standalone linter can verify.

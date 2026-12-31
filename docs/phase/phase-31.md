@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-05 (Asia/Tokyo)
-Schedule — provisional, close to [Phase 25.6](phase-25.6.md). The slot is
+Schedule — provisionally after [Phase 21](phase-21.md) and before [Phase 25.6](phase-25.6.md). The slot is
 fixed after Cozy Phase 95 is delivered. See the
 [roadmap](README.md#adopted-development-priority--2026-11-24).
 Checklist: [Phase 31 acceptance](phase-31-checklist.md)

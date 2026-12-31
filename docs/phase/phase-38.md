@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-15 (Asia/Tokyo)
-Schedule: after [Phase 40](phase-40.md), before [Phase 25.6](phase-25.6.md). Rescheduled 2026-12-25 to put AI cost reduction first.
+Schedule: after [Phase 40.1](phase-40.1.md), before [Phase 22](phase-22.md).
 Checklist: [Phase 38 acceptance](phase-38-checklist.md)
 Design rationale: [Runtime orchestration](../journal/2026/12/2026-12-15-delegate-task-runtime-orchestration.md)
 
@@ -107,5 +107,4 @@ present operation causes a problem in actual use.
 
 ## Handoff
 
-Close against the [checklist](phase-38-checklist.md). Pass the retained
-validation references and delegated-route results to [Phase 25.6](phase-25.6.md).
+Close against the [checklist](phase-38-checklist.md). Compare delegated-route results with the [Phase 25.6](phase-25.6.md) baseline and retain the validation references.
