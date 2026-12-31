@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @since   Oct. 14, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeReviewPreparation {
@@ -247,7 +247,8 @@ object NativeReviewPreparation {
   def goalC(context: V.WorkflowReviewContext, result: V.GoalPhaseWorkResult,
     resultReference: V.WorkflowArtifactReference, executionEvidence: V.WorkflowExecutionEvidence,
     issuer: String, occurredAt: Instant,
-    followup: Option[GoalPhaseReviewFollowup.Request] = None): Consequence[Prepared] =
+    followup: Option[GoalPhaseReviewFollowup.Request] = None,
+    advisorySelection: Option[GoalPhaseNativeWork.AdvisorySelection] = None): Consequence[Prepared] =
     if (result == null || result.outcome == null || result.findings == null ||
         result.findings.exists(_ == null) || (result.outcome == "repair" && result.summary == null))
       Consequence.stateConflict("Goal review preparation has no selected semantic result")
@@ -265,7 +266,8 @@ object NativeReviewPreparation {
         sources <- GoalPhasePurposeRepair.internalSourcesC(result.repairFindingSources)
         prepared <- _prepare_c(context, NativeExternalEvidence.Purpose.GoalReview, GoalPhaseNativeWork.resultCodec.typeIdentity,
           resultReference, executionEvidence, issuer, occurredAt, ThreeWorkflowExternalEvidencePorts.goalReviewVerdict(
-            GoalPhaseNativeWork.Result(result.outcome, result.summary, result.findings, report, assessment, issues, revision, observations, dependency, conditions, sources, reviewFollowup = followup)))
+            GoalPhaseNativeWork.Result(result.outcome, result.summary, result.findings, report, assessment, issues, revision, observations, dependency, conditions, sources,
+              reviewFollowup = followup, advisorySelection = advisorySelection)))
       } yield prepared
     }
 

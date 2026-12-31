@@ -37,7 +37,7 @@ private[admission] enum WorkflowReconstructionOwner(val native: BoundedWorkNativ
   * answers are specification data. Git, the store and Advance are actual.
   * No AI, SBT or network runs here.
   * @since   Dec. 24, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -318,6 +318,8 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
       val session = "units"
       var lost = 0L
       var before = Vector.empty[String]
+      var issuedContext = Option.empty[V.WorkflowIssuedWorkContext]
+      var recoveredRevision = 0L
       episode.run {
         _start_task(episode, session)
         val verified = episode.save(Owner.Task, session)(_on_state(_assessed_unit(episode)))
@@ -351,6 +353,18 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
         val again = episode.advance[V.GoalTaskView](Owner.Task, session)
         Then("the same issued work returns")
         again.issuedWorkContext shouldBe view.issuedWorkContext
+        issuedContext = again.issuedWorkContext
+        recoveredRevision = episode.revision(Owner.Task, session)
+      }
+      (1 to 2).foreach { _ =>
+        episode.run {
+          val history = episode.record(Owner.Task, session).history
+          val view = episode.advance[V.GoalTaskView](Owner.Task, session)
+          view.issuedWorkContext shouldBe issuedContext
+          episode.revision(Owner.Task, session) shouldBe recoveredRevision
+          episode.record(Owner.Task, session).history shouldBe history
+          episode.observed shouldBe before
+        }
       }
     }
     "stop when the lost checkpoint may hide a check, or when a recovery made no progress" in {
@@ -400,6 +414,8 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
       var received = 0L
       var commit = ""
       var returned = Option.empty[Record]
+      var receivedAgain = Option.empty[S.State]
+      var receivedAgainRevision = 0L
       def _observation_(event: String, result: Option[Record] = None) = V.DelegateTaskObservationInput(requester, event,
         V.WorkflowArtifactReference("specification-transport-" + event, "1"), Some(destination), result, None,
         "Specification-owned observation", None)
@@ -450,6 +466,20 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
         state.delivery.get.artifactSelection shouldBe None
         _state(episode.delegate(destination).state) shouldBe _state(returned)
         episode.head shouldBe commit
+        receivedAgain = Some(state)
+        receivedAgainRevision = episode.revision(Owner.Delegate, requester)
+      }
+      (1 to 2).foreach { _ =>
+        episode.run {
+          val history = episode.record(Owner.Delegate, requester).history
+          val before = episode.observed
+          val view = episode.delegate(requester)
+          _state(view.state) shouldBe receivedAgain.get
+          episode.revision(Owner.Delegate, requester) shouldBe receivedAgainRevision
+          episode.record(Owner.Delegate, requester).history shouldBe history
+          episode.observed shouldBe before
+          episode.head shouldBe commit
+        }
       }
     }
     "keep the assigned work until a corrected result replaces a refused one" in {
@@ -514,6 +544,189 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
   }
 
   "Standalone Fix Advance" should {
+    "retain the last repair decision and exhausted limit across fresh runtimes" in {
+      // Receipts here are deterministic specification inputs; no SBT process runs.
+      Vector(9, 10).foreach { spent =>
+        val episode = new Episode("repair-limit-" + spent, BoundedWorkExecutionAdmissionFixture.logicalParameters)
+        var session = ""
+        var saved = Option.empty[BoundedWorkRuntime.Payload]
+        var revision = 0L
+        var checkpointRevision = 0L
+        var repository = Vector.empty[String]
+        var work = Option.empty[V.WorkflowIssuedWorkContext]
+        episode.run {
+          val name = "limit-" + spent
+          val input = V.StandaloneFixInput("sm-workflow", name, "Repair only the guide", NonEmptyVector.one(_path),
+            NonEmptyVector.of("compile", "focused"), NonEmptyVector.one("behavior"),
+            NonEmptyVector.one(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None, compatibilityReview = None)
+          episode.select(_take(NativeStandaloneFixStartInput.prepareC(episode.options(name), _ => input.toRecord().toJsonStringC)))
+          session = episode.call[V.StandaloneFixView]("StandaloneFixService", "startStandaloneFix",
+            episode.started(name, input)*).sessionId
+          episode.save(Owner.Fix, session)(_on_state { state =>
+            _take(for {
+              candidate <- S.candidateC(state.copy(automaticCount = spent, ordinaryCount = spent), _candidate(episode))
+              first <- S.intentC(candidate)
+              passed <- S.observedC(first, _receipt(_checks.head))
+              second <- S.intentC(passed)
+              failed <- S.observedC(second, _receipt(_checks.last, false))
+            } yield failed)
+          })
+          val view = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+          view.kind shouldBe (if (spent == 9) "Request" else "Human")
+          if (spent == 9) view.issuedWorkContext should not be None
+          else view.issuedWorkContext shouldBe None
+          work = view.issuedWorkContext
+          checkpointRevision = episode.record(Owner.Fix, session).history.reverse
+            .find(_.causation.value.startsWith(B.stateCause)).get.revision.value
+          saved = Some(episode.payload(Owner.Fix, session, Some(checkpointRevision)))
+          saved.get.state.automaticCount shouldBe spent
+          saved.get.state.ordinaryCount shouldBe spent
+          saved.get.state.receipts shouldBe Vector(_receipt(_checks.head), _receipt(_checks.last, false))
+          if (spent == 10) saved.get.state.message shouldBe S.exhaustedRepairMessage
+          revision = episode.revision(Owner.Fix, session)
+          repository = episode.observed
+        }
+        (1 to 2).foreach { _ =>
+          episode.run {
+            val history = episode.record(Owner.Fix, session).history
+            val view = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+            view.kind shouldBe (if (spent == 9) "Request" else "Human")
+            view.issuedWorkContext shouldBe work
+            episode.payload(Owner.Fix, session, Some(checkpointRevision)) shouldBe saved.get
+            episode.revision(Owner.Fix, session) shouldBe revision
+            episode.record(Owner.Fix, session).history shouldBe history
+            episode.observed shouldBe repository
+          }
+        }
+      }
+    }
+    "retain one last repair reservation and its outcome across fresh runtimes" in {
+      // The prior count, check receipts and worker answer are specification data.
+      val episode = new Episode("last-repair-sequence", BoundedWorkExecutionAdmissionFixture.logicalParameters)
+      var session = ""
+      var issued = Option.empty[V.StandaloneFixView]
+      var pendingRevision = 0L
+      var pendingRecord = Option.empty[InstanceRecord]
+      var pendingRepository = Vector.empty[String]
+      var pendingCheckpoint = 0L
+      var pendingPayload = Option.empty[BoundedWorkRuntime.Payload]
+      val reference = V.WorkflowArtifactReference("fixture-last-repair-outcome", "1")
+      episode.run {
+        val name = "last-repair-sequence"
+        val input = V.StandaloneFixInput("sm-workflow", name, "Repair only the guide", NonEmptyVector.one(_path),
+          NonEmptyVector.of("compile", "focused"), NonEmptyVector.one("behavior"),
+          NonEmptyVector.one(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10, None, compatibilityReview = None)
+        episode.select(_take(NativeStandaloneFixStartInput.prepareC(episode.options(name), _ => input.toRecord().toJsonStringC)))
+        session = episode.call[V.StandaloneFixView]("StandaloneFixService", "startStandaloneFix",
+          episode.started(name, input)*).sessionId
+        episode.save(Owner.Fix, session)(_on_state { state =>
+          _take(for {
+            candidate <- S.candidateC(state.copy(automaticCount = 9, ordinaryCount = 9), _candidate(episode))
+            first <- S.intentC(candidate)
+            passed <- S.observedC(first, _receipt(_checks.head))
+            second <- S.intentC(passed)
+            failed <- S.observedC(second, _receipt(_checks.last, false))
+          } yield failed)
+        })
+        issued = Some(episode.advance[V.StandaloneFixView](Owner.Fix, session))
+        issued.get.kind shouldBe "Request"
+        _work(issued.get.work).kind shouldBe "Repair"
+        pendingRevision = episode.revision(Owner.Fix, session)
+        pendingRecord = Some(episode.record(Owner.Fix, session))
+        pendingCheckpoint = pendingRecord.get.history.reverse.find(_.causation.value.startsWith(B.stateCause)).get.revision.value
+        pendingPayload = Some(episode.payload(Owner.Fix, session, Some(pendingCheckpoint)))
+        pendingPayload.get.state.automaticCount shouldBe 9
+        pendingPayload.get.state.ordinaryCount shouldBe 9
+        pendingRepository = episode.observed
+      }
+      (1 to 2).foreach { _ =>
+        episode.run {
+          val again = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+          again.kind shouldBe "Request"
+          again.issuedWorkContext shouldBe issued.get.issuedWorkContext
+          _work(again.work) shouldBe _work(issued.get.work)
+          episode.payload(Owner.Fix, session, Some(pendingCheckpoint)) shouldBe pendingPayload.get
+          episode.revision(Owner.Fix, session) shouldBe pendingRevision
+          episode.record(Owner.Fix, session).history shouldBe pendingRecord.get.history
+          episode.observed shouldBe pendingRepository
+        }
+      }
+      var settled = Option.empty[BoundedWorkRuntime.Payload]
+      var settledRevision = 0L
+      var settledCheckpoint = 0L
+      var settledRecord = Option.empty[InstanceRecord]
+      episode.run {
+        val work = _work(issued.get.work)
+        val result = V.StandaloneFixWorkResult("completed", "Fixture repair completed", Vector.empty,
+          NonEmptyVector.one(V.StandaloneFixCondition("behavior", true, "Fixture result; validation remains")),
+          Vector.empty, None, None, Vector.empty)
+        def submit() = episode.callC("StandaloneFixService", "submitStandaloneFixWorkResult",
+          Property("sessionId", session, None), Property("issuedWorkContext", issued.get.issuedWorkContext.get, None),
+          Property("result", result, None), Property("resultReference", reference, None),
+          Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-fix-worker"), None,
+            Some(V.WorkflowExecutionObservation("DELEGATED", "bounded-spec-caller", "fixture-fix-worker",
+              work.operatingProfile.get.dispatchDecision.get.role))), None))
+        read_value[V.StandaloneFixView](_take(submit())).kind shouldBe "Submitted"
+        episode.advance[V.StandaloneFixView](Owner.Fix, session).kind shouldBe "Wait"
+        val currentRecord = episode.record(Owner.Fix, session)
+        settledCheckpoint = currentRecord.history.reverse.find(_.causation.value.startsWith(B.stateCause)).get.revision.value
+        val current = episode.payload(Owner.Fix, session, Some(settledCheckpoint))
+        current.state.automaticCount shouldBe 10
+        current.state.ordinaryCount shouldBe 10
+        current.state.semanticReference shouldBe Some(ContextReference(reference.identity, reference.revision))
+        submit().isSuccess shouldBe false
+        settled = Some(current)
+        settledRevision = episode.revision(Owner.Fix, session)
+        settledRecord = Some(episode.record(Owner.Fix, session))
+      }
+      (1 to 2).foreach { _ =>
+        episode.run {
+          // Reopen the retained completed repair through the public owner path. Admission may
+          // prepare validation work, so retain repair facts rather than requiring no history delta.
+          episode.payload(Owner.Fix, session, Some(settledCheckpoint)) shouldBe settled.get
+          episode.advance[V.StandaloneFixView](Owner.Fix, session).kind shouldBe "Wait"
+          val state = episode.payload(Owner.Fix, session).state
+          state.automaticCount shouldBe 10
+          state.ordinaryCount shouldBe 10
+          state.semanticReference shouldBe Some(ContextReference(reference.identity, reference.revision))
+          episode.observed shouldBe pendingRepository
+        }
+      }
+      var exhaustedCheckpoint = 0L
+      var exhaustedState = Option.empty[S.State]
+      episode.run {
+        // Model the next selected check's failure without running SBT.
+        exhaustedCheckpoint = episode.save(Owner.Fix, session)(_on_state { state =>
+          val intent = _take(S.intentC(state.copy(stage = "Validate", receipts = Vector.empty, pendingCheck = None)))
+          _take(S.observedC(intent, _receipt(_checks.head, false)))
+        })
+        val exhausted = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+        exhausted.kind shouldBe "Human"
+        exhausted.issuedWorkContext shouldBe None
+        val state = episode.payload(Owner.Fix, session, Some(exhaustedCheckpoint)).state
+        episode.revision(Owner.Fix, session) should be >= exhaustedCheckpoint
+        state.automaticCount shouldBe 10
+        state.ordinaryCount shouldBe 10
+        state.semanticReference shouldBe Some(ContextReference(reference.identity, reference.revision))
+        state.receipts shouldBe Vector(_receipt(_checks.head, false))
+        state.message shouldBe S.exhaustedRepairMessage
+        exhaustedState = Some(state)
+      }
+      (1 to 2).foreach { _ =>
+        episode.run {
+          episode.payload(Owner.Fix, session, Some(exhaustedCheckpoint)).state shouldBe exhaustedState.get
+          val exhausted = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+          exhausted.kind shouldBe "Human"
+          exhausted.issuedWorkContext shouldBe None
+          val state = episode.payload(Owner.Fix, session).state
+          state.automaticCount shouldBe 10
+          state.ordinaryCount shouldBe 10
+          state.semanticReference shouldBe Some(ContextReference(reference.identity, reference.revision))
+          state.receipts shouldBe Vector(_receipt(_checks.head, false))
+          state.message shouldBe S.exhaustedRepairMessage
+        }
+      }
+    }
     "capture a formatted candidate again without formatting it again" in {
       Given("P37-04-AC-04: a candidate that was formatted and staged, whose capture record was lost")
       val stages = Vector("FormattingComplete", "CandidateIntent")
@@ -521,6 +734,11 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
         val episode = new Episode("capture", BoundedWorkExecutionAdmissionFixture.logicalParameters)
         var session = ""
         var lost = 0L
+        var captured = Option.empty[BoundedWorkRuntime.Payload]
+        var capturedRevision = 0L
+        var checkpointRevision = 0L
+        var capturedWork = Option.empty[V.WorkflowIssuedWorkContext]
+        var capturedRepository = Vector.empty[String]
         episode.run {
           session = _review_fix(episode, "capture")
           val progress = BoundedWorkRuntime.FormattingProgress(episode.tree, "sm-workflow-repository", Vector.empty, 0, Vector.empty)
@@ -535,7 +753,11 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
           When("ordinary Advance continues from the readable stage " + readable)
           val response = _take(episode.advanceC(Owner.Fix, session))
           Then("the candidate is captured from its completed formatting")
-          read_control_value[V.StandaloneFixView](response).message should include ("Recovered from revision " + (lost - 1))
+          val recoveredView = read_control_value[V.StandaloneFixView](response)
+          recoveredView.message should include ("Recovered from revision " + (lost - 1))
+          recoveredView.kind shouldBe "Request"
+          capturedWork = recoveredView.issuedWorkContext
+          capturedWork should not be None
           val revisions = episode.record(Owner.Fix, session).history.filter(entry => entry.revision.value > lost &&
             entry.causation.value.startsWith(B.stateCause)).map(_.revision.value)
           val saved = revisions.map(revision => episode.payload(Owner.Fix, session, Some(revision)))
@@ -544,6 +766,22 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
           And("the original finding is kept and the repository is unchanged")
           saved.last.state.findings shouldBe Vector(_finding + ": Explain the behavior")
           episode.observed shouldBe before
+          checkpointRevision = revisions.last
+          captured = Some(episode.payload(Owner.Fix, session, Some(checkpointRevision)))
+          capturedRevision = episode.revision(Owner.Fix, session)
+          capturedRepository = before
+        }
+        (1 to 2).foreach { _ =>
+          episode.run {
+            val history = episode.record(Owner.Fix, session).history
+            val view = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+            view.kind shouldBe "Request"
+            view.issuedWorkContext shouldBe capturedWork
+            episode.payload(Owner.Fix, session, Some(checkpointRevision)) shouldBe captured.get
+            episode.revision(Owner.Fix, session) shouldBe capturedRevision
+            episode.record(Owner.Fix, session).history shouldBe history
+            episode.observed shouldBe capturedRepository
+          }
         }
       }
     }
@@ -570,6 +808,9 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
         val episode = new Episode(name, BoundedWorkExecutionAdmissionFixture.logicalParameters)
         var session = ""
         var expected = Option.empty[BoundedWorkRuntime.Payload]
+        var recovered = Option.empty[BoundedWorkRuntime.Payload]
+        var recoveredRevision = 0L
+        var recoveredRepository = Vector.empty[String]
         var lost = 0L
         episode.run {
           session = start(episode, name)
@@ -609,6 +850,23 @@ final class WorkflowReconstructionOwnersSpec extends AnyWordSpec with GivenWhenT
           actual.state.commit shouldBe None
           actual.recoveries.get.map(value => (value.damaged, value.saved)) shouldBe Vector((Vector(lost), lost + 1))
           episode.observed shouldBe before
+          recovered = Some(actual)
+          recoveredRevision = episode.revision(Owner.Fix, session)
+          recoveredRepository = before
+        }
+        // Each call opens a new runtime over the same SQLite store and checkout.
+        // The receipt and the semantic decision above are fixture data, not SBT or provider results.
+        (1 to 2).foreach { _ =>
+          episode.run {
+            val history = episode.record(Owner.Fix, session).history
+            val view = episode.advance[V.StandaloneFixView](Owner.Fix, session)
+            view.kind shouldBe "Human"
+            view.issuedWorkContext shouldBe None
+            episode.payload(Owner.Fix, session) shouldBe recovered.get
+            episode.revision(Owner.Fix, session) shouldBe recoveredRevision
+            episode.record(Owner.Fix, session).history shouldBe history
+            episode.observed shouldBe recoveredRepository
+          }
         }
       }
     }

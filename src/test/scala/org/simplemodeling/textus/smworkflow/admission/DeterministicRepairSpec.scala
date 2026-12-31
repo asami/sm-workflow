@@ -90,8 +90,8 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
       }
     }
 
-    "retain a typed non-start when CNCF refuses to bind the workspace before BSP" in {
-      Given("a registered workspace for which the component has no workspace grant")
+    "retain a typed non-start when compiler discovery cannot bind to a validation receipt" in {
+      Given("a requested workspace and a compiler diagnostic without its matching failed-check receipt")
       val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-snapshot-recovery").toAbsolutePath)
       val root = Files.createTempDirectory(parent, "bind-refusal-").toRealPath()
       val workspace = Files.createDirectory(root.resolve("workspace"))
@@ -119,17 +119,17 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
       val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
         material.validationReference, None, None, None, None, diagnosticOrdinal = Some(1))
 
-      When("the production discovery and application path tries to bind that workspace")
+      When("the production discovery and application path checks the retained compiler inputs")
       val result = P34CompilerEvidenceFixture.withFixtureCore(root, plan.noSpaces) { core =>
         take(ScalaMetalsProcess.discoverAndApplyC(core, intent, material, ScalaMetalsRepair.Policy(),
           "snapshot-fixture:validation", "Compile", validation, check.identity))
       }
 
-      Then("the bind error identifies the missing permission without process or edit evidence")
+      Then("the missing receipt prevents workspace binding and no process or edit evidence is claimed")
       val reason = result.diagnostic.getOrElse(fail("Missing workspace bind refusal"))
       result.outcome shouldBe Some("unavailable")
       reason should startWith ("bsp-workspace-bind-not-started:")
-      reason should include ("workspace.execution.component-grant")
+      reason should include ("Compiler discovery evidence has no matching validation receipt")
       result.process shouldBe None
       result.discovery shouldBe None
       result.application shouldBe None

@@ -2,7 +2,8 @@
 
 Status: planned; no implementation, Session or acceptance claimed.
 Selected: 2026-11-19 (Asia/Tokyo)
-Owner: sm-workflow development
+Owner: sm-workflow-dev development (development branch)
+[Implementation journal](../journal/2026/12/2026-12-30-phase-23-strategic-convergence.md)
 Scheduled: after [Phase 36](phase-36.md) and before [Phase 28.3](phase-28.3.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Predecessors: Phase 9 Acceptance-Bounded Convergence and Provider Routing; Phase 18 Tool-Neutral Validation.
 Checklist: [Phase 23 acceptance](phase-23-checklist.md).
@@ -14,6 +15,15 @@ Help a running Goal Phase converge by **strategically disposing of findings**, r
 Astra is an optional high-capability **strategic assessor** for ambiguous multi-issue disposition. The bounded divergence recovery below is a separate task class that requires Astra if dispatched. It does not implement fixes, change acceptance criteria, approve its own proposals or control Workflow state. Deterministic evidence and inexpensive classification come first. Use Astra only when its expected benefit warrants the cost.
 
 ## Scope and ownership
+
+- [Phase 17](phase-17.md) supplies the common controller. GoalPhase, GoalTask,
+  Standalone TestFix, Standalone ReviewFix, DelegateTask and RepositorySync
+  share assessment and recovery policy. Each owner keeps its scope, checks,
+  authority, counters and completion rules.
+- [Phase 37](phase-37.md) supplies reconstruction on ordinary Advance.
+  [Phase 33](phase-33.md) and [Phase 36](phase-36.md) supply AI routing,
+  evidence selection and admission. Verify actual use at every entry point.
+
 
 - **Phase 9** supplies actual convergence observations, required/optional boundary interpretation, provider-routing capability and bounded Take Over. Do not rebuild it here.
 - **Phase 18** supplies tool-neutral validation evidence for SBT, project-declared checks and Flutter. Preserve its selected priority and independent acceptance.
@@ -38,9 +48,9 @@ A destination is a *proposal*, not an accepted reassignment. A transferred findi
 
 1. Trigger only on meaningful observed stall/regression, repeated repair, scope expansion or an explicit Human request; never invoke Astra for every Step.
 2. Deterministically collect the adopted goal/acceptance boundary, typed findings, actual tests/lint/review evidence, attempts and existing planned destinations into a compact, reproducible Context Package. Packaging must not require costly AI. Optional packaging assistance is limited to Local LLM or Luna under a strict budget.
-3. Apply clear deterministic rules for required blockers and known nonblocking candidates. For genuinely ambiguous **strategic** cases, request a bounded Astra assessment through the admitted AI integration; allow decline if context is incomplete.
+3. Apply clear deterministic rules for required blockers and known nonblocking candidates. For ambiguous strategic cases use the admitted Phase 25.4 strategy route. Acquire missing evidence first and retain UNDECIDED if uncertainty persists.
 4. Return a typed proposal: per-finding disposition, evidence, dependency impact, why current acceptance is preserved, unresolved questions, recommended next actions, and estimated value of reassignment.
-5. Submit the proposal to the existing Human/Admission or external planning authority as appropriate. No automatic acceptance-boundary change or autonomous Phase file rewrite.
+5. Use ordinary Admission for covered repairs, in-scope changes of approach and recording nonblocking candidates. Seek a Human decision only for unresolved choices such as a new purpose, expanded authority or changed mandatory acceptance. Preserve external planning ownership and existing approval evidence.
 6. After authorized adoption, record/reconcile canonical Journal and development-candidate references, preserving identities, provenance, open/closed state and actual evidence. Continue current Phase only against its genuine remaining blockers.
 
 For steps 3–5 reuse the request construction, typed-result handling and
@@ -82,8 +92,8 @@ model. Routine strategic judgment keeps the Phase 25.4 default.
 - Astra may return one materially different, testable plan within the current
   scope, with its evidence, proposed action and progress criterion, or decline.
   Astra neither edits files nor changes workflow authority. If admitted, the
-  existing Terra execution path may attempt the plan once, within the remaining
-  repair budget. The runtime applies the existing deterministic validation and
+  shared execution route selects the implementer by purpose, difficulty and
+  available capability. Attempt the plan once within the remaining repair budget. The runtime applies the existing deterministic validation and
   Admission. No admissible plan or no verified progress leaves the existing
   failure in place with the reason. No repeat Astra dispatch or counter reset
   is allowed, including after resumption.
@@ -92,31 +102,50 @@ See [Phase 25.4](phase-25.4.md#p254-06--strategic-judgement-and-task-design)
 for the general strategy default and [Phase 25.3](phase-25.3.md) for free-quota
 admission. This task class does not authorize paid access or more spending.
 
-## Delivery slices
+## Controller integration
 
-| Slice | Work | Connected acceptance |
-| --- | --- | --- |
-| S1 | Deterministic inventory and classification boundary | Current blockers and nonblocking findings remain attributable, and unknown cases are explicit; no extra AI required. |
-| S2 | Bounded Astra strategic proposal | An ambiguous multi-finding fixture produces typed, evidence-linked disposition and dependency assessment, including an explicit refusal/unknown path. A separate divergence fixture verifies the Astra-required recovery route and its stop conditions. |
-| S3 | Existing approval and journal/plan handoff | Adopted proposals are recorded once with origin and destination; declined proposals do not change scope or history. |
-| S4 | Realistic convergence qualification | Demonstrate reduced unnecessary current-Phase work without weakening acceptance, with cost and invocation accounting. |
+The owner supplies the observed stop reason. For GoalPhase use the existing
+four comparable observations for recurrence, oscillation or regression.
+Distinguish these from exhaustion, missing evidence and uncertain effects.
+Evaluate the alternative after stopping ordinary repair and before final
+failure. Preserve existing Take Over decisions and prevent parallel retries.
+A replan consumes no edit. Its one repair counts against the existing window
+(default ten). Verify the original failure against the admitted progress
+criterion and check for new blockers. Improvement permits ordinary continuation.
+Only the original acceptance checks can establish completion.
 
-## Exclusions
+On ordinary Advance recover the same trigger, admitted plan and charged repair.
+Neither restart nor candidate change grants another strategic retry in that
+sequence. Check the candidate before applying a plan. Preserve earlier valid
+checks and run the outstanding or affected checks through the existing owner.
 
-No autonomous planning approval, broad project rescheduling, unconditional Phase 22 transfer, AI-written source patches, universal dependency inference, new Session lifecycle or revalidation of accepted historical outcomes.
+## Delivery order
 
-## Dependencies and scheduling
+Step keys S01–S12 are execution units. P23-01 through P23-15 remain stable
+acceptance IDs. The checklist maps each Step to its conditions.
 
-Execute **after Phase 9 and Phase 18**. Do not modify the selected Phase 9 -> Phase 18 order or add a Phase 23 gate to either predecessor. Existing Phase 22 stabilization remains separately planned and is not silently superseded.
+| Step | Delivery |
+| --- | --- |
+| S01 — Map current entry points | Trace each caller from failure to admission and closure. Identify bypasses of the Phase 17 controller and capture baseline cases before changing behavior. |
+| S02 — Build the inventory | Join current findings to checks, attempts, dependencies and accepted criteria using retained identities. Preserve distinct occurrences and earlier evidence. |
+| S03 — Classify blockers | Apply the five dispositions deterministically. Propagate required dependencies and flag incomplete evidence before proposing a transfer. |
+| S04 — Prepare bounded evidence | Reuse Phase 30 selection and Phase 36 packaging. Fetch missing evidence against the same candidate within route limits. |
+| S05 — Assess strategy | Separate routine disposition from the Astra-only alternative after sustained divergence. Validate the typed proposal and its measurable progress criterion. |
+| S06 — Connect shared repair control | Use the Phase 17 controller for eligibility, one admitted repair, post-edit checks and progress evaluation. Keep each owner's final decision. |
+| S07 — Apply existing authority | Automatically admit covered decisions. Route only unresolved changes of purpose, authority or acceptance to the proper decision owner. |
+| S08 — Record handoffs | Use canonical findings and development candidates. Select bounded Hygiene work for an eligible future plan with separate acceptance. |
+| S09 — Recover interrupted decisions | Use Phase 37 reconstruction across assessment, dispatch, adoption, repair and validation. Retain the original sequence and its spent allowance. |
+| S10 — Qualify every entry | Exercise the six public entry points through installed operations. Check initial execution and reopened results against the same shared policy. |
+| S11 — Measure convergence | Replay retained incidents in controlled candidates against the baseline. Compare matched outcomes and report unresolved cases. |
+| S12 — Integrate and deliver | Run Phase-wide validation and independent review. Publish locally through the normal release route and verify the installed result. |
 
-## Open design questions
+## Dependencies and limits
 
-- Which typed Journal/Development Candidate owners expose the minimal disposition and adoption operations?
-- How to represent cross-finding dependency evidence without a second graph/database?
-- Which convergence signals justify the expense of Astra versus a Human decision?
-- Whether and how textus-ai exposes the Astra capability and hard no-overage budget policy.
-
-The detailed implementation should inspect current public APIs before allocating code-level changes.
+Follow Phase 36 and precede Phase 21. Reuse the Phase 9 and 18 contracts.
+S01 identifies the concrete existing admission, Journal, candidate and provider
+interfaces and records any missing capability. Keep one controller and one
+finding history. Strategy produces proposals only. Execution belongs to the
+existing repair workflow. Planning remains with its authorized owner.
 
 ## Hygiene selection during stabilization planning — 2026-11-19
 

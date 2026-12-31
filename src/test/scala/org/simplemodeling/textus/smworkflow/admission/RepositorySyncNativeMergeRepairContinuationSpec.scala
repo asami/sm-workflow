@@ -31,7 +31,7 @@ import RepositorySyncNativeProgressStore as N
   * @since   Oct. 15, 2026
   *  version Oct. 24, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -437,7 +437,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         Then("the same actual independent assignment retains the exhaustion reason before it can be executed")
         fallback.kind shouldBe "Request"
         fallback.submitOperation shouldBe Some("submitNativeMergeReview")
-        fallback.message should include("provider-declined")
+        fallback.message should include("not-dispatched (known-exhausted)")
         reread.message shouldBe fallback.message
         reread.issuedWorkContext shouldBe fallback.issuedWorkContext
         _canonical_snapshot(episode.current()) shouldBe _canonical_snapshot(pending)
@@ -789,6 +789,9 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
   ) {
     "refuse unissued, crossed, foreign, incomplete, duplicate and no-op proposals without effects" in {
       Given("an original full review followed by its genuine affected-file repair issue")
+      var saved = Option.empty[(Path, V.RepositorySyncStartInput, InstanceIdentity, String, String)]
+      var savedAssignment = Option.empty[WorkflowInteraction[M.Request, Nothing]]
+      var savedResult = Option.empty[ContinuationResult[M.Result]]
       _with_episode() { episode =>
         val review = episode.originalReview()
         val originalorder = review.current.asInstanceOf[WorkflowContinuation.WorkOrder[R.Request]].request
@@ -825,6 +828,23 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         Then("a duplicate cannot replay its issue or materialize effects")
         duplicate.isSuccess shouldBe false
         episode.text shouldBe before
+        saved = Some((episode.root, episode.input, episode.identity, episode.current().revision.value.toString, before))
+        savedAssignment = Some(assigned)
+        savedResult = Some(good)
+      }
+      val (root, input, identity, revision, before) = saved.get
+      (1 to 2).foreach { _ =>
+        _with_runtime_(root, "Conflict") { (owner, component, actor, prepare) =>
+          val call = (operation: String, fields: List[Property]) => owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = "RepositorySyncService", operation = operation, properties = fields), actor)
+          val reopened = new Episode(root, input, call, prepare, Some(identity))
+          reopened.savedCompletion(savedAssignment.get, RepositorySyncNativeMergeRepairContinuation.completionOperation,
+            M.inputCodec, M.resultCodec, RepositorySyncNativeMergeRepairContinuation.closingType)
+            .get.result.result.value shouldBe savedResult.get.result.value
+          reopened.submitC("submitNativeMergeRepair", savedResult.get).isSuccess shouldBe false
+          reopened.current().revision.value.toString shouldBe revision
+          reopened.text shouldBe before
+        }
       }
     }
     "keep decision-needed as a nonterminal Wait requiring actual Human handling" in {
@@ -956,6 +976,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
   ) {
     "accept a passing check whose output contains NUL and issue the new review once" in {
       Given("a tracked ordinary SBT build whose repaired text prints NUL and exits normally")
+      var saved = Option.empty[(Path, V.RepositorySyncStartInput, InstanceIdentity, String, String, String, V.RepositorySyncAdvanceResult, N.Stage)]
       _with_episode("intent-only") { episode =>
         episode.completeRepairReview(episode.originalReview())
         val namespace = "repair-" + episode.current().revision.value
@@ -976,11 +997,34 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         output.review should not be empty
         episode.advance().review shouldBe output.review
         Files.readString(episode.root.resolve("sbt-executions.txt")) shouldBe executions
+        saved = Some((episode.root, episode.input, episode.identity, namespace,
+          episode.current().revision.value.toString, executions, output,
+          episode.stage(N.candidateKey(namespace, "validation-result-2")).get))
+      }
+      val (root, input, identity, namespace, revision, executions, output, originalStage) = saved.get
+      (1 to 2).foreach { _ =>
+        _with_runtime_(root, "Conflict") { (owner, component, actor, prepare) =>
+          val call = (operation: String, fields: List[Property]) => owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = "RepositorySyncService", operation = operation, properties = fields), actor)
+          val reopened = new Episode(root, input, call, prepare, Some(identity))
+          val restored = reopened.stage(N.candidateKey(namespace, "validation-result-2")).get
+          restored.record.revision shouldBe originalStage.record.revision
+          restored.payload.indexTree shouldBe originalStage.payload.indexTree
+          restored.payload.after shouldBe originalStage.payload.after
+          restored.payload.validation shouldBe originalStage.payload.validation
+          val retained = restored.payload.validation.get.receipts
+          retained.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
+          retained.last.exitCode shouldBe Some(0)
+          reopened.advance().review shouldBe output.review
+          reopened.current().revision.value.toString shouldBe revision
+          Files.readString(root.resolve("sbt-executions.txt")) shouldBe executions
+        }
       }
     }
     for (mode <- Vector("failed", "indeterminate")) {
       s"retain the actual $mode new check and never replay it or issue a new review" in {
         Given("a tracked ordinary SBT build whose actual resolved shared text passes and whose repaired text selects " + mode)
+        var saved = Option.empty[(Path, V.RepositorySyncStartInput, InstanceIdentity, String, String, String, String, N.Stage)]
         _with_episode(mode) { episode =>
           episode.completeRepairReview(episode.originalReview())
           val revision = episode.current().revision
@@ -1034,6 +1078,31 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           episode.current().revision shouldBe retained
           Files.readString(marker) shouldBe entered
           Files.readString(episode.root.resolve("sbt-executions.txt")) shouldBe executions
+          saved = Some((episode.root, episode.input, episode.identity, namespace,
+            retained.value.toString, executions, entered, result.get))
+        }
+        val (root, input, identity, namespace, revision, executions, entered, originalStage) = saved.get
+        (1 to 2).foreach { _ =>
+          _with_runtime_(root, "Conflict") { (owner, component, actor, prepare) =>
+            val call = (operation: String, fields: List[Property]) => owner.executeOperationResponseInContext(
+              Request.of(component = component.name, service = "RepositorySyncService", operation = operation, properties = fields), actor)
+            val reopened = new Episode(root, input, call, prepare, Some(identity))
+            val restored = reopened.stage(N.candidateKey(namespace, "validation-result-2")).get
+            restored.record.revision shouldBe originalStage.record.revision
+            restored.payload.indexTree shouldBe originalStage.payload.indexTree
+            restored.payload.after shouldBe originalStage.payload.after
+            restored.payload.validation shouldBe originalStage.payload.validation
+            val receipts = restored.payload.validation.get.receipts
+            receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
+            receipts.last.termination shouldBe (if (mode == "failed") "exited" else "timed-out")
+            receipts.last.exitCode shouldBe (if (mode == "failed") Some(1) else None)
+            val replay = reopened.advance()
+            replay.kind shouldBe "Wait"
+            replay.review shouldBe None
+            reopened.current().revision.value.toString shouldBe revision
+            Files.readString(root.resolve("repaired-check-entered.txt")) shouldBe entered
+            Files.readString(root.resolve("sbt-executions.txt")) shouldBe executions
+          }
         }
       }
     }

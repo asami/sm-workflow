@@ -539,7 +539,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       _value_shapes_("GoalPhaseOrderedDecisionContext") shouldBe Vector(
         ("requestingResult", "GoalPhaseWorkResult", "1", true), ("choice", "string", "1", true),
         ("rationale", "string", "1", true), ("decisionReference", "WorkflowArtifactReference", "?", false),
-        ("inventoryContinuation", "Record", "?", false), ("deliveryRoute", "Record", "?", false))
+        ("inventoryContinuation", "Record", "?", false), ("deliveryRoute", "Record", "?", false),
+        ("advisorySelection", "GoalPhaseReviewAdvisorySelection", "?", false))
       _value_shapes_("SplitPhaseHumanDirectionRequest").filter(_._1 == "frontier") shouldBe
         Vector(("frontier", "org.goldenport.record.Record", "1", true))
       text(operation("SplitPhaseService", "submitSplitHumanDirection"), "input") shouldBe "SplitPhaseHumanDirectionAnswer"

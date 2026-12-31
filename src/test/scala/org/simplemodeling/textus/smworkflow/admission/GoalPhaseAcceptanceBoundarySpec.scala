@@ -326,8 +326,23 @@ final class GoalPhaseAcceptanceBoundarySpec extends AnyWordSpec with Matchers wi
         case o => o
       })
       val result = S.Result("repair", "Repair only known required failure", Vector("Missing selected behavior"), Some(report))
-      When("owning review admission consumes the known required failure even while another required observation is not evaluated")
-      val repaired = take(GoalPhaseNativeReview.completedStateC(result, "fixture-independent-review", controller))
+      val work = controller.next.asInstanceOf[O.Semantic]
+      val request = _request.copy(kind = work.key.kind.toString, stepIdentity = work.key.step,
+        generation = work.key.generation, purpose = work.purpose, completed = controller.completed,
+        candidate = work.candidate, checksReceipt = work.checksReceipt)
+      When("owning review admission observes a known failure with another required observation still missing")
+      val held = take(GoalPhaseNativeReview.completedRequestC(request, result, "fixture-incomplete-review",
+        controller, request.review))
+      Then("the evidence gap leaves a decision without charging the repair")
+      held.stage shouldBe O.Stage.Decision
+      held.repairs shouldBe 0
+      When("the independent result includes the other required observation")
+      val covered = result.copy(acceptance = Some(report.copy(conditions = report.conditions.map {
+        case observation if observation.identity == "adopted" => observation.copy(status = "satisfied")
+        case observation => observation
+      })))
+      val repaired = take(GoalPhaseNativeReview.completedRequestC(request, covered, "fixture-independent-review",
+        controller, request.review))
       Then("only the actual required detail becomes the existing bounded repair directive")
       repaired.stage shouldBe O.Stage.Repair
       repaired.repairs shouldBe 1

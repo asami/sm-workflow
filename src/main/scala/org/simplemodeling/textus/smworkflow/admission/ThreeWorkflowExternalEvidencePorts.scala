@@ -18,7 +18,7 @@ import NativeExternalEvidence.Purpose
   * @since   Oct.  7, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: NativeExternalEvidence.Reader) {
@@ -328,6 +328,7 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
             (input.result.dependencyProposal.nonEmpty && (input.planRevision.nonEmpty || input.result.planRevision.nonEmpty)) ||
             !GoalPhasePlanRevision.validateCapturedOptionC(input.planRevision).isSuccess ||
             !GoalPhaseRepairProgress.validateOptionC(work.repairProgress).isSuccess ||
+            input.selectedRepairOffer == null || input.selectedRepairOffer.exists(_ => !GoalPhaseOrderedHumanDecision.selectedRepairOfferValid(input)) ||
             input.requestingResult == null || work.selectedPlan == null || work.originalBase == null ||
             work.stepIdentity == null || work.stepIdentity.exists(_ == null) || work.candidate == null ||
             work.candidate.exists(c => c == null || c.head == null || c.tree == null) || work.checksReceipt == null ||
@@ -349,10 +350,11 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
             val recovery = input.sourceHistoryRecovery.fold(revision)(value => revision.add("sourceHistoryRecovery", value.asJson))
             val reconstruction = input.developmentReconstruction.fold(recovery)(value =>
               recovery.add("developmentReconstruction", GoalPhaseDevelopmentReconstruction.codec.encode(value)))
+            val offer = input.selectedRepairOffer.fold(reconstruction)(value => reconstruction.add("selectedRepairOffer", value.asJson))
             val observations = input.result.reviewObservations.fold(io.circe.JsonObject.empty)(value =>
               io.circe.JsonObject("reviewObservations" -> value.asJson))
             val result = input.result.dependencyProposal.fold(observations)(value => observations.add("dependencyProposal", value.asJson))
-            if (result.isEmpty) reconstruction else reconstruction.add("result", Json.fromJsonObject(result))
+            if (result.isEmpty) offer else offer.add("result", Json.fromJsonObject(result))
           })
       case _ => Consequence.stateConflict("Ordered Human evidence has no actual assigned-work question")
     }
@@ -378,6 +380,10 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
     if (submitted == null || submitted.result == null || submitted.result.value == null) {
       Consequence.stateConflict("Ordered Human target is absent")
     } else for {
+      _ <- GoalPhaseOrderedHumanDecision.issuedChoicesC(question).flatMap { choices =>
+        if (choices.contains(submitted.result.value.choice)) Consequence.unit
+        else Consequence.stateConflict("Human direction was not offered by this actual question")
+      }
       source <- goalHumanSourceC(question)
       binding <- NativeHumanDecisionScope.bindingC(componentInstance, Purpose.GoalHuman, question, submitted, participant,
         source, GoalPhaseOrderedHumanDecision.evidenceDirection(submitted.result.value.choice, submitted.result.value.rationale))
@@ -438,7 +444,8 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
         val proposed = result.planRevision.fold(dependency)(value => dependency.add("planRevision", value.asJson))
         val completion = result.completionConditions.fold(proposed)(value => proposed.add("completionConditions", value.asJson))
         val conditions = result.reviewFollowup.fold(completion)(value => completion.add("reviewFollowup", value.asJson))
-        result.repairFindingSources.fold(conditions)(value => conditions.add("repairFindingSources", value.asJson))
+        val sourced = result.repairFindingSources.fold(conditions)(value => conditions.add("repairFindingSources", value.asJson))
+        result.advisorySelection.fold(sourced)(value => sourced.add("advisorySelection", value.asJson))
       }
   def repositoryReviewBindingC(core: ActionCall.Core, input: RepositorySyncNativeMergeReview.Request,
     submitted: ContinuationResult[RepositorySyncNativeMergeReview.Result]): Consequence[Json] = {

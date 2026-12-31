@@ -147,9 +147,12 @@ final class DelegateTaskScopeCorrectionSpec extends AnyWordSpec with GivenWhenTh
             case None => Consequence.success(Vector(failed))
           }
           finding = if (externalExitCode.contains(0)) "review:retained-finding" else "check:focused:failed"
+          compile = RepositorySyncNativeMergeValidation.Receipt("compile", "exited", Some(0),
+            "SPECIFICATION-OWNED retained Compile success", "", Some(WorkflowSbtValidation.Facts(
+              WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Outcome.Succeeded, None, None)))
           repair = payload.state.copy(stage = "Repair", generation = 3, automaticCount = 2, ordinaryCount = 1,
             candidate = Some(S.Candidate(observed.head, observed.tree, Vector("src/test/scala/Repair.scala"), "fixture candidate")),
-            receipts = receipts, semanticReference = Some(ContextReference("retained-implementation", "1")),
+            receipts = compile +: receipts, semanticReference = Some(ContextReference("retained-implementation", "1")),
             findings = Vector(finding), repairControl = payload.state.repairControl.observe(
               "fixture-repair", "retained-failure", Vector(finding)))
           _ <- DelegateTaskNativeRun.saveC(h, store, current, payload.copy(state = repair), call.core)
@@ -171,7 +174,7 @@ final class DelegateTaskScopeCorrectionSpec extends AnyWordSpec with GivenWhenTh
         description.outcome shouldBe "decision-required"
         _advance_().issuedWorkContext shouldBe old.issuedWorkContext
         if (external) {
-          val reference = before.receipts.head.externalCapture.get
+          val reference = before.receipts.last.externalCapture.get
           reference.exitCode shouldBe externalExitCode
           reference.workspace shouldBe "sm-workflow-validation-artifacts"
           reference.association.session shouldBe started.sessionId
@@ -263,7 +266,7 @@ final class DelegateTaskScopeCorrectionSpec extends AnyWordSpec with GivenWhenTh
         after.input.submissionConditions shouldBe before.input.submissionConditions
         after.input.sourceReferences shouldBe before.input.sourceReferences
         after.copy(input = before.input) shouldBe before
-        after.receipts.head.externalCapture shouldBe before.receipts.head.externalCapture
+        after.receipts.last.externalCapture shouldBe before.receipts.last.externalCapture
         after.automaticCount shouldBe 2
         after.ordinaryCount shouldBe 1
         after.repairControl.selectedLimit shouldBe 10

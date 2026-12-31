@@ -129,6 +129,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
   final case class FixCheckResumption(validationSourceRevision: String, failedRevision: String, omitted: String)
     derives io.circe.Codec.AsObject
   final case class CompilerEvidence(check: String, candidate: O.Snapshot, sidecar: String) derives io.circe.Codec.AsObject
+  final case class ManagedCompilerEvidence(check: String, candidate: O.Snapshot, executionId: String) derives io.circe.Codec.AsObject
   final case class Payload(sourceRevision: String, step: String, candidate: O.Snapshot,
     selected: Vector[Check], receipts: Vector[V.Receipt], outcome: Option[String], metadata: Vector[N.Batch] = Vector.empty,
     stopped: Vector[V.Receipt] = Vector.empty, admissionFailures: Vector[AdmissionFailure] = Vector.empty,
@@ -144,16 +145,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
     fixCheckResumption: Option[FixCheckResumption] = None,
     reviewFollowupFailure: Option[GoalPhaseReviewFollowupFailure.Observation] = None,
     compilerEvidence: Vector[CompilerEvidence] = Vector.empty,
-    sbtIntent: Option[WorkflowSbtCompletion.Intent] = None)
+    sbtIntent: Option[WorkflowSbtCompletion.Intent] = None,
+    managedCompilerEvidence: Vector[ManagedCompilerEvidence] = Vector.empty)
   object Payload {
     given Encoder[Payload] = deriveEncoder[Payload].mapJson(value => value.mapObject(fields =>
-      Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence").foldLeft(fields) { (prior, key) =>
+      Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence", "managedCompilerEvidence").foldLeft(fields) { (prior, key) =>
         if (prior(key).exists(_.asArray.exists(_.isEmpty))) prior.remove(key) else prior
       }.filter { case (key, value) => !Set("dependency", "assessment", "dependencySource", "sourceConsumption", "qualification",
         "admissionReuse", "fixCheckResumption", "reviewFollowupFailure", "sbtIntent")(key) || !value.isNull }))
     private val _decoder: Decoder[Payload] = deriveDecoder
     given Decoder[Payload] = Decoder.instance { cursor =>
-      val normalized = Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence").foldLeft(cursor.value) { (prior, key) =>
+      val normalized = Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence", "managedCompilerEvidence").foldLeft(cursor.value) { (prior, key) =>
         if (cursor.downField(key).focus.isEmpty) prior.mapObject(_.add(key, Json.arr())) else prior
       }
       _decoder.decodeJson(normalized).flatMap(value => if (!Vector("dependency", "dependencySource", "sourceConsumption", "qualification",
@@ -271,7 +273,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       val positions = current.selected.map(check => reusable.indexWhere(_._1.sameExecutionAs(check)))
       val count = positions.takeWhile(_ >= 0).size
       val receipts = positions.take(count).map(reusable(_)._2)
-      val complete = current.copy(receipts = receipts, compilerEvidence = old.compilerEvidence)
+      val complete = current.copy(receipts = receipts, compilerEvidence = old.compilerEvidence,
+        managedCompilerEvidence = old.managedCompilerEvidence)
       Consequence.success((count to 1 by -1).map(carriedPrefix(complete, _))
         .find(value => _valid_payload(value) && successful(value.receipts, value.selected)).getOrElse(current))
     }
@@ -281,7 +284,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private[admission] def carriedPrefix(prefix: Payload, count: Int): Payload = {
     val receipts = prefix.receipts.take(count)
     prefix.copy(receipts = receipts,
-      compilerEvidence = prefix.compilerEvidence.filter(entry => receipts.exists(_.identity == entry.check)))
+      compilerEvidence = prefix.compilerEvidence.filter(entry => receipts.exists(_.identity == entry.check)),
+      managedCompilerEvidence = prefix.managedCompilerEvidence.filter(entry => receipts.exists(_.identity == entry.check)))
   }
 
   /** Why the current host cannot confirm a carried check, or nothing when it can. */
@@ -1887,8 +1891,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
             else F.invalid("Managed discovery attempt crosses its captured build binding or workspace"))
           case None => Consequence.unit
         }
+        _ <- if (value.evidence.compilerEvidence.forall(e => intent.target.compilerEvidenceRequested &&
+          e.workspaceId == intent.target.workspace.value && e.operation == intent.operation)) Consequence.unit
+          else F.invalid("Managed compiler evidence crosses its execution target")
+        managedCompiler = value.evidence.compilerEvidence.toVector.map(_ =>
+          ManagedCompilerEvidence(check.identity, base.payload.candidate, intent.executionId.value))
         payload = if (_not_executed(receipt)) base.payload.copy(stopped = base.payload.stopped :+ receipt, sbtIntent = None)
-          else base.payload.copy(receipts = base.payload.receipts :+ receipt, sbtIntent = None, lintRepairs = base.payload.lintRepairs ++
+          else base.payload.copy(receipts = base.payload.receipts :+ receipt, sbtIntent = None,
+            managedCompilerEvidence = base.payload.managedCompilerEvidence ++ managedCompiler, lintRepairs = base.payload.lintRepairs ++
             intent.target.lintInput.flatMap(input => ScalaLintRepair.attest(check.identity, input)).toVector)
         // Runtime stop closes Git admission too. Save its actual interruption before
         // any new process; _outcome_c settles the same admitted candidate at Decision.
@@ -2713,10 +2723,15 @@ private[smworkflow] object GoalPhaseNativeValidation {
                   saved.payload.newAttempts == current.saved.payload.newAttempts &&
                   saved.payload.stopped.lastOption.exists(r => r.identity == initial.selected(index).identity && _not_executed(r)) &&
                   saved.payload.compilerEvidence == current.saved.payload.compilerEvidence &&
+                  saved.payload.managedCompilerEvidence == current.saved.payload.managedCompilerEvidence &&
                   saved.payload.lintRepairs == current.saved.payload.lintRepairs
                 completed = saved.payload.receipts.size == index + 1 &&
                   saved.payload.receipts.dropRight(1) == current.saved.payload.receipts &&
-                  _same_attempt_facts(saved.payload.copy(compilerEvidence = current.saved.payload.compilerEvidence), current.saved.payload) &&
+                  _same_attempt_facts(saved.payload.copy(compilerEvidence = current.saved.payload.compilerEvidence,
+                    managedCompilerEvidence = current.saved.payload.managedCompilerEvidence), current.saved.payload) &&
+                  saved.payload.managedCompilerEvidence.take(current.saved.payload.managedCompilerEvidence.size) == current.saved.payload.managedCompilerEvidence &&
+                  saved.payload.managedCompilerEvidence.drop(current.saved.payload.managedCompilerEvidence.size).forall(_.check == initial.selected(index).identity) &&
+                  saved.payload.managedCompilerEvidence.size <= current.saved.payload.managedCompilerEvidence.size + 1 &&
                   saved.payload.compilerEvidence.take(current.saved.payload.compilerEvidence.size) == current.saved.payload.compilerEvidence &&
                   saved.payload.compilerEvidence.drop(current.saved.payload.compilerEvidence.size).forall(_.check == initial.selected(index).identity) &&
                   saved.payload.compilerEvidence.size <= current.saved.payload.compilerEvidence.size + 1 &&
@@ -3007,10 +3022,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private def _same_attempt_facts(left: Payload, right: Payload): Boolean =
     left.stopped == right.stopped && left.admissionFailures == right.admissionFailures &&
       left.uncertainties == right.uncertainties && left.newAttempts == right.newAttempts &&
-      left.reviewFollowupFailure == right.reviewFollowupFailure && left.compilerEvidence == right.compilerEvidence
+      left.reviewFollowupFailure == right.reviewFollowupFailure && left.compilerEvidence == right.compilerEvidence &&
+      left.managedCompilerEvidence == right.managedCompilerEvidence
 
   private def _attempt_facts_prefix(prefix: Payload, value: Payload): Boolean =
     value.compilerEvidence.take(prefix.compilerEvidence.size) == prefix.compilerEvidence &&
+    value.managedCompilerEvidence.take(prefix.managedCompilerEvidence.size) == prefix.managedCompilerEvidence &&
     value.dependencyExecutions.take(prefix.dependencyExecutions.size) == prefix.dependencyExecutions &&
     value.lintRepairs.take(prefix.lintRepairs.size) == prefix.lintRepairs &&
     value.stopped.take(prefix.stopped.size) == prefix.stopped &&
@@ -3148,6 +3165,16 @@ private[smworkflow] object GoalPhaseNativeValidation {
           "approved linked dependency " + b.dependency.repository + " at " +
             b.paths.mkString(", ")).getOrElse("selected " + scope + " " + payload.step)
         val lintFindings = payload.receipts.last.carLint.toVector.flatMap(_.report.toVector.flatMap(_.blockers))
+        val blockerIndices = payload.receipts.last.carLint.toVector.flatMap(_.report.toVector.flatMap(
+          _.findings.zipWithIndex.collect { case (finding, index) if finding.level == "FAIL" => index }))
+        val managedAttempt = payload.receipts.last.managedSbt.filter { saved =>
+          val c = saved.intent.ownerContext
+          c.sourceRevision.value.toString == payload.sourceRevision &&
+            c.candidateHead.value == payload.candidate.head && c.candidateTree.value == payload.candidate.tree &&
+            c.check == failed.identity &&
+            c.step == Option.when(controller.cursor < controller.plan.steps.size)(payload.step)
+        }
+        val priorAttempt = payload.newAttempts.reverseIterator.find(_.checkIdentity == failed.identity)
         val directive = O.RepairDirective("Correct selected " + scope + " check " + failed.identity + " (" + failed.wireKind +
           ") after actual exit " + exit,
           if (lintFindings.nonEmpty) lintFindings.map(f =>
@@ -3158,10 +3185,27 @@ private[smworkflow] object GoalPhaseNativeValidation {
             failed.identity + "; runtime must inspect the fresh candidate and rerun selected checks before independent review."))
         // A failed check identity and raw output do not provide a complete typed
         // unresolved-finding catalog. Budget applies; convergence stays unknown.
+        val findingEvidence = Some(O.ValidationFindingEvidence(receiptIdentity, controller.plan.revision,
+            payload.sourceRevision, payload.candidate, declared, failed.identity, lintFindings.size,
+            payload.compilerEvidence.zipWithIndex.collect { case (entry, index)
+              if entry.check == failed.identity && entry.candidate == payload.candidate =>
+                receiptIdentity + " compilerEvidence[" + index + "]"
+            } ++ payload.managedCompilerEvidence.collect { case entry
+              if entry.check == failed.identity && entry.candidate == payload.candidate =>
+                "sbt-completion:" + entry.executionId + "#compilerEvidence"
+            },
+            managedAttempt.map(_.intent.ownerContext.attempt).orElse(priorAttempt.map(_.attempt)),
+            managedAttempt.map(_.intent.executionId.value).orElse(priorAttempt.map(a => a.evidenceIdentity + "@" + a.evidenceRevision)),
+            failed.dependency, payload.dependencyExecutions.filter(_.check == failed.identity).map(e =>
+              O.FindingDependencyExecution(e.check, e.attempt, e.workspace, e.operation)),
+            controller.plan.effectiveAcceptance.toVector.flatMap(_.conditions).filter(c => c.required &&
+              (c.scope == "all" || (controller.cursor == controller.plan.steps.size && c.scope == "phase") ||
+                (controller.cursor < controller.plan.steps.size && c.scope == "step"))).map(_.identity),
+            Some(blockerIndices)))
         if (controller.hasReservedCheckValidation(failed.identity))
-          controller.returnToReservedCheckRepairC(payload.candidate, required, failed.identity, directive)
+          controller.returnToReservedCheckRepairC(payload.candidate, required, failed.identity, directive, findingEvidence)
         else controller.acceptC(O.RepairableChecksObserved(payload.candidate, required, receiptIdentity, directive,
-          comparableFindings = false))
+          comparableFindings = false, findingEvidence = findingEvidence))
       case _ => F.invalid("native check outcome is incomplete or contradicts its actual selected receipts")
       }
     }
@@ -3178,7 +3222,20 @@ private[smworkflow] object GoalPhaseNativeValidation {
 
   private def _valid_payload(payload: Payload): Boolean = payload != null && payload.receipts != null &&
     payload.sbtIntent != null && payload.sbtIntent.forall(intent => intent != null && intent.valid && payload.outcome.isEmpty) &&
-    payload.compilerEvidence != null && payload.selected != null && payload.compilerEvidence.forall(_ != null) &&
+    payload.selected != null && payload.managedCompilerEvidence != null && payload.managedCompilerEvidence.forall(_ != null) &&
+    payload.managedCompilerEvidence.map(_.check).distinct.size == payload.managedCompilerEvidence.size &&
+    payload.managedCompilerEvidence.forall { entry =>
+      entry.candidate == payload.candidate && payload.selected.exists(check =>
+        check.identity == entry.check && compilerEvidenceEligible(check) &&
+        payload.receipts.find(_.identity == entry.check).flatMap(_.managedSbt).exists { reference =>
+          val intent = reference.intent
+          val context = intent.ownerContext
+          intent.valid && intent.target.compilerEvidenceRequested && intent.executionId.value == entry.executionId &&
+            intent.operation == E.validationOperation(check.kind) && intent.target.workspace.value == check.workspaceIdentity &&
+            context.check == entry.check && context.candidateHead.value == entry.candidate.head &&
+            context.candidateTree.value == entry.candidate.tree && context.attempt >= 0
+        })
+    } && payload.compilerEvidence != null && payload.selected != null && payload.compilerEvidence.forall(_ != null) &&
     payload.compilerEvidence.map(_.check).distinct.size == payload.compilerEvidence.size &&
     payload.compilerEvidence.forall { entry =>
       entry != null && entry.candidate == payload.candidate && payload.selected.exists(c => c.identity == entry.check &&

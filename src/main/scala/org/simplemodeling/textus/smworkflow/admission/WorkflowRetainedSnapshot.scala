@@ -26,7 +26,8 @@ import RepositorySyncNativeProgressStore as N
   * target codecs/admission. It neither authenticates Human consent nor changes
   * any historical target, accepted result, uncertainty or execution counter.
   * @since   Nov.  8, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object WorkflowRetainedSnapshot {
   val schema = "sm-workflow.retained-snapshot-reference.v1"
@@ -77,11 +78,41 @@ private[smworkflow] object WorkflowRetainedSnapshot {
   }
 
   private[admission] def withRepositoryValidation(store: N.Store, stage: N.Stage,
-    result: V.RepositorySyncAdvanceResult): V.RepositorySyncAdvanceResult = {
-    val kind = if (stage.payload.validation.exists(s => s.receipts.nonEmpty || s.groups.nonEmpty)) Some("native-payload")
-      else Option.when(stage.payload.purposes.exists(s =>
-        s.receipts.nonEmpty || s.ordinaryGroups.nonEmpty || s.batchAdmission.exists(_.receipt.nonEmpty)))("purpose-progress")
-    kind.fold(result)(k => _with_repository_reference(stage.record, stage.record.history.last, k, store.core, result))
+    result: V.RepositorySyncAdvanceResult): V.RepositorySyncAdvanceResult =
+    _repository_validation_kind(stage.payload)
+      .fold(result)(k => _with_repository_reference(stage.record, stage.record.history.last, k, store.core, result))
+
+  private def _repository_validation_kind(payload: N.Payload): Option[String] =
+    if (payload.validation.exists(s => s.receipts.nonEmpty || s.groups.nonEmpty)) Some("native-payload")
+    else Option.when(payload.purposes.exists(s =>
+      s.receipts.nonEmpty || s.ordinaryGroups.nonEmpty || s.batchAdmission.exists(_.receipt.nonEmpty)))("purpose-progress")
+
+  /** Resolve the admitted validation from the saved convergence's own active hop.
+    * Commit, push and convergence receipts inherit validation without owning it.
+    */
+  private[admission] def withConvergedRepositoryValidationC(store: N.Store, completed: N.Stage,
+    result: V.RepositorySyncAdvanceResult): Consequence[V.RepositorySyncAdvanceResult] = {
+    val stages = _repository_validation_kind(completed.payload) match {
+      case Some("native-payload") => Set("sync.IntegrationValidated", "sync.MergeValidated", "sync.MergeAdmitted")
+      case Some("purpose-progress") => Set("sync.PurposeChecked")
+      case _ => Set.empty[String]
+    }
+    val prefix = "native-repository:" + store.identity + ":"
+    store.phaseHistory(completed.record).reverseIterator.find(_.currentProgression.exists(p => stages(p.value))) match {
+      case None => Consequence.success(result)
+      case Some(entry) => for {
+        source <- store.scoped("").loadC(entry.causation.value.stripPrefix(prefix))
+        expected <- RepositorySyncPurposeContentContinuation.prefixC(completed.record, entry.revision.value.toString)
+        out <- source match {
+          case Some(stage) if stage.record == expected && stage.payload.before == completed.payload.before &&
+              stage.payload.mergeHead == completed.payload.mergeHead &&
+              stage.payload.validation == completed.payload.validation &&
+              stage.payload.purposes == completed.payload.purposes =>
+            Consequence.success(withRepositoryValidation(store, stage, result))
+          case _ => invalid("saved convergence crosses its admitted validation")
+        }
+      } yield out
+    }
   }
 
   private[admission] def withIssuedRepositoryValidation(current: InstanceRecord,
@@ -136,6 +167,34 @@ private[smworkflow] object WorkflowRetainedSnapshot {
 
   def readC(r: Reference, call: ActionCall.Core): Consequence[Json] = _read_c(r, call, None)
 
+  /** S04 accepts only an exact GoalPhase validation receipt; no latest-state substitution. */
+  final case class AssessmentValidationBinding(reference: Reference, candidateHead: String, candidateTree: String,
+    step: String, sourceRevision: String, check: String)
+  private[admission] def readAssessmentValidationC(resourceText: String, expected: AssessmentValidationBinding,
+    call: ActionCall.Core): Consequence[Json] = for {
+    reference <- decodeResourceC(resourceText)
+    _ <- if (expected != null && reference == expected.reference && reference.owner == "GoalPhaseWorkflow" &&
+      reference.materialKind == "goal-validation" && Vector(expected.candidateHead, expected.candidateTree,
+        expected.step, expected.sourceRevision, expected.check).forall(exact)) Consequence.unit
+      else invalid("assessment validation reference or binding differs")
+    result <- readOtherC(reference, call, None, Some(expected))
+  } yield result
+
+  /** Bounded range from the same immutable validation and selected receipt. */
+  private[admission] def readAssessmentRangeC(resourceText: String, expected: AssessmentValidationBinding,
+    range: V.WorkflowRetainedCaptureRange, maximumBytes: Int, call: ActionCall.Core): Consequence[Json] = for {
+    reference <- decodeResourceC(resourceText)
+    _ <- if (expected != null && reference == expected.reference && reference.owner == "GoalPhaseWorkflow" &&
+      reference.materialKind == "goal-validation" && Vector(expected.candidateHead, expected.candidateTree,
+        expected.step, expected.sourceRevision, expected.check).forall(exact)) Consequence.unit
+      else invalid("assessment range reference or binding differs")
+    _ <- if (range != null && range.check == expected.check && maximumBytes > 0 && range.offset >= 0 &&
+      range.length > 0 && range.length <= maximumBytes && range.offset <= Long.MaxValue - range.length)
+      Consequence.unit else invalid("assessment range exceeds its bound or selected check")
+    selected <- _capture_range_c(range)
+    result <- readOtherC(reference, call, Some(selected), Some(expected))
+  } yield result
+
   private def _read_c(r: Reference, call: ActionCall.Core, capture: Option[CaptureRange]): Consequence[Json] =
     if (r != null && r.owner != "RepositorySyncWorkflow") readOtherC(r, call, capture)
     else readRepositoryC(r, call, capture)
@@ -182,7 +241,8 @@ private[smworkflow] object WorkflowRetainedSnapshot {
     }
   } yield material
 
-  private def readOtherC(r: Reference, call: ActionCall.Core, capture: Option[CaptureRange] = None): Consequence[Json] = for {
+  private def readOtherC(r: Reference, call: ActionCall.Core, capture: Option[CaptureRange] = None,
+    assessment: Option[AssessmentValidationBinding] = None): Consequence[Json] = for {
     _ <- if (valid(r) && call.component.exists(_.core.instanceId.canonicalKey == r.componentInstance))
       Consequence.unit else invalid("foreign Component or malformed reference")
     selected <- sessionC(r.owner, r.sessionId, call)
@@ -237,7 +297,12 @@ private[smworkflow] object WorkflowRetainedSnapshot {
           }
         case "goal-validation" if r.owner == "GoalPhaseWorkflow" =>
           load(GoalPhaseNativeRun.advanceOperation, GoalPhaseNativeValidation.codec) { payload =>
-            capture match {
+            val matches = assessment.forall(a => payload.candidate.head == a.candidateHead &&
+              payload.candidate.tree == a.candidateTree && payload.step == a.step &&
+              payload.sourceRevision == a.sourceRevision && payload.selected.exists(c => c.identity == a.check && c.dependency.isEmpty) &&
+              (payload.receipts ++ payload.stopped).exists(_.identity == a.check))
+            if (!matches) invalid("assessment validation crosses its candidate, step, revision or receipt")
+            else capture match {
               case Some(range) => _read_goal_capture_c(r, current, payload, range, core)
               case None => Consequence.success(DevelopmentOperationalView.json(NativeWorkflowOperationOutput.goalValidation(payload).toRecord()))
             }

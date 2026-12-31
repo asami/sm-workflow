@@ -11,7 +11,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Saved application quality conditions. These values grant no execution,
   * independent review, mutation or closure authority.
   * @since   Oct. 16, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseAcceptanceBoundary {
@@ -53,6 +54,26 @@ private[smworkflow] object GoalPhaseAcceptanceBoundary {
   object Report {
     given Encoder[Report] = deriveEncoder
     given Decoder[Report] = deriveDecoder
+  }
+
+  /** This is a classification of authenticated observations, not an authority
+    * grant or an acceptance verdict. An unsatisfied condition can justify an
+    * already admitted repair; an unobserved condition cannot. */
+  enum RepairCoverage { case Covered, EvidenceGap }
+  def repairCoverage(effective: Option[Effective], kind: String, report: Option[Report]): RepairCoverage = {
+    if (effective == null || report == null) RepairCoverage.EvidenceGap
+    else effective match {
+      case None => if (report.isEmpty) RepairCoverage.Covered else RepairCoverage.EvidenceGap
+      case Some(boundary) if boundary != null && validateEffectiveC(boundary).isSuccess =>
+        val required = applicable(boundary, kind).filter(_.required)
+        val observations = report.toVector.flatMap(r => Option(r).toVector.flatMap(x => Option(x.conditions).toVector.flatten))
+        if (report.forall(validateReportC(_).isSuccess) &&
+            observations.forall(o => applicable(boundary, kind).exists(_.identity == o.identity)) &&
+            required.forall(c => observations.exists(o => o != null && o.identity == c.identity &&
+            Set("satisfied", "unsatisfied")(o.status)))) RepairCoverage.Covered
+        else RepairCoverage.EvidenceGap
+      case _ => RepairCoverage.EvidenceGap
+    }
   }
 
   val schemaVersion = "sm-workflow.acceptance-project.v1"

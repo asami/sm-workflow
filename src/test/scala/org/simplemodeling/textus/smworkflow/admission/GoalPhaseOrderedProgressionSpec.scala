@@ -72,6 +72,46 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
   }
 
   "Evidence resubmission for a checked Step" should {
+    "charge one selected alternative at the original review stop without renewing the window" in {
+      val selectedPlan = plan.copy(repairLimit = 4)
+      val start = take(startC(selectedPlan, base, Some(GoalPhaseRuntimeRepairControl.version)))
+      var cursor = take(start.acceptC(SemanticCompleted(work(start), "Initial implementation")))
+      val snapshot = Snapshot(base.head, oid('d'))
+      (1 to 4).foreach { index =>
+        val inspected = take(cursor.acceptC(CandidateObserved(snapshot)))
+        val checked = take(inspected.acceptC(ChecksObserved(snapshot, Vector("focused-1"), "check-" + index, true)))
+        val reviewed = take(checked.acceptC(ReviewAdmitted(work(checked), snapshot, "check-" + index,
+          "review-" + index, ReviewOutcome.Repair, Some(directive))))
+        cursor = if (index < 4) take(reviewed.acceptC(SemanticCompleted(work(reviewed), "Repair " + index))) else reviewed
+      }
+      cursor.stage shouldBe Stage.Decision
+      cursor.repairs shouldBe 3
+      cursor.ordinaryRepairs shouldBe 3
+      cursor.repairControl.flatMap(_.stop).nonEmpty shouldBe true
+      val alternative = directive.copy(reason = "Apply selected owner alternative")
+      val event = SelectedRepairAdmitted("actual-human-answer", directive, alternative, snapshot,
+        cursor.generation, cursor.repairs, cursor.ordinaryRepairs)
+      val accepted = take(cursor.acceptC(event))
+      accepted.stage shouldBe Stage.Repair
+      accepted.generation shouldBe cursor.generation + 1
+      accepted.repairs shouldBe 4
+      accepted.ordinaryRepairs shouldBe 4
+      accepted.repairObservations shouldBe cursor.repairObservations
+      accepted.repairDirective shouldBe Some(alternative)
+      accepted.pendingRepair shouldBe None
+      val repeated = take(cursor.acceptC(event))
+      repeated.next shouldBe accepted.next
+      accepted.acceptC(event).isSuccess shouldBe false
+      Vector(event.copy(evidence = ""), event.copy(candidate = snapshot.copy(tree = oid('e'))),
+        event.copy(expectedGeneration = cursor.generation + 1), event.copy(expectedRepairs = 4),
+        event.copy(expectedOrdinaryRepairs = 2), event.copy(original = directive.copy(reason = "other")),
+        event.copy(selected = alternative.copy(findings = Vector("different")))).foreach { invalid =>
+          cursor.acceptC(invalid).isSuccess shouldBe false
+        }
+      initial.acceptC(event).isSuccess shouldBe false
+      val exhausted = take(accepted.acceptC(SemanticCompleted(work(accepted), "Selected repair")))
+      exhausted.acceptC(event).isSuccess shouldBe false
+    }
     "return an ordinary review-origin repair to independent review with the same validation and consumed repair count" in {
       Given("an accepted first Step and a checked second Step whose independent review reserved one ordinary repair")
       val accepted = close(initial, oid('c'), oid('d'))
@@ -2124,7 +2164,7 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
         plan.copy(steps = plan.steps.updated(0, plan.steps.head.copy(dependencies = Vector("S2")))),
         plan.copy(steps = plan.steps.updated(0, plan.steps.head.copy(ownedPaths = Vector("../secret")))),
         plan.copy(steps = plan.steps.updated(0, plan.steps.head.copy(ownedPaths = Vector(".git/config")))))
-      val rejected = bad.map(validatePlanC)
+      val rejected = bad.map(startC(_, base))
       Then("ordinary sequential overlap is allowed; invalid bounded plans cannot start")
       valid shouldBe Consequence.unit
       rejected.foreach(_.shouldBe(a[Consequence.Failure[?]]))

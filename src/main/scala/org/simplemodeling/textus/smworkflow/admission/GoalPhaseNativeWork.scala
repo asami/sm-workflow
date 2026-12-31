@@ -21,7 +21,7 @@ import GoalPhasePhaseMetrics.given
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWork {
@@ -97,6 +97,66 @@ private[smworkflow] object GoalPhaseNativeWork {
   // inventory-only Decision. They are not an additional Plan/effect instruction
   // and are not settled by appending files. Business changes use the complete
   // Plan proposal or the existing typed decision adjuncts, never prose parsing.
+  final case class AdvisoryApproach(findingOrdinal: Int, kind: String, action: String, rationale: String,
+    affectedPaths: Vector[String], reviewReference: String, checksReference: String)
+  object AdvisoryApproach {
+    given Encoder[AdvisoryApproach] = deriveEncoder
+    given Decoder[AdvisoryApproach] = deriveDecoder
+  }
+  final case class AdvisoryApproaches(items: Vector[AdvisoryApproach])
+  object AdvisoryApproaches {
+    given Encoder[AdvisoryApproaches] = deriveEncoder
+    given Decoder[AdvisoryApproaches] = deriveDecoder
+  }
+  final case class AdvisorySelection(findingOrdinals: Vector[Int], evidenceReferences: Vector[String],
+    ambiguityRationale: String, competingApproaches: Option[AdvisoryApproaches] = None)
+  object AdvisorySelection {
+    given Encoder[AdvisorySelection] = deriveEncoder[AdvisorySelection].mapJson(_.mapObject(_.filter {
+      case (key, value) => key != "competingApproaches" || !value.isNull
+    }))
+    private val decoder: Decoder[AdvisorySelection] = deriveDecoder
+    private def text(value: String, max: Int): Boolean = value != null && value.nonEmpty && value.trim == value &&
+      value.length <= max && !value.exists(_.isControl)
+    private def path(value: String): Boolean = text(value, 1024) && !value.startsWith("/") &&
+      !value.contains('\\') && !value.contains(':') && value.split("/", -1).forall(p => p.nonEmpty && p != "." && p != "..")
+    private def approachesValid(value: AdvisoryApproaches, ordinals: Vector[Int]): Boolean = value != null &&
+      value.items != null && value.items.size >= 2 && value.items.size <= 32 && value.items.forall(a => a != null &&
+        ordinals.contains(a.findingOrdinal) && Set("update-call-site", "update-definition", "introduce-adapter",
+          "change-control-flow", "change-validation")(a.kind) && text(a.action, 4096) && text(a.rationale, 4096) &&
+        a.affectedPaths != null && a.affectedPaths.nonEmpty && a.affectedPaths.size <= 128 &&
+        a.affectedPaths.distinct == a.affectedPaths && a.affectedPaths.forall(path) &&
+        text(a.reviewReference, 4096) && text(a.checksReference, 4096)) && value.items.distinct == value.items
+    def valid(value: AdvisorySelection, findingCount: Int): Boolean = value != null &&
+      value.findingOrdinals != null && value.findingOrdinals.nonEmpty && value.findingOrdinals.size <= 128 &&
+      value.findingOrdinals.distinct.size == value.findingOrdinals.size &&
+      value.findingOrdinals.forall(i => i > 0 && i <= findingCount) &&
+      value.evidenceReferences != null && value.evidenceReferences.nonEmpty && value.evidenceReferences.size <= 128 &&
+      value.evidenceReferences.distinct.size == value.evidenceReferences.size &&
+      value.evidenceReferences.forall(s => s != null && s.trim.nonEmpty && s.length <= 4096) &&
+      value.ambiguityRationale != null && value.ambiguityRationale.trim.nonEmpty && value.ambiguityRationale.length <= 4096 &&
+      value.competingApproaches != null && value.competingApproaches.forall(approachesValid(_, value.findingOrdinals))
+    given Decoder[AdvisorySelection] = Decoder.instance(cursor => decoder(cursor).flatMap { value =>
+      if (valid(value, Int.MaxValue) && value.asJson == cursor.value) Right(value)
+      else Left(DecodingFailure("Invalid advisory selection", cursor.history))
+    })
+    def fromResultC(record: org.goldenport.record.Record, findingCount: Option[Int] = None): Consequence[Option[AdvisorySelection]] =
+      if (!record.fields.exists(f => org.goldenport.cncf.context.RuntimeContext.PropertyNameContext.default
+          .normalizeInputName(f.key.toString) == "advisorySelection")) Consequence.success(None)
+      else for {
+      text <- record.toJsonStringC
+      json <- io.circe.parser.parse(text).left.map(_.message)
+        .flatMap(GoalPhaseNativeMetadata.normalizePublicJson).fold(Consequence.stateConflict(_), Consequence.success)
+      selection <- json.hcursor.downField("advisorySelection").focus match {
+        case None => Consequence.success(Option.empty[AdvisorySelection])
+        case Some(field) => field.as[AdvisorySelection].left.map(_.message)
+          .fold(Consequence.stateConflict(_), s => Consequence.success(Some(s)))
+      }
+      count = findingCount.getOrElse(json.hcursor.downField("findings").focus.flatMap(_.asArray).fold(0)(_.size))
+      _ <- if (selection.forall(valid(_, count))) Consequence.unit
+        else Consequence.stateConflict("Advisory selection does not match original findings")
+    } yield selection
+  }
+
   final case class Result(outcome: String, summary: String, findings: Vector[String],
     acceptance: Option[GoalPhaseAcceptanceBoundary.Report] = None,
     fixAssessment: Option[GoalPhaseFixAssessment.Report] = None,
@@ -113,15 +173,16 @@ private[smworkflow] object GoalPhaseNativeWork {
     contextAssessment: Option[GoalPhaseWorkClassification.ContextAssessment] = None,
     reviewFollowup: Option[GoalPhaseReviewFollowup.Request] = None,
     partialProgress: Option[GoalPhasePartialWork.Progress] = None,
-    partialObservation: Option[GoalPhasePartialWork.Observation] = None)
+    partialObservation: Option[GoalPhasePartialWork.Observation] = None,
+    advisorySelection: Option[AdvisorySelection] = None)
   object Result {
     given Encoder[Result] = deriveEncoder[Result].mapJson(_.mapObject(_.filter {
-      case ("acceptance" | "fixAssessment" | "issueReport" | "planRevision" | "reviewObservations" | "dependencyProposal" | "completionConditions" | "repairFindingSources" | "dependencyValidation" | "dependencyAdmission" | "diagnosticRepair" | "callerRouteObservation" | "contextAssessment" | "reviewFollowup" | "partialProgress" | "partialObservation", value) => !value.isNull
+      case ("acceptance" | "fixAssessment" | "issueReport" | "planRevision" | "reviewObservations" | "dependencyProposal" | "completionConditions" | "repairFindingSources" | "dependencyValidation" | "dependencyAdmission" | "diagnosticRepair" | "callerRouteObservation" | "contextAssessment" | "reviewFollowup" | "partialProgress" | "partialObservation" | "advisorySelection", value) => !value.isNull
       case _ => true
     }))
     private val _decoder: Decoder[Result] = deriveDecoder
     given Decoder[Result] = Decoder.instance { cursor =>
-      if (Vector("fixAssessment", "issueReport", "planRevision", "reviewObservations", "dependencyProposal", "completionConditions", "repairFindingSources", "dependencyValidation", "dependencyAdmission", "diagnosticRepair", "callerRouteObservation", "contextAssessment", "reviewFollowup", "partialProgress", "partialObservation").exists(key => cursor.downField(key).focus.exists(_.isNull)))
+      if (Vector("fixAssessment", "issueReport", "planRevision", "reviewObservations", "dependencyProposal", "completionConditions", "repairFindingSources", "dependencyValidation", "dependencyAdmission", "diagnosticRepair", "callerRouteObservation", "contextAssessment", "reviewFollowup", "partialProgress", "partialObservation", "advisorySelection").exists(key => cursor.downField(key).focus.exists(_.isNull)))
         Left(DecodingFailure("Fix reports must be absent or valid objects", cursor.history))
       else _decoder.tryDecode(cursor).flatMap { result =>
         if (GoalPhasePartialWork.validResult(result) && GoalPhaseReviewFollowup.resultValid(result) &&
@@ -140,6 +201,8 @@ private[smworkflow] object GoalPhaseNativeWork {
             (result.repairFindingSources.isEmpty || (result.outcome == "repair" && result.findings != null &&
               result.findings.size <= 128 && result.findings.forall(GoalPhasePurposeRepair.text) &&
               result.repairFindingSources.exists(_.size == result.findings.size))) &&
+            result.advisorySelection != null && result.advisorySelection.forall(s => result.findings != null &&
+              AdvisorySelection.valid(s, result.findings.size) && result.outcome == "repair" && result.findings.forall(GoalPhasePurposeRepair.text)) &&
             (result.planRevision.isEmpty || result.dependencyProposal.isEmpty)) Right(result)
         else Left(DecodingFailure("Invalid Fix assessment", cursor.history))
       }
@@ -670,7 +733,7 @@ private[smworkflow] object GoalPhaseNativeWork {
   val resultCodec: WorkflowResultJsonV1.PayloadCodec[Result] =
     new Codec[Result]("GoalPhaseWorkResult", "sm-workflow.goal-phase-native-work-result.v1") {
       override def encode(value: Result): Json = Json.obj("schemaVersion" -> Json.fromString(
-        if (value.partialProgress.nonEmpty) "sm-workflow.goal-phase-native-work-result.v6"
+        if (value.partialProgress.nonEmpty || value.advisorySelection.nonEmpty) "sm-workflow.goal-phase-native-work-result.v6"
         else if (value.contextAssessment.nonEmpty) "sm-workflow.goal-phase-native-work-result.v5"
         else if (value.callerRouteObservation.nonEmpty) "sm-workflow.goal-phase-native-work-result.v4"
         else if (value.diagnosticRepair.nonEmpty) "sm-workflow.goal-phase-native-work-result.v3"
@@ -685,8 +748,11 @@ private[smworkflow] object GoalPhaseNativeWork {
         assessment = wire.hcursor.downField("payload").downField("contextAssessment").focus.nonEmpty
         partial = wire.hcursor.downField("payload").downField("partialProgress").focus.nonEmpty
         proof = wire.hcursor.downField("payload").downField("partialObservation").focus.nonEmpty
-        _ <- Either.cond((partial && version == "sm-workflow.goal-phase-native-work-result.v6") ||
-          (!partial && !proof && ((version == "sm-workflow.goal-phase-native-work-result.v1" && !marked && !diagnosis && !caller && !assessment) ||
+        advisory = wire.hcursor.downField("payload").downField("advisorySelection").focus.nonEmpty
+        _ <- Either.cond(((partial && !advisory || advisory && !partial && !proof) &&
+          version == "sm-workflow.goal-phase-native-work-result.v6") ||
+          (!partial && !proof && !advisory &&
+            ((version == "sm-workflow.goal-phase-native-work-result.v1" && !marked && !diagnosis && !caller && !assessment) ||
           (version == "sm-workflow.goal-phase-native-work-result.v2" && marked && !diagnosis && !caller && !assessment) ||
           (version == "sm-workflow.goal-phase-native-work-result.v3" && diagnosis && !caller && !assessment) ||
           (version == "sm-workflow.goal-phase-native-work-result.v4" && caller && !assessment) ||

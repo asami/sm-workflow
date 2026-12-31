@@ -459,9 +459,14 @@ final class GoalPhasePlanRevisionSpec extends AnyWordSpec with Matchers with Giv
       A.Condition("closure", "phase", true, "Explicit adopted Phase verification"))))
     val initial = _take(O.startC(_take(A.captureC(Some(_project), raw)), _base))
     val reviewed = _review_phase(_close_step(_close_first(initial), "f" * 40, "e" * 40))
-    val repair = _take(reviewed.acceptC(O.ReviewAdmitted(_key(reviewed), reviewed.candidate.get,
-      reviewed.checksReceipt.get, "SPECIFICATION-OWNED independent Phase repair", O.ReviewOutcome.Repair,
-      Some(O.RepairDirective("Correct integration", Vector("Unmet Phase verification"))), allowPhaseRepair = true)))
+    val request = _review_request(reviewed).copy(releaseRepairContract = Some(S.RELEASE_REPAIR_CONTRACT))
+    val report = A.Report(A.applicable(reviewed.plan.effectiveAcceptance.get, "ReviewPhase").map { condition =>
+      if (condition.identity == "closure") A.Observation(condition.identity, "unsatisfied", "Unmet Phase verification")
+      else A.Observation(condition.identity, "satisfied", "Verified fixture behavior")
+    }, Vector.empty)
+    val result = S.Result("repair", "Correct integration", Vector("Unmet Phase verification"), Some(report))
+    val repair = _take(GoalPhaseNativeReview.completedRequestC(request, result,
+      "SPECIFICATION-OWNED independent Phase repair", reviewed, request.review))
     val implemented = _take(repair.acceptC(O.SemanticCompleted(_key(repair), "SPECIFICATION-OWNED phase repair")))
     _review_phase(implemented)
   }

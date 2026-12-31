@@ -133,6 +133,9 @@ final class ThreeWorkflowTypedGitOperationSpec extends AnyWordSpec with GivenWhe
           if (scenario == "RemoteAhead") facts.integrated.payload.after.get.head shouldBe facts.fetched.after.get.trackingTip.get
           else facts.integrated.payload.after.get.head shouldBe facts.fetched.after.get.head
           result.get.kind shouldBe "Terminal"
+          val validation = result.get.retainedMaterials.find(_.fieldName == "validation").get.reference
+          validation.instanceRevision shouldBe facts.validated.record.revision.value.toString
+          validation.identity shouldBe (identity.get.value + ":native-integration-validated")
           result.get.convergence.get.tip shouldBe facts.observed.head
           result.get.convergence.get.tree shouldBe facts.observed.tree
         }

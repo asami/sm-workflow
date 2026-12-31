@@ -16,7 +16,7 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct.  6, 2026
   *  version Oct. 26, 2026
   *  version Nov. 18, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeReview {
@@ -211,6 +211,8 @@ private[smworkflow] object GoalPhaseNativeReview {
     value.findings.size <= 128 && value.findings.forall(finding => _bounded(finding) && finding.trim.nonEmpty) &&
     Set("accept", "repair", "decision-needed")(value.outcome) &&
     (value.outcome != "accept" || value.findings.isEmpty) && (value.outcome != "repair" || value.findings.nonEmpty) &&
+    value.advisorySelection != null && value.advisorySelection.forall(s => kind == "ReviewStep" &&
+      value.outcome == "repair" && S.AdvisorySelection.valid(s, value.findings.size)) &&
     GoalPhaseFixAssessment.admitC(kind, value.outcome, value.fixAssessment).isSuccess &&
     GoalPhaseFixIssues.validateReportOptionC(value.issueReport).isSuccess &&
     GoalPhaseFindingRecording.admitObservationsC(kind, value.reviewObservations).isSuccess &&
@@ -264,14 +266,16 @@ private[smworkflow] object GoalPhaseNativeReview {
     * It reconstructs from actual completions, never from a submitted stage.
     */
   def completedStateC(result: S.Result, evidence: String,
-    controller: O.State): Consequence[O.State] = _completed_state_c(result, evidence, controller, None, None, Set.empty)
+    controller: O.State): Consequence[O.State] = _completed_state_c(result, evidence, controller, None, None, Set.empty, None)
 
   def completedRequestC(request: S.Request, result: S.Result, evidence: String,
-    controller: O.State, reviewContext: Option[Context], usedFollowups: Set[String] = Set.empty): Consequence[O.State] =
-    _completed_state_c(result, evidence, controller, Some(request), reviewContext, usedFollowups)
+    controller: O.State, reviewContext: Option[Context], usedFollowups: Set[String] = Set.empty,
+    issues: Option[GoalPhaseFixIssues.State] = None): Consequence[O.State] =
+    _completed_state_c(result, evidence, controller, Some(request), reviewContext, usedFollowups, issues)
 
   private def _completed_state_c(result: S.Result, evidence: String,
-    controller: O.State, request: Option[S.Request], reviewcontext: Option[Context], usedfollowups: Set[String]): Consequence[O.State] = for {
+    controller: O.State, request: Option[S.Request], reviewcontext: Option[Context], usedfollowups: Set[String],
+    issues: Option[GoalPhaseFixIssues.State]): Consequence[O.State] = for {
     _ <- if (result != null &&
         _bounded(result.summary) && result.summary.trim.nonEmpty &&
         result.findings != null && result.findings.size <= 128 && result.findings.forall(f => _bounded(f) && f.trim.nonEmpty) &&
@@ -292,6 +296,9 @@ private[smworkflow] object GoalPhaseNativeReview {
       work.key.step.flatMap(identity => controller.plan.steps.find(_.identity == identity)).map(_.ownedPaths))
     _ <- GoalPhaseFixAssessment.admitC(work.key.kind.toString, result.outcome, result.fixAssessment)
     _ <- GoalPhaseFindingRecording.admitObservationsC(work.key.kind.toString, result.reviewObservations)
+    _ <- _check(result.advisorySelection != null && result.advisorySelection.forall(s =>
+      work.key.kind == O.WorkKind.ReviewStep && work.key.step.nonEmpty && result.outcome == "repair" &&
+      S.AdvisorySelection.valid(s, result.findings.size)), "Advisory selection requires the assigned Step repair report")
     _ <- GoalPhaseDependencyScope.admitResultC(work.key.kind.toString, result.outcome, result.dependencyProposal)
     _ <- request match {
       case Some(actual) => for {
@@ -313,9 +320,31 @@ private[smworkflow] object GoalPhaseNativeReview {
       case _ => O.ReviewOutcome.Human
     }
     directive = if (result.outcome == "repair") Some(O.RepairDirective(result.summary, result.findings)) else None
+    prior = request.flatMap(_.issues)
+    priorIds = prior.toVector.flatMap(_.issues.map(_.identity)).toSet
+    prefixMatches = request.nonEmpty && issues.exists(owner =>
+      prior.forall(previous => owner.history.take(previous.history.size) == previous.history &&
+        previous.issues.forall(i => owner.issues.exists(_.identity == i.identity))))
+    recurring = result.issueReport.toVector.flatMap(_.dispositions).filter(d => prefixMatches &&
+      d.disposition == "RECURRING" && priorIds(d.issueIdentity) &&
+      issues.exists(_.issues.exists(i => i.identity == d.issueIdentity && i.evidenceReference == evidence)))
+      .flatMap(d => d.findingOrdinal.map(_ -> d.issueIdentity)).toMap
+    priorHistorySize = prior.fold(0)(_.history.size)
+    fresh = issues.toVector.flatMap(_.history.drop(priorHistorySize)).filter(t => t.previousStatus.isEmpty &&
+      t.evidenceReference == evidence && !priorIds(t.issueIdentity)).map(_.issueIdentity)
+    unclaimed = result.findings.indices.filterNot(i => recurring.contains(i + 1)).toVector
+    assigned = if (prefixMatches && unclaimed.size == fresh.size && fresh.distinct == fresh) unclaimed.zip(fresh).toMap
+      else Map.empty[Int, String]
+    occurrences = result.findings.indices.toVector.map(i => O.ReviewFindingOccurrence(i + 1,
+      recurring.get(i + 1).orElse(assigned.get(i))))
     next <- controller.acceptC(O.ReviewAdmitted(work.key, checked.candidate, checked.checksReceipt,
       evidence, outcome, directive, allowPhaseRepair = request.exists(_.releaseRepairContract.contains(S.RELEASE_REPAIR_CONTRACT)),
-      decisionQuestion = result.reviewFollowup.flatMap(_.question)))
+      decisionQuestion = result.reviewFollowup.flatMap(_.question),
+      findingEvidence = Some(O.ReviewFindingEvidence(evidence, request.map(_.instanceIdentity),
+        request.map(_.sourceRevision), result.reviewObservations.map(_.items.map(_.identity)), result.outcome,
+        work.key, checked.candidate, checked.checksReceipt, Some(occurrences))),
+      acceptanceBinding = request.map(actual => O.ReviewAcceptanceBinding(actual.instanceIdentity,
+        actual.sourceRevision, actual.selectedPlan.effectiveAcceptance, result.acceptance))))
   } yield next
   private def _bounded(value: String) = value != null && !value.contains('\u0000')
 }

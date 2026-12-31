@@ -17,7 +17,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
@@ -94,11 +94,84 @@ private[smworkflow] object StandaloneFixExecution {
   final case class ReviewReevaluation(originalWork: V.WorkflowRetainedWorkReference,
     originalResult: Result, clarification: DelegateTaskReviewContinuation.Direction)
   final case class DeliveryReevaluation(admissions: Vector[DelegateTaskDeliveryContinuation.Admission], originalResult: Result)
+  /** Applicability is separate from individual finding links. These fields are
+    * derived from the admitted owner checkpoint and grant no effect authority. */
+  final case class FindingReceipt(position: Int, check: String, source: ContextReference,
+    attempt: Option[Int], termination: String, candidate: Option[WorkflowDevelopmentController.Candidate])
+  final case class FindingApplicability(source: ContextReference, selected: Vector[Check],
+    candidate: Option[WorkflowDevelopmentController.Candidate], receipts: Vector[FindingReceipt],
+    taskDependencies: Vector[String], conditions: Vector[String], dueConditions: Vector[String],
+    amendments: Vector[DelegateTaskAcceptanceRevision.Amendment])
   final case class Work(session: String, sourceRevision: String, kind: String, state: State,
     operatingProfile: Option[GoalPhaseOperatingProfiles.Capture] = None,
     reviewReevaluation: Option[ReviewReevaluation] = None,
     deliveryReevaluation: Option[DeliveryReevaluation] = None,
     dispatchRoot: Option[String] = None, validationProof: Option[ReviewCheckEvidence.Reference] = None) {
+    /** Read-only projection of the native work record; source records continue
+      * to own admission, history and delivery decisions. */
+    def findingApplicability: FindingApplicability = {
+      val current = ContextReference(session, sourceRevision)
+      val candidate = state.candidate.map(x => WorkflowDevelopmentController.Candidate(x.head, x.tree))
+      val receipts = state.receipts.zipWithIndex.map { case (receipt, position) =>
+        val context = receipt.managedSbt.map(_.intent.ownerContext)
+        val capture = receipt.externalCapture.map(_.association)
+        FindingReceipt(position, receipt.identity,
+          context.map(c => ContextReference(c.session.value, c.sourceRevision.value.toString))
+            .orElse(capture.map(c => ContextReference(c.session, c.intentRevision.toString))).getOrElse(current),
+          context.map(_.attempt), receipt.externalCapture.map(_.termination).getOrElse(receipt.termination),
+          context.map(c => WorkflowDevelopmentController.Candidate(c.candidateHead.value, c.candidateTree.value))
+            .orElse(capture.map(c => WorkflowDevelopmentController.Candidate(c.baseHead, c.candidateTree))).orElse(candidate))
+      }
+      FindingApplicability(current, state.selected, candidate, receipts,
+        state.input.task.toVector.flatMap(_.dependencies), state.input.conditions,
+        TaskComposition.due(state).orElse(state.input.submissionConditions).getOrElse(state.input.conditions),
+        state.acceptanceRevisions.getOrElse(Vector.empty))
+    }
+
+    def findingApplicabilityC: Consequence[FindingApplicability] = {
+      val value = findingApplicability
+      val selected = value.selected.map(_.identity)
+      val receiptBindings = value.receipts.forall(r => selected.lift(r.position).contains(r.check) &&
+        r.source.identity == session &&
+        r.source.revision.toLongOption.exists(_ <= sourceRevision.toLongOption.getOrElse(-1L)))
+      val revisions = value.amendments
+      val conditionsBound = revisions.isEmpty || (revisions.last.revised == value.conditions &&
+        revisions.forall(a => a.session == session && a.participant == state.participant) &&
+        revisions.sliding(2).forall(pair => pair.size < 2 || pair.head.revised == pair.last.previous))
+      if (receiptBindings && conditionsBound && value.dueConditions.forall(value.conditions.contains)) Consequence.success(value)
+      else invalid("finding applicability crosses the admitted candidate, receipt, check or condition history")
+    }
+    def findingInventory: WorkflowDevelopmentController.FindingInventory = {
+      val c = WorkflowDevelopmentController
+      val original = state.input.reviewOrigin.toVector.flatMap { origin =>
+        origin.findings.map { finding =>
+          val source = origin.originalReview
+          c.FindingEvidence(Some(c.FindingKey("ReviewFix", source.identity + "@" + source.revision, finding.identity)),
+            c.OccurrenceKey(source.identity, source.revision, finding.identity, None, None),
+            None, None, None,
+            (Vector(source.identity + "@" + source.revision) ++ finding.sourceReferences.map(r => r.identity + "@" + r.revision)),
+            Vector.empty, Vector.empty)
+        }
+      }
+      val failed = state.receipts.zip(findingApplicability.receipts).collect {
+        case (receipt, binding) if binding.termination == "exited" &&
+            receipt.exitCode.orElse(receipt.externalCapture.flatMap(_.exitCode)).exists(_ != 0) =>
+          c.FindingEvidence(None, c.OccurrenceKey(binding.source.identity, binding.source.revision,
+            "receipt-position:" + binding.position, Some(receipt.identity), binding.attempt.map(_.toString)),
+            binding.candidate, None, None, Vector(binding.source.identity + "@" + binding.source.revision),
+            Vector.empty, Vector.empty)
+      }
+      val prior = (for (report <- state.priorReview; reference <- state.reviewReference) yield (report, reference)).toVector.flatMap { case (report, reference) =>
+        report.findings.zipWithIndex.map { case (_, index) =>
+          c.FindingEvidence(None, c.OccurrenceKey(reference.identity, reference.revision,
+            "review-position:" + index, None, None),
+            state.priorReviewCandidate.map(v => c.Candidate(v.head, v.tree)), None, None,
+            Vector(reference.identity + "@" + reference.revision), Vector.empty, Vector.empty)
+        }
+      }
+      c.findingInventory(original ++ failed ++ prior)
+    }
+
     def referenceValidation: Work = {
       if (!Set("Review", "DeliveryAcceptance")(kind) || !state.input.delegation.exists(_.role == "destination") ||
           state.receipts.isEmpty) this

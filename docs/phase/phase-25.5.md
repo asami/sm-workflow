@@ -142,8 +142,11 @@ preserves type safety and does not introduce unchecked casts merely to
 silence the compiler. Specialize by Project and Phase through strategic
 inference and cache using P255-02; bind exact current diagnostics, candidate
 and relevant source at Task time. Reuse existing Phase 28 deterministic
-fixes first; Terra-class execution is the main AI repair candidate after
-those fixes. Preserve existing scope, repair limits, rollback, validation,
+fixes and applicable Metals Quick Fixes first. For a matched residual error
+with a bounded local change, have sm-workflow specify the repair and ask
+an eligible local LLM to generate the edit. Use the common task routing
+policy for subsequent candidates, including Terra where eligible.
+Preserve existing scope, repair limits, rollback, validation,
 Admission and Take Over. Unknown or conflicting patterns use existing
 assessment/fallback rather than an unsafe template.
 
@@ -157,6 +160,35 @@ at the owning boundary. Qualify representative Scala compiler and lint
 fixtures, including version variation, false matches, multiple diagnostics,
 cache reuse/invalidation and successful revalidation. Do not claim measured
 savings before qualification.
+
+#### Select evidence by compiler error before dispatch
+
+sm-workflow matches the diagnostic to a cause using the failing expression,
+resolved types and declarations in scope. Each versioned pattern defines
+required facts, optional evidence to retrieve on demand and material to omit.
+Bind these to the current candidate once for local LLM, OpenAI API, Claude
+Code CLI and Codex. Adapt excerpts, references and size limits to each route.
+Preserve the same issue, evidence requirements and verification criteria.
+Keep unrelated review findings in their own work items.
+
+- CE-01 includes the actual and expected types, expression and enclosing
+  signature. Fetch conversion definitions only when relevant.
+- CE-02 includes the unresolved use, visible imports and candidate symbols.
+  Fetch dependency details when the symbol cannot be located.
+- CE-06 includes the receiver expression, its inferred type and same-name
+  declarations throughout the enclosing scope, including later declarations.
+  For `java.util` on a `String`, verify that a local `val java` shadows
+  the package. If confirmed, direct the generator to rename that binding and
+  its bound uses, preserving package references and split semantics. Check
+  extension imports or API versions when the receiver evidence warrants it.
+
+Supply the matched cause, supporting locations, concrete repair instructions,
+editable ranges and behavior to preserve. Omit unrelated logs and repeated
+strategy text. When evidence is missing or ambiguous, retrieve only the
+missing facts from the same candidate or use existing assessment. Recompile
+the affected target and check the original diagnostic and focused behavior.
+Compare ordinary requests with pattern-specific requests per diagnostic and
+provider, counting all calls, time, tokens and accepted repairs.
 
 ### P255-06 implementation design — initial repair strategy catalog
 
@@ -178,7 +210,7 @@ evidence. All rows inherit the common lifecycle below.
 | CE-03 missing given/implicit (E172) | Required typeclass, companion, imports, existing instances and semantics | Unique qualified import; Terra selects existing semantically appropriate instance | Universal Eq/CanEqual, circular or fabricated instances | Compile and instance semantics; Sol for placement across modules, Astra candidate for equality policy |
 | CE-04 ambiguous overload | Resolved candidates, receiver, arguments and intended signature | Qualified unambiguous selection; Terra uses safe annotation or named argument | Cast-based selection, arbitrary arguments | Verify selected symbol and behavior; Sol if intent spans files, Astra candidate for API design |
 | CE-05 non-exhaustive match (E029) | Sealed hierarchy/enum, missing cases, return type and transition contract | Add only specified behavior; Terra explicitly handles missing cases | Catch-all hiding missing states, placeholders, arbitrary throws | Missing-case tests and exhaustivity; Sol for unspecified transitions, human decision if contract absent |
-| CE-06 missing member (E008) | Receiver type, extension symbols, imports and actual artifact | Qualified extension import; Terra distinguishes API/version/receiver mismatch | Invented methods, unauthorized artifact update | Compile against actual classpath; Sol for API implementation or cross-module changes |
+| CE-06 missing member (E008) | Receiver type, scoped bindings, extension symbols, imports and actual artifact | Check shadowing before selecting a scoped rename, extension import or API investigation | Blind rename, invented methods, unauthorized artifact update | Compile against actual classpath; Sol for API implementation or cross-module changes |
 | EQ-01 strict equality | Both operand types, value/identity/reference/content intent, Eq/CanEqual and project policy | Phase 28.2 qualified rule first; Terra preserves intended comparison using approved API | Universal equality, casts, stringification, disabling strict equality | Equal/unequal and negative type fixtures; Sol for cross-file semantics, Astra candidate for domain equality policy |
 | EQ-02 membership/index lookup | Resolved Vector receiver, method symbol, argument type, Eq semantics and Core API | Phase 28.2 qualified containsEq/indexOfEq migration; Terra only for residual cases with established intent | Text-only replacement, widening, unapproved ID comparison | Empty, hit/miss, duplicate first index, wrong-type rejection; decline unsupported overloads; Sol for missing API |
 | EQ-03 AnalysisUnavailable | Current candidate, build target, classpath, semantic analysis freshness | Refresh qualified analysis; Terra diagnoses missing evidence, then reclassify | Treating unavailable analysis as PASS or proven bad comparison | Verify analysis availability; Sol for build/analysis infrastructure, Astra candidate for architecture |

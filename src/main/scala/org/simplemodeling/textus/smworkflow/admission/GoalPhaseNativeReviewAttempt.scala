@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 29, 2026
+  * @version Dec. 30, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -59,6 +59,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case DiagnosticRepair extends ConversionRejection("invalid-diagnostic-repair", "Omit diagnosticRepair.")
     case ContextAssessment extends ConversionRejection("invalid-context-assessment",
       "Omit contextAssessment, or return it with all its fields and exactly the issued candidate.")
+    case AdvisorySelection extends ConversionRejection("invalid-advisory-selection",
+      "Omit advisorySelection, or return its exact typed fields and matching finding ordinals.")
     case ReviewFollowup extends ConversionRejection("invalid-review-followup",
       "Omit reviewFollowup, or return the exact fields of its kind.")
   }
@@ -1363,15 +1365,21 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       ConversionRejection.DiagnosticRepair -> (() => IncrementalSbtDiagnosisRepair.fromPublicC(result.diagnosticRepair)),
       ConversionRejection.ContextAssessment -> (() => GoalPhaseWorkClassification.assessmentFromPublicC(result.contextAssessment)),
       ConversionRejection.ReviewFollowup -> (() => value.providerRecord.fold[Consequence[Any]](Consequence.unit)(
-        GoalPhaseReviewFollowup.fromResultC)))
+        GoalPhaseReviewFollowup.fromResultC)),
+      ConversionRejection.AdvisorySelection -> (() => value.providerRecord.fold[Consequence[Any]](Consequence.unit)(
+        record => GoalPhaseNativeWork.AdvisorySelection.fromResultC(record, Some(result.findings.size)))))
       .collectFirst { case (reason, convert) if convert().toOption.isEmpty => reason }
   }
 
   private def _public_result(value: V.GoalPhaseApiReviewResult): Option[S.Result] =
     value.result.flatMap { result =>
-      value.providerRecord.fold(Consequence.success(Option.empty[GoalPhaseReviewFollowup.Request]))(
-        GoalPhaseReviewFollowup.fromResultC).flatMap(followup =>
-          NativeWorkflowResultInput.goalReviewResultC(result, followup)).toOption
+      (for {
+        followup <- value.providerRecord.fold(Consequence.success(Option.empty[GoalPhaseReviewFollowup.Request]))(
+          GoalPhaseReviewFollowup.fromResultC)
+        advisory <- value.providerRecord.fold(Consequence.success(Option.empty[GoalPhaseNativeWork.AdvisorySelection]))(
+          record => GoalPhaseNativeWork.AdvisorySelection.fromResultC(record, Some(result.findings.size)))
+        converted <- NativeWorkflowResultInput.goalReviewResultC(result, followup)
+      } yield converted.copy(advisorySelection = advisory)).toOption
     }
 
   /** Decode the structured object of a terminated Claude invocation using the
@@ -1382,6 +1390,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private[admission] def claudeReviewResult(record: Json, attempt: String, continuation: String,
     criteria: Vector[String], kind: Option[String] = None): Either[String, S.Result] = {
     if (!record.isObject || criteria == null) Left("invalid-structured-review")
+    // Record conversion may drop an explicitly null optional field.
+    else if (record.asObject.exists(_.toVector.exists { case (key, value) =>
+        org.goldenport.cncf.context.RuntimeContext.PropertyNameContext.default.normalizeInputName(key) ==
+          "advisorySelection" && value.isNull
+      })) Left(ConversionRejection.AdvisorySelection.wire)
     else scala.util.Try {
       val public = GoalPhaseApiReview.providerResult(attempt, continuation,
         GoalPhaseNativeMetadata.record(record), None, Map.empty,

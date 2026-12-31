@@ -2156,6 +2156,7 @@ OperationResult
 | decisionReference | WorkflowArtifactReference | ? |
 | inventoryContinuation | Record | ? |
 | deliveryRoute | Record | ? |
+| advisorySelection | GoalPhaseReviewAdvisorySelection | ? |
 
 ## GoalPhaseOrderedDecisionResultReference
 
@@ -2677,6 +2678,43 @@ OperationResult
 | dependencyValidation | org.goldenport.record.Record | ? |
 | diagnosticRepair | org.goldenport.record.Record | ? |
 | contextAssessment | GoalPhaseContextAssessment | ? |
+
+The public result Record may also contain an optional `advisorySelection` of
+type GoalPhaseReviewAdvisorySelection. It is a separate ReviewStep adjunct and
+is retained alongside the generated GoalPhaseWorkResult value.
+
+## GoalPhaseReviewAdvisorySelection
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| findingOrdinals | int | * |
+| evidenceReferences | string | * |
+| ambiguityRationale | string | 1 |
+| competingApproaches | GoalPhaseReviewCompetingApproaches | ? |
+
+## GoalPhaseReviewCompetingApproaches
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| items | GoalPhaseReviewCompetingApproach | * |
+
+## GoalPhaseReviewCompetingApproach
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| findingOrdinal | int | 1 |
+| kind | string | 1 |
+| action | string | 1 |
+| rationale | string | 1 |
+| affectedPaths | string | * |
+| reviewReference | string | 1 |
+| checksReference | string | 1 |
 
 ## GoalPhaseContextAssessment
 
@@ -12569,6 +12607,7 @@ GoalPhaseWorkSubmissionResult
 | sourceHistoryRecovery | org.goldenport.record.Record | ? |
 | developmentReconstruction | org.goldenport.record.Record | ? |
 | dependencyDelivery | org.goldenport.record.Record | ? |
+| advisorySelection | GoalPhaseReviewAdvisorySelection | ? |
 
 ## GoalPhaseCompletionResult
 

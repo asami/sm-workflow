@@ -20,7 +20,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @since   Oct. 14, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeExternalEvidenceInput {
@@ -420,8 +420,9 @@ private[smworkflow] object NativeExternalEvidenceInput {
     def goalReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       _ <- org.simplemodeling.textus.smworkflow.admission.GoalPhasePurposeRepair.validatePublicResultC(result)
       followup <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseReviewFollowup.fromResultC(result)
+      advisory <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseNativeWork.AdvisorySelection.fromResultC(result)
       answer <- summon[ValueReader[V.GoalPhaseWorkResult]].readC(result)
-      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred, followup)
+      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred, followup, advisory)
     } yield (prepared.recordIdentity, prepared.record)
     def repositoryReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       answer <- summon[ValueReader[V.RepositorySyncNativeMergeReviewResult]].readC(result)
