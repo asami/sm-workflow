@@ -1,4 +1,4 @@
-# Phase 28.3: Scala Equality Diagnostics, Repair Data and FixCheck Activation
+# Phase 28.3: Scala Equality Diagnostics, Repair Data, FixCheck Activation and Early CAR ABI Checks
 
 Status: planned; execution not started
 Planned: 2026-11-29 (Asia/Tokyo)
@@ -21,6 +21,9 @@ Begin collecting compiler and lint repair cases for AI tuning. Enable FixCheck
 in normal operation before [Phase 40](phase-40.md) starts and keep it enabled
 for subsequent development.
 
+Detect public CAR ABI changes in the Step that introduces them and settle
+compatibility and version choices before publication.
+
 ## Delivery groups
 
 | Step | Work | Observable outcome |
@@ -31,6 +34,7 @@ for subsequent development.
 | P283-04 | Qualify the installed workflow | Run the before/after cases through actual Step and RepositorySync FixCheck with checking enabled in isolated hosts. Compare issued repairs, retained findings and safety controls, then verify an ordinary production-source candidate with the installed rules. |
 | P283-05 | Collect repair cases for AI tuning | Trace compiler and lint diagnostics through repair attempts to the verified outcome in ordinary work. |
 | P283-06 | Enable operational FixCheck | Publish and activate the qualified build. Verify effective settings and actual runs at Step, Phase close and RepositorySync. |
+| P283-07 | Check CAR ABI compatibility early | Compare generated exports with the stable release, resolve new changes during development and verify the packaged ABI before upload. |
 
 ## Scala 3 strict equality and the Scalafix boundary
 
@@ -167,6 +171,29 @@ and repair decisions. Include an earlier Step change at Phase close and exclude
 unrelated unchanged files. A skip, an enabled flag or an isolated run alone
 cannot establish operational activation. Keep the settings enabled at handoff
 to Phase 40.
+
+## P283-07 — Detect CAR ABI changes during development
+
+Use the [implementation rationale](../journal/2027/01/2027-01-01-early-car-abi-compatibility.md) to
+coordinate Cozy, sbt-cozy and sm-workflow. This check applies to CAR producers
+independently of FixCheck settings. It covers the complete exported contract,
+including changes introduced by generation.
+
+| Point | Required behavior |
+| --- | --- |
+| Phase start | Resolve the latest stable release for the component and retain its packaged ABI as the Phase baseline. Record a confirmed first release separately from an unavailable baseline. |
+| Step design | Identify intended public changes, affected consumers and the planned release version. Carry earlier decisions into the Step. |
+| Generation and Compile | Use the current generated manifest as soon as it is available, before focused tests and independent review. Report the changed symbols, old and new signatures, classification and minimum compatible version. Reuse a matching comparison when the ABI is unchanged. |
+| Step review | Provide the reviewer with new, resolved and previously accepted changes, their rationale and version impact. Route accidental breaks through ordinary repair and recheck the edited contract. |
+| Phase close | Reconcile the cumulative ABI against the pinned baseline and confirm the release version. An unchanged last Step must retain earlier changes. |
+| Formal publication | Verify the actual CAR's embedded ABI and current release baseline. Reuse applicable evidence and compare any changed inputs before upload. |
+
+Cozy owns ABI classification and version policy. sbt-cozy exposes the comparison
+on the normal generation path. sm-workflow owns baseline selection, scheduling,
+review input and continuation. Ask the Human once when an intentional change
+requires an unresolved choice between preserving the contract and changing
+the release version. Show affected callers, alternatives and consequences.
+Scope any explicit exception to its approved release and differences.
 
 ## Boundaries
 

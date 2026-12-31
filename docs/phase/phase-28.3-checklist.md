@@ -28,3 +28,13 @@ Plan: [Phase 28.3](phase-28.3.md).
 - [ ] RepositorySync — verify an actual FixCheck execution for the sync candidate delta. Confirm independent sync ignores the Phase master and Phase-owned sync honors it.
 - [ ] Compare effective rule sets and severities across the three sites for the same project. Verify scope, findings and repair decisions, excluding unrelated files. Incomplete analysis alone causes neither a blocker nor a repair and remains distinguishable from success.
 - [ ] Require all three operational execution records for closure. Report skips separately. Verify FixCheck remains enabled for Phase 40 and subsequent development.
+
+## P283-07 — Early CAR ABI compatibility
+
+- [ ] Pin a published CAR by component and stable version at Phase start. Confirm first publication runs structural checks. Simulate a failed lookup and recover the missing comparison without reporting compatibility or treating the project as new.
+- [ ] Record expected exports and target version in Step design. On the installed generation/Compile path, detect a changed CML operation before tests and review with FixCheck disabled. Include a generator-only ABI change and a non-CAR control.
+- [ ] From 0.1.2, verify proposed next versions 0.1.3 for unchanged ABI, 0.2.0 for an added operation or optional field and 1.0.0 for a removed operation, changed input or new required field. Exercise a SNAPSHOT candidate and retain its actual identity.
+- [ ] Replay the published sm-workflow 0.1.1 and 0.1.2 manifests under the original comparison policy. Reconcile 80 breaking and 385 additive differences, including the three LocalPublicationService input changes. Show the first affected Step in a staged replay. Exclude the historical exception from new releases.
+- [ ] Verify an accidental break enters normal repair and disappears on recheck. Inspect independent review input for changed symbols, reason and version impact. Resume after a design decision without repeating the question. A new break must remain visible.
+- [ ] Measure comparison invocations across an unchanged build, a source-only edit, resume and Phase close. Reuse the same result with zero redundant comparisons or extra FULL runs. Verify cumulative differences survive an unchanged final Step and reverted changes disappear.
+- [ ] Verify the packaged CAR against the reviewed contract and current predecessor. Exercise a changed packaged signature, a newer stable baseline and a version-only change. Recompute affected decisions and prevent release on unresolved incompatibility.
