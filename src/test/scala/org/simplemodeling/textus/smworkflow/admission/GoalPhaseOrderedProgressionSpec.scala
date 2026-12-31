@@ -45,6 +45,32 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
       Commit(id, pending.candidate.get.head, tree))))
   }
 
+
+  "Primary build setup recovery" should {
+    "keep its charged repair at the limit when the exact compiler check is refreshed" in {
+      val implemented = take(initial.acceptC(SemanticCompleted(work(initial), "Implementation returned")))
+      val candidate = Snapshot(base.head, oid('c'))
+      val validating = take(implemented.acceptC(CandidateObserved(candidate)))
+      val checks = Vector("focused-1")
+      val repair = take(validating.acceptC(RepairableChecksObserved(candidate, checks, "failed-before-setup", directive)))
+      repair.repairs shouldBe 1
+      repair.resumeReservedCheckValidationC(candidate.copy(tree = oid('d')), "S1", "unregistered").isSuccess shouldBe false
+      val refreshed = take(repair.resumeReservedCheckValidationC(candidate, "S1", "focused-1"))
+      refreshed.stage shouldBe Stage.Validation
+      refreshed.hasReservedCheckValidation("focused-1") shouldBe true
+      refreshed.returnToReservedCheckRepairC(candidate, checks, "other", directive).isSuccess shouldBe false
+
+      val continued = take(refreshed.returnToReservedCheckRepairC(candidate, checks, "focused-1", directive))
+      continued.stage shouldBe Stage.Repair
+      continued.repairs shouldBe repair.repairs
+      continued.ordinaryRepairs shouldBe repair.ordinaryRepairs
+      continued.generation shouldBe repair.generation
+      val passed = take(refreshed.acceptC(ChecksObserved(candidate, checks, "passed-after-setup", true)))
+      passed.stage shouldBe Stage.Review
+      passed.repairs shouldBe repair.repairs
+    }
+  }
+
   "Evidence resubmission for a checked Step" should {
     "return an ordinary review-origin repair to independent review with the same validation and consumed repair count" in {
       Given("an accepted first Step and a checked second Step whose independent review reserved one ordinary repair")

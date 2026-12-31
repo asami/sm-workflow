@@ -245,6 +245,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class WorkKey(plan: String, revision: String, phase: String, repository: String, step: Option[String],
     kind: WorkKind, generation: Long)
   sealed trait Next
+  private[admission] final case class PreparedValidationInputs(workspace: String, files: Vector[(String, String)],
+    selection: Vector[GoalPhaseNativeValidation.Check])
   final case class RepairDirective(reason: String, findings: Vector[String])
   final case class Semantic(key: WorkKey, purpose: String, completed: Vector[ClosedStep],
     selectedPlan: Plan, originalBase: Snapshot, candidate: Option[Snapshot],
@@ -344,7 +346,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     val phaseFixCheckSuppression: Option[Vector[String]] = None,
     val heldPhaseRepair: Option[RepairDirective] = None,
     private[GoalPhaseOrderedProgression] val _replan_bases: Vector[ReplanBase] = Vector.empty,
-    private[GoalPhaseOrderedProgression] val _accepted_step_closures: Vector[AcceptedStepClosure] = Vector.empty) {
+    private[GoalPhaseOrderedProgression] val _accepted_step_closures: Vector[AcceptedStepClosure] = Vector.empty,
+    private val _reserved_validation_check: Option[String] = None,
+    private[admission] val preparedValidationInputs: Option[PreparedValidationInputs] = None) {
     private[admission] val acceptedStepBases: Vector[AcceptedStepBase] = _accepted_step_closures.flatMap(_.sparseBase)
     private[admission] def canHoldPhaseRepair: Boolean =
       stage == Stage.Decision && decisionSource.contains(Stage.PhaseReview) && phaseWide &&
@@ -419,6 +423,29 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
           newDirective = None, newPendingRepair = None, newpolicypending = false, newstepreviewrequired = true)
       else invalid("Toolchain retry requires the original stopped Step and unchanged candidate")
+
+    /** The retained setup changed build inputs before this reserved repair could edit source. */
+    private[admission] def resumeReservedCheckValidationC(snapshot: Snapshot, stepIdentity: String,
+      check: String, inputs: Option[PreparedValidationInputs] = None): Consequence[State] =
+      if (!phaseWide && stage == Stage.Repair && !policyRepairPending && pendingRepair.isEmpty &&
+          repairDirective.nonEmpty && repairs > 0 && ordinaryRepairs > 0 && !documentDecision &&
+          repairControl.flatMap(_.stop).isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && step.identity == stepIdentity && stepValidationChecks.contains(check) &&
+          validSnapshot(snapshot) && candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head)
+        success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
+          newDirective = None, newstepreviewrequired = true, reservedValidationCheck = Some(check),
+          preparedInputs = inputs)
+      else invalid("Prepared check retry requires the original reserved Step repair and unchanged candidate")
+
+    private[admission] def hasReservedCheckValidation(check: String): Boolean =
+      stage == Stage.Validation && _reserved_validation_check.contains(check)
+
+    private[admission] def returnToReservedCheckRepairC(snapshot: Snapshot, selected: Vector[String],
+      check: String, directive: RepairDirective): Consequence[State] =
+      if (hasReservedCheckValidation(check) && candidate.contains(snapshot) && selected == stepValidationChecks &&
+          _valid_directive(directive))
+        success(Stage.Repair, reason = None, newDirective = Some(directive), clear = true)
+      else invalid("A refreshed failure can only reuse its actual original check reservation")
 
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
@@ -681,7 +708,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
 
     /** The native owner authenticates the configured suppression and the absence of a check attempt. */
     private[admission] def suppressStepFixCheckC(removed: Vector[String]): Consequence[State] =
-      if (stage == Stage.Validation && !phaseWide && candidate.exists(validSnapshot) &&
+      if (stage == Stage.Validation && _reserved_validation_check.isEmpty && !phaseWide && candidate.exists(validSnapshot) &&
           stepFixCheckSuppression.isEmpty && checksReceipt.isEmpty && reviewEvidence.isEmpty &&
           closureIntent.isEmpty && stepAdmission.isEmpty && decision.isEmpty &&
           !documentDecision && pendingRepair.isEmpty && !policyRepairPending &&
@@ -1456,7 +1483,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       newphasesuppression: Option[Vector[String]] = phaseFixCheckSuppression,
       newHeldPhaseRepair: Option[RepairDirective] = heldPhaseRepair,
       newreplanbases: Vector[ReplanBase] = _replan_bases,
-      clear: Boolean = false): Consequence[State] = Consequence.success(new State(plan, nextStage,
+      clear: Boolean = false, reservedValidationCheck: Option[String] = None,
+      preparedInputs: Option[PreparedValidationInputs] = None): Consequence[State] = Consequence.success(new State(plan, nextStage,
       cursor, newGeneration, newRepairs, base, completed, if (clear) None else newCandidate,
       if (clear) None else newChecks, if (clear) None else newReview,
       if (clear) None else newIntent, reason, newRepository, newDirective,
@@ -1471,7 +1499,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral,
       stepFixCheckSuppression = if (clear) None else newstepsuppression,
       phaseFixCheckSuppression = if (clear) None else newphasesuppression, heldPhaseRepair = newHeldPhaseRepair,
-      _replan_bases = newreplanbases, _accepted_step_closures = _accepted_step_closures))
+      _replan_bases = newreplanbases, _accepted_step_closures = _accepted_step_closures,
+      _reserved_validation_check = reservedValidationCheck, preparedValidationInputs = preparedInputs))
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {

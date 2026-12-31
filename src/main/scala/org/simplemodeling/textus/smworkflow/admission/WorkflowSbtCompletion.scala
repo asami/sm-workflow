@@ -26,7 +26,7 @@ private[smworkflow] object WorkflowSbtCompletion {
         target.scenario.isEmpty && target.batch.isEmpty && !target.discovery &&
         target.validationMode.isEmpty && target.validationProvider.isEmpty) &&
       (target.lintInput.isEmpty || operation == SbtOperation.FixCheck) &&
-      (!target.compilerEvidenceRequested || Set(SbtOperation.Compile, SbtOperation.TestCompile)(operation))
+      (!target.compilerEvidenceRequested || WorkflowSbtValidation.capturesCompilerEvidence(operation))
 
     def matches(completion: ProcessExecutionCompletion[Context], facts: SbtExecutionFacts): Boolean = {
       val provenance = completion.provenance

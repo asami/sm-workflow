@@ -287,9 +287,9 @@ private[smworkflow] object DeterministicRepair {
         (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) && owned.contains(path)
       snapshot <- candidate.payload.candidate
       if (candidate.record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
-        retainedPrefix(validation.record, source) &&
+        retainedPrefix(candidate.record, validation.record) && retainedPrefix(validation.record, source) &&
         validation.payload.candidate == snapshot && validation.payload.step == candidate.payload.step &&
-        candidate.payload.committedWork.isEmpty && candidate.payload.continuation.isEmpty &&
+        candidate.payload.committedWork.isEmpty &&
         candidate.payload.dependencyAdmission.isEmpty && validation.payload.dependency.isEmpty &&
         (GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(path: String)
     } yield (finding, root, path, snapshot)
@@ -401,6 +401,10 @@ private[smworkflow] object DeterministicRepair {
     } yield (base, workspace)
   }
 
+  private[admission] def compilerInputChanged(reason: String): Boolean =
+    Set("candidate-root-changed", "candidate-branch-changed", "candidate-head-changed",
+      "candidate-index-changed", "compiler-worktree-source-changed")(reason)
+
   /** Candidate-bound, read-only input for an ordinary compiler repair. */
   final case class CompilerMaterial(session: String, sourceRevision: String, candidate: String,
     validationReference: String, path: String, workspace: String, document: Document, diagnostic: Diagnostic)
@@ -416,9 +420,6 @@ private[smworkflow] object DeterministicRepair {
 
   def compilerEligibility(input: GoalPhaseNativeValidation.Payload): Either[String, Vector[CompilerLocator]] =
     _compiler_occurrences(input).map(_._2.distinct)
-
-  private val _compiler_check_kinds: Set[WorkflowSbtValidation.Kind] = Set(WorkflowSbtValidation.Kind.Compile,
-    WorkflowSbtValidation.Kind.TestCompile, WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly)
 
   // Do not use diagnostic text or source paths as externally retained reason codes.
   private def _compiler_occurrences(input: GoalPhaseNativeValidation.Payload):
@@ -436,7 +437,7 @@ private[smworkflow] object DeterministicRepair {
     last <- paired.lastOption.toRight("multiple-or-no-failed-checks")
     (receipt, check) = last
     _ <- Either.cond(!check.carLint, (), "car-lint-validation")
-    _ <- Either.cond(_compiler_check_kinds(check.kind), (), "unsupported-check-kind")
+    _ <- Either.cond(GoalPhaseNativeValidation.compilerEvidenceEligible(check), (), "unsupported-check-kind")
     _ <- Either.cond(Option(receipt.group).exists(_.isEmpty), (), "unattributed-build-group")
     _ <- Either.cond(receipt.managedSbt.nonEmpty || receipt.processObservation.exists(p =>
       p.stdout != null && p.stderr != null), (), "process-capture-missing")
@@ -526,9 +527,11 @@ private[smworkflow] object DeterministicRepair {
       path <- compilerOwnedPath(root, finding, owned)
       snapshot <- candidate.payload.candidate.toRight("candidate-snapshot-missing")
       _ <- Either.cond((candidate.record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
-        retainedPrefix(candidate.record, validation.record) && retainedPrefix(validation.record, source) &&
-        validation.payload.candidate == snapshot && validation.payload.step == candidate.payload.step &&
-        candidate.payload.committedWork.isEmpty && candidate.payload.continuation.isEmpty &&
+        retainedPrefix(candidate.record, validation.record) && retainedPrefix(validation.record, source),
+        (), "candidate-validation-lineage-mismatch")
+      _ <- Either.cond(validation.payload.candidate == snapshot, (), "compiler-validation-candidate-mismatch")
+      _ <- Either.cond(validation.payload.step == candidate.payload.step, (), "compiler-validation-step-mismatch")
+      _ <- Either.cond(candidate.payload.committedWork.isEmpty &&
         candidate.payload.dependencyAdmission.isEmpty && candidate.payload.dependency.isEmpty &&
         candidate.payload.dependencyOrigin.isEmpty && candidate.payload.dependencyStaged.isEmpty &&
         candidate.payload.dependencySourceDirection.isEmpty && candidate.payload.dependencySourceGuard.isEmpty &&

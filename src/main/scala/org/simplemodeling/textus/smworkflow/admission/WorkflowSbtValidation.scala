@@ -57,6 +57,14 @@ private[smworkflow] object WorkflowSbtValidation {
     given Decoder[Kind] = Decoder.decodeString.emap(value =>
       Kind.values.find(_.wire == value).toRight("Unknown SBT validation kind"))
   }
+  private[admission] def capturesCompilerEvidence(operation: SbtOperation): Boolean = operation match {
+    case SbtOperation.Compile | SbtOperation.TestCompile | SbtOperation.Test | SbtOperation.TestOnly => true
+    case _ => false
+  }
+
+  private[admission] def capturesCompilerEvidence(kind: Kind): Boolean =
+    kind != null && capturesCompilerEvidence(WorkflowManagedProcessExecution.validationOperation(kind))
+
   enum Outcome(val wire: String) {
     case Succeeded extends Outcome("succeeded")
     case AdmissionEmpty extends Outcome("admission-empty")

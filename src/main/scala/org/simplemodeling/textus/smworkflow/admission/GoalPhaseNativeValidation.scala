@@ -1843,22 +1843,28 @@ private[smworkflow] object GoalPhaseNativeValidation {
           val expected = Option.when(selected.dependency.isEmpty)(store.repositoryRoot)
           if (selected.kind == WorkflowSbtValidation.Kind.TestCompile &&
             store.requested.exists(_.metadata.exists(_.buildCheckIdentity.contains(selected.identity))))
-            E.discoveryBuildAttemptC(store.core, "sm-workflow-repository-validation-" + selected.ordinal, expected)
+            E.discoveryBuildAttemptC(store.core, "sm-workflow-repository-validation-" + selected.ordinal, expected,
+              compilerEvidenceRequested = compilerEvidenceEligible(selected))
           else if (GoalPhaseReviewTestReselection.caseTarget(store.initial, selected).nonEmpty) {
             val (workspace, scenario) = GoalPhaseReviewTestReselection.caseTarget(store.initial, selected).get
-            E.reviewTestCaseAttemptC(store.core, workspace, scenario, store.repositoryRoot)
+            E.reviewTestCaseAttemptC(store.core, workspace, scenario, store.repositoryRoot,
+              compilerEvidenceRequested = compilerEvidenceEligible(selected))
           } else if (selected.operation.isEmpty) _workspace_c(selected, store.initial)
             .flatMap(workspace => E.repositoryValidationAttemptC(store.core, selected.ordinal, selected.kind, workspace,
               lintBase = Some(if (store.whole) store.controller.base.head else store.base.head), expectedWorkspaceRoot = expected,
-              testScope = selected.effectiveTestScope, compilerEvidenceRequested = selected.dependency.isEmpty &&
-                Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(selected.kind),
+              testScope = selected.effectiveTestScope, compilerEvidenceRequested = compilerEvidenceEligible(selected),
               testOnlySuites = selected.testOnlySuites))
-          else N.operationC(selected, store.initial.metadata).flatMap(E.validationOperationAttemptC(store.core, _, expected))
+          else N.operationC(selected, store.initial.metadata).flatMap(bound =>
+            E.validationOperationAttemptC(store.core, bound, expected, compilerEvidenceRequested = compilerEvidenceEligible(selected)))
         },
         payload => store.evidenceC(payload).map(_ => ())).flatMap { saved =>
           structuredAdmissionEvidenceC(store.frontier.causation.value, saved.payload).map(_ => saved)
         }
     }}
+
+  private[admission] def compilerEvidenceEligible(check: Check): Boolean =
+    check != null && check.dependency.isEmpty && check.native.isEmpty && !check.carLint &&
+      WorkflowSbtValidation.capturesCompilerEvidence(check.kind)
 
   private def _managed_sbt_check(payload: Payload, check: Check): Boolean =
     check.native.isEmpty && !check.carLint && check.dependency.isEmpty &&
@@ -1911,15 +1917,16 @@ private[smworkflow] object GoalPhaseNativeValidation {
           _ <- GoalPhaseReviewFollowup.beforeCheckC(store.d, store.core, store.initial.qualification, check)
           target <- if (check.operation.nonEmpty)
             N.operationC(check, store.initial.metadata).flatMap(E.managedValidationOperationTargetC(store.core, _))
+              .map(target => if (compilerEvidenceEligible(check)) target.copy(compilerEvidenceRequested = true) else target)
           else if (check.kind == WorkflowSbtValidation.Kind.TestCompile &&
               store.requested.exists(_.metadata.exists(_.buildCheckIdentity.contains(check.identity))))
             WorkspaceId.parseC(check.workspaceIdentity).flatMap(workspace =>
               RepositorySyncConsumedInputs.targetC(store.core,
-                org.goldenport.cncf.processexecution.SbtTarget(workspace, validationDiscovery = true)))
+                org.goldenport.cncf.processexecution.SbtTarget(workspace, validationDiscovery = true,
+                  compilerEvidenceRequested = compilerEvidenceEligible(check))))
           else E.managedValidationTargetC(store.core, check.ordinal, check.kind, check.managedWorkspace,
             lintBase = Some(if (store.whole) store.controller.base.head else store.base.head),
-            testScope = check.effectiveTestScope, compilerEvidenceRequested =
-              Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind),
+            testScope = check.effectiveTestScope, compilerEvidenceRequested = compilerEvidenceEligible(check),
             testOnlySuites = check.testOnlySuites)
           operation = E.validationOperation(check.kind)
           snapshot = progress.saved.payload.candidate
@@ -2076,8 +2083,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
       execution = workspace.filter(_ => check.dependency.nonEmpty).map(w => GoalPhaseDependencyValidation.Execution(check.identity, attempt, w, check.kind.wire))
       executions = previous.dependencyExecutions ++ execution
       evidence <- result.compilerEvidenceJson match {
-        case Some(sidecar) => SbtCompilerEvidence.decodeRetainedC(sidecar, result.processResult).map(_ =>
-          Vector(CompilerEvidence(check.identity, previous.candidate, sidecar)))
+        case Some(sidecar) => SbtCompilerEvidence.decodeRetainedC(sidecar, result.processResult).flatMap(actual =>
+          if (compilerEvidenceEligible(check) && actual.operation == result.operation && actual.workspaceId == target.workspace)
+            Consequence.success(Vector(CompilerEvidence(check.identity, previous.candidate, sidecar)))
+          else F.invalid("Compiler evidence crosses its selected validation operation or workspace"))
         case None => Consequence.success(Vector.empty[CompilerEvidence])
       }
     } yield if (_not_executed(projected)) previous.copy(stopped = previous.stopped :+ projected, dependencyExecutions = executions)
@@ -2218,7 +2227,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
         else if (!store.whole && GoalPhaseToolchainValidationRecovery.failed(current.payload)) "failed"
         else if ((!store.whole || inspected.releaseRepairActive) && inspected.effectiveRepairLimit > 0 &&
           inspected.generation < Long.MaxValue && repairable(current.payload)) {
-          if (inspected.repairs < inspected.effectiveRepairLimit) "repair-required" else "repair-limit-reached"
+          if (inspected.repairs < inspected.effectiveRepairLimit ||
+            current.payload.receipts.lastOption.exists(row => inspected.hasReservedCheckValidation(row.identity)))
+            "repair-required" else "repair-limit-reached"
         } else "failed"
         completed = current.payload.copy(outcome = Some(outcome))
         assessment <- if (passed && !store.whole && inspected.plan.steps(inspected.cursor).actionPolicy.nonEmpty)
@@ -2563,6 +2574,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
         Some(ProgressionReference("phase." + state.stage.toString)))
     } yield saved
     def preconditionsC: Consequence[Unit] = for {
+      _ <- controller.preparedValidationInputs.fold(Consequence.unit) { prepared =>
+        if (initial.selected == prepared.selection && initial.qualification.isEmpty)
+          ScalaMetalsProcess.preparedInputsCurrentC(core, prepared.workspace, prepared.files)
+        else F.invalid("Prepared Metals validation selection differs from the original primary checks")
+      }
       _ <- reconstructionReuseOrigin(frontier.causation.value).fold(Consequence.unit) { (_, _, reportrepair) =>
         _reconstruction_programs_c(d, core, initial, reportrepair)
       }
@@ -3120,8 +3136,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
       case Some(outcome) if failurecoverage && repairable(payload) &&
           (controller.cursor < controller.plan.steps.size || controller.releaseRepairActive) &&
           controller.effectiveRepairLimit > 0 && controller.generation < Long.MaxValue &&
-          ((outcome == "repair-required" && controller.repairs < controller.effectiveRepairLimit) ||
-            (outcome == "repair-limit-reached" && controller.repairs >= controller.effectiveRepairLimit)) =>
+          ((outcome == "repair-required" && (controller.repairs < controller.effectiveRepairLimit ||
+            controller.hasReservedCheckValidation(payload.receipts.last.identity))) ||
+            (outcome == "repair-limit-reached" && controller.repairs >= controller.effectiveRepairLimit &&
+              !controller.hasReservedCheckValidation(payload.receipts.last.identity))) =>
         val failed = payload.selected(payload.receipts.size - 1)
         val exit = payload.receipts.last.exitCode.get
         val scope = if (controller.cursor == controller.plan.steps.size) "Release" else "Step"
@@ -3140,7 +3158,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
             failed.identity + "; runtime must inspect the fresh candidate and rerun selected checks before independent review."))
         // A failed check identity and raw output do not provide a complete typed
         // unresolved-finding catalog. Budget applies; convergence stays unknown.
-        controller.acceptC(O.RepairableChecksObserved(payload.candidate, required, receiptIdentity, directive,
+        if (controller.hasReservedCheckValidation(failed.identity))
+          controller.returnToReservedCheckRepairC(payload.candidate, required, failed.identity, directive)
+        else controller.acceptC(O.RepairableChecksObserved(payload.candidate, required, receiptIdentity, directive,
           comparableFindings = false))
       case _ => F.invalid("native check outcome is incomplete or contradicts its actual selected receipts")
       }
@@ -3162,7 +3182,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     payload.compilerEvidence.map(_.check).distinct.size == payload.compilerEvidence.size &&
     payload.compilerEvidence.forall { entry =>
       entry != null && entry.candidate == payload.candidate && payload.selected.exists(c => c.identity == entry.check &&
-        c.dependency.isEmpty && Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(c.kind)) &&
+        compilerEvidenceEligible(c)) &&
         payload.receipts.find(_.identity == entry.check).exists(receipt => receipt.processObservation.exists(process =>
           SbtCompilerEvidence.decodeRetainedC(entry.sidecar, process).toOption.exists(e =>
             receipt.executionWorkspace.contains(e.workspaceId) &&

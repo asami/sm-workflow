@@ -537,17 +537,24 @@ with receipt binding unavailable and do not authorize an edit. Historical v4
 observations retain their original encoding; their `bound` field establishes only
 the recorded source/candidate checks.
 
-The Goal Phase Compile and TestCompile route requests same-invocation compiler
-evidence. When present, the workflow retains its CNCF sidecar with the selected
-check and candidate and decodes it against the original full process receipt.
-Older receipts remain readable without a sidecar and cannot establish a binding.
-Before reporting a verified BSP target, the workflow verifies the original
-receipt workspace and current candidate, then compares the diagnostic source,
-physical build and module, project and source set, Scala version, options and
-ordered classpath. Distinct logical workspace registrations may refer to the
-same physical checkout. A classpath adjustment is limited to one own output
-that the original evidence recorded absent and the fresh workspace check still
-verifies. BSP discovery is read-only and does not apply a source correction.
+Goal Phase requests same-invocation compiler evidence for eligible local Compile,
+TestCompile, Test and TestOnly checks, including ADMISSION. The managed intent
+keeps its actual operation and selection. The CNCF completion identifies the
+failing compiler configuration within that invocation. Executed test failures
+and ambiguous compiler results do not authorize compiler repair. Legacy receipts
+remain readable and require attributable compiler evidence and resolved outputs
+for project-aware BSP binding.
+
+The workflow verifies the receipt workspace and current candidate, then compares
+the diagnostic source, physical build and module, project and source set, Scala
+version, compiler options and ordered dependencies. Only the unique matched
+configuration's class output can differ in position or presence. Both recorded
+classpaths are preserved. BSP discovery is read-only.
+
+After a confirmed pre-edit discovery failure, the workflow rechecks the retained
+candidate and compiler inputs, retains the specific failure and continues ordinary
+repair once. Changed inputs require current validation, and uncertain application
+effects require reconciliation before another repair.
 
 ### Direct project-aware Metals application
 
@@ -559,6 +566,19 @@ comparison above. Missing or ambiguous targets, unsupported diagnostics and an
 unavailable compiler binding leave explicit evidence without an application.
 The legacy companion and preview routes retain their original registrations and
 wire formats.
+
+After the failed compiler configuration binds to a unique BSP target, the
+workflow checks the two fixed sbt meta-build inputs if `metals-prepare` is
+registered. An admitted setup may prepare missing inputs once for this candidate
+before Metals can apply a source edit. Preparation records its own outcome and any
+created files. The completed check prefix in this route uses one primary sbt
+build. Creating a meta-build file changes that build's inputs, so the workflow
+refreshes the affected checks before selecting a diagnostic again. Pending checks
+keep their original order and selection. The old
+validation and the already charged repair remain visible. The fresh validation
+uses the observed prepared files and stops if they change. A refreshed failure of
+the same check reuses that repair. An unconfirmed preparation effect pauses the
+workflow.
 
 The runtime passes the verified opaque discovery selection and its matching
 diagnostic to CNCF `metals_apply_attempt`, authorizing only that source path.

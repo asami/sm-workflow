@@ -217,14 +217,67 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
       selections.map { case (ordinal, _, applicable) => ordinal -> applicable } shouldBe Vector(1 -> false, 2 -> false)
     }
 
-    "allow only a verified cold own output adjustment while preserving dependency order" in {
-      val compiler = Vector("own", "main", "library")
-      ScalaMetalsProcess.compareClasspaths(compiler, compiler, Vector(0), Vector(0), false) shouldBe Some("exact-ordered-classpath")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "own", "library"), Vector(0), Vector(1), true) shouldBe Some("cold-physical-own-output-repositioned")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, true) shouldBe Some("compiler-only-cold-physical-own-output")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, false) shouldBe None
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("library", "main"), Vector(0), Vector.empty, true) shouldBe None
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("own", "main", "own", "library"), Vector(0), Vector(0, 2), true) shouldBe None
+    "allow only the compiler target's own output to differ in the BSP classpath" in {
+      import org.goldenport.cncf.processexecution.{SbtCompilerConfiguration, SbtCompilerEvidence, SbtCompilerFileIdentity}
+      val own = "/work/target/test-classes"
+      val dependencies = Vector("/work/target/classes", "/work/lib/library.jar")
+      val compiler = SbtCompilerConfiguration("test", "file:///work/", "project", "/work", "Test",
+        "3.3.8", Vector.empty, (own +: dependencies).map(SbtCompilerFileIdentity(_, "a" * 64)),
+        Vector.empty, own)
+      def matches(paths: Vector[String]): Boolean = _take(SbtCompilerEvidence.matchesBspClasspathC(compiler, paths))
+      matches(own +: dependencies) shouldBe true
+      matches(dependencies :+ "file:///work/target/test-classes") shouldBe true
+      matches(dependencies) shouldBe true
+      matches(dependencies.reverse) shouldBe false
+      matches((own +: dependencies) :+ own) shouldBe false
+      matches(dependencies :+ "/work/target/other-classes") shouldBe false
+    }
+
+    "retain the exact prepared build inputs independently of Metals application" in {
+      import ScalaMetalsProcess.{Attempt, DiscoveryEvidence, Preparation, codec, preparedBuild}
+      val inputs = Vector("project/metals.sbt" -> ("a" * 64), "project/project/metals.sbt" -> ("b" * 64))
+      val discovery = DiscoveryEvidence("7:test-only", "request", "TestOnly", "a" * 40, "workspace",
+        "b" * 64, "Unique", "target identified", "src/test/scala/MainSpec.scala",
+        "file:///work/src/test/scala/MainSpec.scala", "c" * 64, Vector.empty, Vector("Exited(0)"),
+        bound = true, sourceCandidateMembership = Some(true), receiptBinding = Some("verified"))
+      val receipt = Preparation("Prepared", "created", inputs, Some("Exited(0)"), inputs,
+        Vector("project/project"), Vector.empty, None)
+      val prepared = Attempt("session", "8", "step", "a" * 40, "7:test-only", Some("unavailable"),
+        Some("created"), None, None, diagnosticOrdinal = Some(1), discovery = Some(discovery), preparation = Some(receipt))
+      codec.decode(codec.encode(prepared)) shouldBe Right(prepared)
+      preparedBuild(prepared) shouldBe true
+      preparedBuild(prepared.copy(outcome = Some("unknown"))) shouldBe false
+      val crossed = prepared.copy(preparation = Some(receipt.copy(inputs = inputs.updated(0, inputs.head._1 -> ("c" * 64)))))
+      codec.decode(codec.encode(crossed)).isLeft shouldBe true
+      val partial = prepared.copy(outcome = Some("unknown"), preparation = Some(receipt.copy(disposition = "Failed",
+        created = inputs.take(1), inputs = Vector.empty,
+        unconfirmedPaths = Vector("project/project/.cncf-metals-setup-1234.tmp"),
+        conclusion = Some("write could not be fully observed"))))
+      codec.decode(codec.encode(partial)) shouldBe Right(partial)
+      preparedBuild(partial) shouldBe false
+    }
+
+    "retry through ordinary repair only after an attributable pre-edit discovery stop" in {
+      import ScalaMetalsProcess.{Attempt, DiagnosticTool, DiscoveryEvidence, knownDiscoveryStopBeforeEdit}
+      val missingScope = Attempt("session", "8", "step", "a" * 40, "7:test-only", Some("unavailable"),
+        Some("bsp-workspace-bind-not-started: missing failing configuration"), None, None,
+        diagnosticOrdinal = Some(1))
+      knownDiscoveryStopBeforeEdit(missingScope) shouldBe true
+      val discovery = DiscoveryEvidence("7:test-only", "request", "TestOnly", "a" * 40, "workspace",
+        "b" * 64, "Failed", "bsp-tool-failed", "src/test/scala/MainSpec.scala",
+        "file:///work/src/test/scala/MainSpec.scala", "c" * 64, Vector.empty, Vector("Exited(1)"),
+        bound = false, sourceCandidateMembership = Some(true), receiptBinding = Some("unavailable"))
+      val stopped = missingScope.copy(outcome = Some("failed"), discovery = Some(discovery))
+      knownDiscoveryStopBeforeEdit(stopped) shouldBe true
+      knownDiscoveryStopBeforeEdit(stopped.copy(outcome = Some("unknown"))) shouldBe false
+      val nonstart = missingScope.copy(discovery = Some(discovery.copy(terminations = Vector.empty,
+        confirmedNonStart = Some(true))))
+      val retainedNonstart = ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(nonstart)).toOption.get
+      knownDiscoveryStopBeforeEdit(retainedNonstart) shouldBe true
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(terminations = Vector.empty)))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(terminations = Vector("TerminationUnconfirmed"))))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(sourceCandidateMembership = Some(false))))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(tool = Some(DiagnosticTool("metals", "b" * 64, "metals", None)))) shouldBe false
     }
   }
 

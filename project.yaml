@@ -71,7 +71,7 @@ build:
     - "scripts/sm-workflow-metals-bridge.py"
   dependencies:
     compile:
-      - "org.goldenport::goldenport-cncf:0.5.13-SNAPSHOT"
+      - "org.goldenport::goldenport-cncf:0.5.12-SNAPSHOT"
       - "org.scalatest::scalatest:3.2.19"
     test:
       - "org.scalatest::scalatest:3.2.19"
@@ -107,7 +107,7 @@ packaging:
         minimum: "0.5.12-SNAPSHOT"
         excluded: []
         tested:
-          - "0.5.13-SNAPSHOT"
+          - "0.5.12-SNAPSHOT"
 
 warehouse:
   repository_artifacts:

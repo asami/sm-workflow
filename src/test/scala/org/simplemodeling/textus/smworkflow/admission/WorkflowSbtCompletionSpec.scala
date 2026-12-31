@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import org.goldenport.cncf.processexecution.{ProcessCompletionContextCodec, SbtOperation, StoredProcessExecutionId}
+import org.goldenport.cncf.processexecution.{ProcessCompletionContextCodec, SbtOperation, SbtTestScope, StoredProcessExecutionId}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import SplitPhaseExplicitPartitionFixture.take
@@ -27,9 +27,18 @@ final class WorkflowSbtCompletionSpec extends AnyWordSpec with Matchers {
     "keep the exact suite selection in the managed target across a reload" in {
       val original = previous.as[Intent].fold(error => fail(error.toString), identity)
       val suites = WorkflowSbtValidation.TestOnlySuites(Vector("org.example.FirstSpec", "org.example.SecondSpec"))
-      val typed = original.copy(operation = SbtOperation.TestOnly, target = original.target.copy(testOnlySuites = Some(suites)))
+      val typed = original.copy(operation = SbtOperation.TestOnly,
+        target = original.target.copy(testOnlySuites = Some(suites), compilerEvidenceRequested = true))
       typed.asJson.as[Intent] shouldBe Right(typed)
       typed.target.sbt.suiteClasses shouldBe Some(suites.classes)
+      typed.target.sbt.compilerEvidenceRequested shouldBe true
+      val evidenceTarget = original.target.copy(compilerEvidenceRequested = true)
+      original.copy(target = evidenceTarget).asJson.as[Intent].isRight shouldBe true
+      val admission = original.copy(target = evidenceTarget.copy(testScope = SbtTestScope.Admission))
+      admission.asJson.as[Intent] shouldBe Right(admission)
+      admission.target.sbt.testScope shouldBe SbtTestScope.Admission
+      admission.target.sbt.compilerEvidenceRequested shouldBe true
+      original.copy(operation = SbtOperation.FixCheck, target = evidenceTarget).asJson.as[Intent].isLeft shouldBe true
       typed.target.identity.suiteClasses shouldBe Some(suites.classes)
       typed.copy(operation = SbtOperation.Test).asJson.as[Intent].isLeft shouldBe true
     }

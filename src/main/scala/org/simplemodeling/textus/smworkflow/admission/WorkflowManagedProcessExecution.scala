@@ -261,9 +261,10 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   } yield result
 
   def discoveryBuildAttemptC(core: ActionCall.Core, workspaceIdentity: String,
-    expectedWorkspaceRoot: Option[Path] = None): Consequence[SbtExecutionAttempt] = for {
+    expectedWorkspaceRoot: Option[Path] = None, compilerEvidenceRequested: Boolean = false): Consequence[SbtExecutionAttempt] = for {
     workspace <- WorkspaceId.parseC(workspaceIdentity)
-    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationDiscovery = true))
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationDiscovery = true,
+      compilerEvidenceRequested = compilerEvidenceRequested))
     execution = new Execution(core)
     result <- _validation_attempt_c(core, target, SbtOperation.TestCompile, expectedWorkspaceRoot)(
       execution.runSbtAttemptC(execution.prepareDiscovery(target)))
@@ -280,10 +281,11 @@ private[smworkflow] object WorkflowManagedProcessExecution {
 
   private[admission] def reviewTestCaseAttemptC(core: ActionCall.Core, workspace: String,
     scenario: org.goldenport.cncf.processexecution.SbtScenarioSelection,
-    root: Path): Consequence[SbtExecutionAttempt] = for {
+    root: Path, compilerEvidenceRequested: Boolean = false): Consequence[SbtExecutionAttempt] = for {
     _ <- scenario.validateC
     id <- WorkspaceId.parseC(workspace)
-    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(id, scenario = Some(scenario)))
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(id, scenario = Some(scenario),
+      compilerEvidenceRequested = compilerEvidenceRequested))
     execution = new Execution(core)
     result <- _validation_attempt_c(core, target, SbtOperation.TestOnly, Some(root))(
       execution.runSbtAttemptC(execution.prepareSbtAttempt(target, WorkflowSbtValidation.Kind.TestOnly)))
@@ -376,7 +378,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
 
   def validationOperationAttemptC(core: ActionCall.Core, bound: B.BoundOperation,
-    expectedWorkspaceRoot: Option[Path] = None): Consequence[SbtExecutionAttempt] = for {
+    expectedWorkspaceRoot: Option[Path] = None, compilerEvidenceRequested: Boolean = false): Consequence[SbtExecutionAttempt] = for {
     _ <- if (core != null && core.executionContext != null && bound != null && bound.operation != null &&
         bound.operation.selector != null && bound.intent != null && bound.intent.target != null &&
         bound.intent.target.workspaceId != null.asInstanceOf[WorkspaceId] && bound.intent.target.scenario != null &&
@@ -384,7 +386,8 @@ private[smworkflow] object WorkflowManagedProcessExecution {
           s.suiteClassName == bound.operation.selector.suiteClassName && s.testName == bound.operation.selector.testName))
       Consequence.unit else Consequence.stateConflict("Workflow metadata validation requires its exact bound TestOnly selector")
     _ <- WorkspaceId.parseC(bound.intent.target.workspaceId.value)
-    target <- RepositorySyncConsumedInputs.targetC(core, bound.intent.target)
+    requested = if (compilerEvidenceRequested) bound.intent.target.copy(compilerEvidenceRequested = true) else bound.intent.target
+    target <- RepositorySyncConsumedInputs.targetC(core, requested)
     execution = new Execution(core)
     result <- _validation_attempt_c(core, target, bound.intent.operation, expectedWorkspaceRoot)(
       execution.runSbtAttemptC(execution.prepareSbtAttempt(target, WorkflowSbtValidation.Kind.TestOnly)))

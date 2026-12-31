@@ -3863,14 +3863,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
           outcome = ScalaMetalsProcess.progressOutcome(value)
           tool = if (value.tool.nonEmpty) "scalafix" else "metals"
+          termination = value.preparation.flatMap(_.termination).orElse(value.process.map(_.termination))
           diagnostic = Metrics.DiagnosticObservation(source.current.identity.value + ":scala-metals:" + value.sourceRevision,
             tool, outcome,
-            if (value.process.nonEmpty || value.application.exists(_.processes.nonEmpty) ||
+            if (termination.nonEmpty || value.application.exists(_.processes.nonEmpty) ||
                 outcome.exists(Set("completed", "no-action", "timed-out", "incompatible", "ambiguous", "advisory", "failed"))) Some(true)
               else if (outcome.contains("disabled") || (value.tool.isEmpty && outcome.contains("unavailable"))) Some(false)
               else None,
-            value.process.flatMap(p => if (p.termination.startsWith("Exited(") || Set("TimedOut", "Cancelled")(p.termination)) Some(true)
-              else if (Set("NotStarted", "LaunchFailed")(p.termination)) Some(false) else None))
+            termination.flatMap(result => if (result.startsWith("Exited(") || Set("TimedOut", "Cancelled")(result)) Some(true)
+              else if (Set("NotStarted", "LaunchFailed")(result)) Some(false) else None))
           recorded = cursor.copy(operations = cursor.operations.copy(toolDiagnostics = cursor.operations.toolDiagnostics :+ diagnostic))
           readOnlyDiscovery <- if (ScalaMetalsProcess.readOnlyDiscoveryReference(value, validation).nonEmpty)
             GoalPhaseNativeHistory.nextC(source.current, saved.record)
@@ -4840,6 +4841,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           cursor.controller, cursor.from, failed, Some(record))
         result <- _next_cursor_c(cursor.copy(from = record, controller = saved.controller,
           candidate = Some(saved.candidate), validation = Some(saved.validation), issues = Some(issues), decisioncontext = None))
+      } yield result
+      case O.Stage.Repair if entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.metalsCause) => for {
+        selected <- _metals_preparation_source(cursor).map(Consequence.success)
+          .getOrElse(F.invalid("Metals validation retry has no retained preparation"))
+        (candidate, failed, setup) = selected
+        retained <- GoalPhaseToolchainValidationRecovery.retainedMetalsC(source, core, cursor.from,
+          cursor.controller, candidate, failed, setup)
+        (record, state) = retained
+        result <- _next_cursor_c(cursor.copy(from = record, controller = state, validation = None,
+          diagnosticTool = None, decisioncontext = None))
       } yield result
       case O.Stage.Repair | O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.causePrefix) =>
         _retained_toolchain_retry_c(source, cursor, core)
@@ -6031,6 +6042,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .map(result => result.copy(message = Q.message(value.payload) + " " + result.message))
         }
       } yield wire
+      case O.Stage.Repair if _metals_preparation_source(cursor).nonEmpty => for {
+        selected <- _metals_preparation_source(cursor).map(Consequence.success)
+          .getOrElse(F.invalid("No terminal Metals preparation for the current repair"))
+        (candidate, failed, setup) = selected
+        record <- GoalPhaseToolchainValidationRecovery.appendMetalsC(source, d, core, cursor.from,
+          cursor.controller, candidate, failed, setup, cursor.documentpolicy, N.managementPaths(cursor.findings),
+          cursor.dependencyChain)
+        result <- F.waitC(record, "Metals build inputs prepared", "Refresh the selected primary build checks using the same repair reservation.")
+          .flatMap(_after_native_c(source, cursor, _, core))
+      } yield result
       case O.Stage.Repair | O.Stage.Decision if _toolchain_failure(cursor).nonEmpty =>
         _toolchain_retry_c(source, cursor, core)
       case O.Stage.Repair | O.Stage.Decision if GoalPhaseStepFixCheckSuppression.configuration(d).nonEmpty &&
@@ -6195,6 +6216,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         fallback <- _wait_cursor_c(cursor, "Whole-Phase FixCheck was deferred by the Phase host setting.")
         result <- _after_native_c(source, cursor, fallback, core)
       } yield result
+      case O.Stage.Validation if cursor.controller.preparedValidationInputs.nonEmpty &&
+          (cursor.controller.stepFixCheckSuppression.isEmpty &&
+            GoalPhaseStepFixCheckSuppression.configured(d, cursor.controller).nonEmpty ||
+            GoalPhaseQualification.configured(d, cursor.controller).nonEmpty) =>
+        F.invalid("Prepared Metals validation requires its unchanged original primary check selection")
       case O.Stage.Validation if cursor.validation.isEmpty && cursor.controller.stepFixCheckSuppression.isEmpty &&
           !cursor.from.causation.value.startsWith("ordered-qualification-selected:") &&
           GoalPhaseStepFixCheckSuppression.configured(d, cursor.controller).nonEmpty => for {
@@ -6832,6 +6858,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _program_repair_source(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
       cursor.candidate.zip(cursor.validation).orElse(cursor.programRepairSource)
+
+    private def _metals_preparation_source(cursor: Cursor):
+        Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved, ScalaMetalsProcess.Saved)] =
+      for {
+        candidate <- cursor.candidate
+        failed <- cursor.validation
+        setup <- cursor.diagnosticTool if setup.record == cursor.from && ScalaMetalsProcess.preparedBuild(setup.value)
+        if cursor.nativeProgramRepair.isEmpty && cursor.strategicAttempt.isEmpty
+      } yield (candidate, failed, setup)
 
     private def _toolchain_failure(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
       _program_repair_source(cursor).filter { case (_, failed) =>
