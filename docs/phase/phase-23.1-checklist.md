@@ -13,7 +13,7 @@ Plan: [Phase 23.1](phase-23.1.md) · [Source criteria](phase-23-checklist.md)
 
 ## P231-02 — Qualify the six installed entry points (S10, P23-01, P23-09, P23-12)
 
-- [ ] P231-02.a: Reconcile final S09 coverage and any explicit transfers. Complete only the missing recovery checks required for the scenarios below.
+- [ ] P231-02.a: Complete the S09 DelegateTask follow-up. After requester adoption, reopen the same Session twice from the real store. Record the result reference and adoption count at adoption and after each reopen. Verify an unchanged reference and exactly one adoption at all three observations.
 - [ ] P231-02.b: For each of GoalPhase, GoalTask, Standalone TestFix, Standalone ReviewFix, DelegateTask and RepositorySync, capture first execution and reopen, shared decision trace, applicable checks, retained references, operation counts and owner disposition.
 - [ ] P231-02.c: Exercise one negative case per entry. Detect policy bypass even with matching final status. Verify Phase 9 routing and limits, Phase 18 validation, and zero duplicate dispatches, accepted effects or counter resets.
 

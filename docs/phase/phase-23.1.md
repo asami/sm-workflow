@@ -17,9 +17,9 @@ in `followup-scope.json` from the Scala 3.3.8 close. Phase 23.1 owns S08 and
 S10–S12. The transferred Phase criteria are P23-10, P23-11 and P23-13 through
 P23-15. Shared criteria below apply only to the named follow-up behavior.
 
-Reuse accepted S01–S07 work and applicable S09 recovery evidence. At intake,
-check the final Phase 23 dispositions. Carry an outstanding S09 obligation only
-if explicitly transferred, with its source, evidence and remaining check.
+Reuse accepted S01–S07 work and applicable S09 recovery evidence. Phase 23
+retains the S09 implementation and recovery tests. The remaining S09 check
+belongs to P231-02.a and is open at handoff.
 Keep S05 issue-18 with its original Phase evaluation unless reassigned there.
 Phase 23 closes its retained scope independently. Phase 28.3 can proceed
 before this follow-up.
@@ -38,7 +38,12 @@ risk and expected benefit. Give each selected item an owner, destination and
 independent acceptance conditions. Keep other items open and nonblocking.
 Use Phase 22 only for work within its stated remit.
 
-## P231-02 — Qualify the six installed entry points (S10)
+## P231-02 — Qualify the six installed entry points (S09 follow-up and S10)
+
+For DelegateTask, persist the requester’s adoption of a returned result.
+Reopen that requester Session twice from the real store. Compare the result
+reference and adoption count before and after each reopen. Require the same
+result and exactly one adoption throughout. Reuse this trace for S10.
 
 Use the shared controller and the applicable S09 recovery results. Exercise
 GoalPhase, GoalTask, Standalone TestFix, Standalone ReviewFix, DelegateTask
