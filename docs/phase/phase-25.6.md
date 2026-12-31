@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-01 (Asia/Tokyo)
-Scheduled: after [Phase 38](phase-38.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 31](phase-31.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: [Phase 25.4](phase-25.4.md) common AI dispatch
 Checklist: [Phase 25.6 acceptance](phase-25.6-checklist.md)
 
@@ -102,6 +102,49 @@ receipts and accepted work where the comparison conditions match.
 | --- | --- | --- |
 | P256-14 | P33-04 and P33-05 | In ordinary multi-Step work, reconcile every applicable WorkOrder with its adopted strategy and final API or CLI input. Measure guidance coverage and include review, repair and re-review when issued. Observe a real Claude Code spot result admitted through the Codex parent in the same ongoing Session. Record any coverage or attribution gaps alongside the relevant receipts. |
 | P256-15 | P33-05 | Hold the execution route fixed when comparing with and without guidance. Then hold guidance, work and acceptance conditions fixed when comparing routes. For each accepted Step and whole Phase, count all attempts, fallback, rework, elapsed time, allowance use and paid cost. Use independent review to assess missed defects and false findings. Report unfinished runs and unknown measurements. Require demonstrated savings at preserved quality before recommending a route. |
+
+### P256-15 — Compare model and reasoning effort by work type
+
+Use ordinary cases from [P283-05](phase-28.3.md#p283-05--collect-repair-cases-for-ai-tuning)
+and P256-14. Group by work kind, purpose and effective execution class.
+Treat the current defaults as hypotheses. Start with these paired comparisons.
+
+| Work | Choice A | Choice B |
+| --- | --- | --- |
+| Routine repair | Sonnet medium | Sonnet high |
+| Difficult repair | Sonnet high | Opus medium |
+| Integration review | Sonnet high | Opus medium |
+| Strategy design | Opus medium | Astra medium |
+| Deep reasoning | Sol xhigh | Astra medium |
+| Routine review | Sol medium | Sonnet medium |
+
+Use multiple distinct cases per group. Match the starting candidate, issue,
+instructions, template version, available evidence, tools, validation and
+acceptance criteria. Reuse comparable receipts or run controlled trials on
+independent copies. Keep cache conditions comparable. Record transport and
+material differences between providers. A paired change of model and effort
+measures the combination. Isolate effort with the same model where possible.
+
+Record the requested model and effort, final API fields or CLI arguments,
+observed model and effort when supplied, provider, allowance and attempt ID.
+Separate ineligible routes, preflight refusals, actual calls, rejected answers
+and verified outcomes. Record unavailable combinations and missing observations.
+Respect eligibility and spending limits. Claude Opus high and max require
+explicit selection even in trials.
+
+Report sample sizes, first-attempt verified repair rate, retries, rework,
+fallback rate and unfinished work. Independently check missed defects and
+false findings against known cases. Verify repairs by recompilation and
+applicable tests. Include evidence follow-ups, fallback, revalidation and
+re-review through final acceptance. For each starting choice, divide total
+paid cost across all cases, including failures, by accepted tasks. Report
+elapsed time, allowance consumption and input, output and reasoning tokens
+separately, avoiding double counting reasoning included in output. Show
+unknown metrics as unavailable and leave unit cost undefined at zero accepts.
+
+Hand [P255-03](phase-25.5.md#p255-03--template-specific-model-suitability)
+the paired evidence, quality assessment, costs, limitations and recommendation
+per group. Retain the baseline where evidence is insufficient or ambiguous.
 
 ### Qualification carried forward from Phase 36
 
