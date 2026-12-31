@@ -169,7 +169,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
 
   def documentsC(input: V.GoalPhaseDevelopmentReconstructionInput, d: F.Declaration,
     core: ActionCall.Core, retainedPlan: Option[O.Plan] = None,
-    resolveInventory: R.Proposal => Consequence[Option[R.Captured]] = _ => Consequence.success(None)): Consequence[Documents] = for {
+    resolveInventory: R.Proposal => Consequence[Option[R.Captured]] = _ => Consequence.success(None),
+    allowEmptySteps: Boolean = false): Consequence[Documents] = for {
     proposal <- proposalC(input)
     inventory <- resolveInventory(proposal)
     plan <- inventory.fold(GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan))(value =>
@@ -184,7 +185,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     checklisttext <- checklist.text.filter(_text).map(Consequence.success).getOrElse(F.invalid("selected checklist is missing or empty"))
     items <- GoalPhaseDocumentPlan.checklistItemsC(checklisttext)
     selected <- GoalPhaseDocumentPlan.selectedPlanPresentC(phasetext)
-    imported <- if (selected) GoalPhaseDocumentPlan.decodeC(phasetext, checklisttext).map(Some(_))
+    imported <- if (selected) GoalPhaseDocumentPlan.decodeC(phasetext, checklisttext, allowEmptySteps).map(Some(_))
       else Consequence.success(Option.empty[GoalPhaseDocumentPlan.Imported])
     _ <- _check(imported.forall(_.plan == raw.plan), "actual sm-workflow-plan differs from the complete raw proposal")
     _ <- _check(retainedPlan.contains(plan) || raw.plan.acceptance.toVector.flatMap(_.conditions).forall(condition =>
@@ -193,7 +194,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     bound = imported.map(value => GoalPhaseDocumentSource.Bound(
       GoalPhaseDocumentSource.Source(input.phasePath, input.checklistPath), value.bindings, value.items))
     captured = inventory.fold(R.Captured(proposal, plan, bound))(_.copy(documents = bound))
-    _ <- R.validateCapturedC(captured)
+    _ <- R.validateCapturedC(captured, allowEmptySteps)
   } yield Documents(input.phasePath, input.checklistPath, phasetext, checklisttext, captured)
 
   /** New native selections cannot turn contradictory or unresolved facts into

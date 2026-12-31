@@ -25,7 +25,8 @@ private[smworkflow] object GoalPhaseDocumentPlan {
   private val _acceptance_header = Vector("ID", "Acceptance condition", "Status")
   private val _table_separator = ":?-+:?".r
 
-  def decodeC(phaseDocument: String, checklistDocument: String): Consequence[Imported] = {
+  def decodeC(phaseDocument: String, checklistDocument: String,
+    allowEmptySteps: Boolean = false): Consequence[Imported] = {
     val decoded = for {
       _ <- _require(phaseDocument != null && checklistDocument != null, "Phase or checklist document is null")
       block <- _selected_block(phaseDocument)
@@ -33,7 +34,7 @@ private[smworkflow] object GoalPhaseDocumentPlan {
       schema <- envelope("schemaVersion").get.as[String].left.map(_ => "schemaVersion must be a string")
       _ <- _require(schema == _schema, "unsupported schemaVersion")
       plan <- envelope("plan").get.as[O.Plan].left.map(_ => "plan does not decode as an ordered Phase Plan")
-      _ <- _require(O.validatePlanC(plan).isSuccess,
+      _ <- _require(O.validatePlanC(plan, allowEmptySteps).isSuccess,
         "plan violates ordered Phase Step/dependency, acceptance or work classification constraints")
       bindings <- _bindings(envelope("bindings").get)
       items <- _checklist(checklistDocument)

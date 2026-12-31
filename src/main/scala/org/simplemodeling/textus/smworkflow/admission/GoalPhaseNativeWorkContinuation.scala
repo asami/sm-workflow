@@ -54,6 +54,7 @@ import GoalPhaseCanonicalDependencySourceSuccession as CanonicalSource
 import GoalPhasePhaseMetrics as Metrics
 import GoalPhaseWorkComparison as Comparison
 import GoalPhaseStructuralReplan as Replan
+import GoalPhaseStepDeferral as Deferral
 import GoalPhaseProtectedHistoryReview as HistoryReview
 import GoalPhaseNativeScalaCleanup.ByteChange
 import RepositorySyncManagedGitObservation as G
@@ -445,6 +446,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     findings: N.State = N.State(), recordingCandidate: Option[C.Saved] = None,
     adoptedDeferral: Vector[GoalPhaseFixIssues.AdoptedDeferral] = Vector.empty,
     stepEvidenceDeferrals: Vector[(ContextReference, String, Vector[GoalPhaseFixIssues.Disposition])] = Vector.empty,
+    stepDeferrals: Vector[GoalPhaseStepDisposition.Recorded] = Vector.empty,
+    stepDeferralReviewEvidence: Vector[(String, Deferral.Accepted)] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
     reviewFollowupActions: Set[(String, O.Snapshot, String)] = Set.empty,
     reviewEvidence: Option[(String, GoalPhaseReviewEvidenceRecovery.Request)] = None,
@@ -1283,6 +1286,34 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       retained <- _selected_session_c(identity, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
+      recorded <- _advance_step_deferral_c(retained, core)
+      result <- recorded match {
+        case Some(output) => Consequence.success(output)
+        case None => _advance_registered_c(identity, retained, core, releasedReview, reissuedReview, legacySuite,
+          reviewFailure, reviewReselection, deferredPlanning, reviewEvidenceRecovery)
+      }
+    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    private def _advance_step_deferral_c(session: F.Session, core: ActionCall.Core):
+      Consequence[Option[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]] =
+      _pending_step_deferral_c(session, core).flatMap {
+        case Some((saved, located)) if !Deferral.preservesCurrentStep(_deferral_source(session, located), saved) =>
+          val deferred = saved.dispositions.map(value =>
+            value.transfer.scope.step + " " + value.kind + " → " + value.transfer.destination.identity).mkString(", ")
+          _deferral_ready_c(session, located, saved, core).flatMap {
+            case Left(blocker) => F.waitC(session.current, "Step deferral recorded", deferred + ". " + blocker)
+            case Right((source, boundary)) =>
+              Deferral.activateC(source, d, core, saved, boundary).flatMap(applied =>
+                F.waitC(applied.record, "Step deferral activated",
+                  deferred + ". Ordinary Advance selects the first remaining obligation."))
+          }.map(Some(_))
+        case _ => Consequence.success(None)
+      }
+
+    private def _advance_registered_c(identity: String, retained: F.Session, core: ActionCall.Core,
+      releasedReview: Option[String], reissuedReview: Option[String], legacySuite: Option[String],
+      reviewFailure: Option[String], reviewReselection: Option[String], deferredPlanning: Option[String],
+      reviewEvidenceRecovery: Option[String]): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.unit
         else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
           retained.started.receipt.payload.value.root, "phase:" + identity)
@@ -1296,7 +1327,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, legacySuite,
           reviewFailure, reviewReselection, deferredPlanning, reviewEvidenceRecovery, permitted)
       }(_worktree_invocation_settled)
-    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+    } yield result
 
     /** A Session whose record does not exist keeps its refusal and adds what the
       * documents and Git still show. Every other refusal is returned as it is. */
@@ -1950,7 +1981,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     def describeRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionResult] =
-      if (Replan.selects(input.proposal)) for {
+      if (Deferral.selects(input.proposal)) for {
+        session <- F.retainedSessionC(input.sessionId, d, definition, core)
+        source <- _deferral_source_c(session, core)
+        description <- Deferral.describeC(source, d, core, input.proposal)
+      } yield description
+      else if (Replan.selects(input.proposal)) for {
         source <- F.retainedSessionC(input.sessionId, d, definition, core)
         pending <- _structural_replan_source_c(source, core)
         description <- Replan.describeC(pending, d, core, input.proposal)
@@ -1960,7 +1996,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     def adoptRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionResult] =
-      if (Replan.selects(input.target)) for {
+      if (Deferral.selects(input.target)) for {
+        session <- F.retainedSessionC(input.sessionId, d, definition, core)
+        source <- _deferral_source_c(session, core)
+        adopted <- Deferral.adoptC(source, d, core, input)
+      } yield adopted
+      else if (Replan.selects(input.target)) for {
         target <- Replan.inputTargetC(input.target)
         source <- F.retainedSessionC(input.sessionId, d, definition, core)
         retained <- Replan.alreadyAdoptedC(source, d, core, target, input)
@@ -1969,6 +2010,111 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield adopted
       else _remaining_plan_direction_c(input.sessionId, core, K.selectsTarget(input.target))(
         GoalPhaseRemainingPlanAdoption.adoptC(_, d, core, input), K.adoptC(_, d, core, input))
+
+    private def _pending_step_deferral_c(session: F.Session, core: ActionCall.Core):
+      Consequence[Option[(Deferral.Saved, Located)]] =
+      Deferral.hasRecordsC(d, core, session.current.identity.value).flatMap {
+        case false => Consequence.success(None)
+        case true => _located_deferral_c(session, core).flatMap { located =>
+          val plan = _deferral_source(session, located).controller.plan
+          Deferral.retainedC(d, core, session.current.identity.value, ContextReference(plan.identity, plan.revision))
+            .map(_.map(saved => saved -> located))
+        }
+      }
+
+    private def _located_deferral_c(session: F.Session, core: ActionCall.Core): Consequence[Located] = for {
+      initial <- _initial_cursor_c(session)
+      located <- _walk_c(session, initial, None, None, None, core, historyonly = true)
+    } yield located
+
+    private def _deferral_source_c(session: F.Session, core: ActionCall.Core): Consequence[Deferral.Source] =
+      _located_deferral_c(session, core).map(_deferral_source(session, _))
+
+    private def _deferral_source(session: F.Session, located: Located): Deferral.Source = located match {
+      case Frontier(cursor) => _deferral_source(session, cursor)
+      case Paused(cursor, _, _) => _deferral_source(session, cursor)
+      case Human(_, _, cursor) => _deferral_source(session, cursor)
+      case Work(work) => Deferral.Source(session, work.controller, work.input.documents,
+        _deferral_acceptance(work.lastSemanticResult, work.validation))
+      case LocatedRecording(recording, _) => Deferral.Source(session, recording.controller,
+        session.started.receipt.payload.value.documents, Map.empty)
+    }
+
+    private def _deferral_ready_c(session: F.Session, located: Located, saved: Deferral.Saved, core: ActionCall.Core):
+      Consequence[Either[String, (Deferral.Source, Deferral.Boundary)]] = located match {
+      case Frontier(cursor) if cursor.from == session.current && cursor.from.suspension.isEmpty &&
+          cursor.validation.forall(_.payload.outcome.nonEmpty) && cursor.nativeProgramRepair.isEmpty &&
+          cursor.nativeReview.isEmpty && cursor.controller.closureIntent.isEmpty =>
+        Consequence.success(Right(_deferral_source(session, cursor) -> Deferral.Settled))
+      case Paused(cursor, _, false) if cursor.nativeProgramRepair.exists(_file_repair_broker_closed(session.current, _)) =>
+        Consequence.success(Right(_deferral_source(session, cursor) -> Deferral.Settled))
+      case Paused(_, reason, _) => Consequence.success(Left(reason))
+      case Work(work) if work.pending == session.current => Deferral.writerReleaseC(saved, session.current, d, core).map {
+        case Some(release) => work.pending.suspension match {
+          case Some(pending) =>
+            val id = ContinuationIdentity(pending.continuationIdentity.value)
+            Right(_deferral_source(session, located) -> Deferral.WorkOrder(id, work.work, release))
+          case None => Left("The WorkOrder no longer has its original native suspension.")
+        }
+        case None => Left("The issued " + work.input.kind + " has no confirmed writer termination or nonexecution.")
+      }
+      case Work(_) => Consequence.success(Left("The issued work no longer matches the current native frontier."))
+      case Human(human, _, cursor) if session.current.suspension.exists(_.continuationIdentity.value == H.identity(human).value) =>
+        Consequence.success(Right(_deferral_source(session, cursor) -> Deferral.Question(H.identity(human))))
+      case Human(_, _, _) => Consequence.success(Left("The pending question no longer matches the current native frontier."))
+      case LocatedRecording(_, _) => Consequence.success(Left("An issued recording still references the original candidate."))
+      case _ => Consequence.success(Left("The prior effects have no settled boundary for the revised candidate."))
+    }
+
+    private def _file_repair_broker_closed(record: InstanceRecord, progress: ProgramRepair.Progress): Boolean = {
+      // This path writes through the synchronous broker. Its saved dispatch response
+      // follows broker return, even if the semantic result is still UNKNOWN.
+      val attempt = progress.attempt
+      attempt.record == record && record.suspension.isEmpty &&
+        GoalPhaseCoreRepair.usesDirectEdit(attempt.binding) && attempt.outcome.nonEmpty &&
+        progress.application.isEmpty && progress.direct.isEmpty && progress.pendingSlot.isEmpty &&
+        progress.followup.isEmpty && progress.units.isEmpty && progress.claude.isEmpty && progress.groupedClaude.isEmpty
+    }
+
+    private def _deferral_source(session: F.Session, cursor: Cursor): Deferral.Source =
+      Deferral.Source(session, cursor.controller, cursor.documents, _deferral_acceptance(cursor.lastresult, cursor.validation))
+
+    private def _replay_step_deferral_c(session: F.Session, cursor: Cursor, core: ActionCall.Core,
+      question: Option[ContinuationIdentity] = None, work: Option[ContinuationIdentity] = None): Consequence[WalkStep] = for {
+      applied <- Deferral.replayC(session, cursor.from, cursor.controller, d, core, question, work)
+      documents = applied.saved.target.captured.documents
+      policy <- P.retainedPolicyC(cursor.documentpolicy.filter(_ => documents.nonEmpty),
+        applied.controller.plan, d.candidatePaths)
+      issues <- GoalPhaseFixIssues.transferStepScopeC(cursor.issues, applied.controller.plan.repository, applied.saved.dispositions)
+      accepted = _deferral_acceptance(cursor.lastresult, cursor.validation)
+      retained = applied.saved.dispositions.filter(_.transfer.accepted.nonEmpty).flatMap { recorded =>
+        val step = recorded.transfer.scope.step
+        accepted.get(step).map(step -> _)
+      }
+      result <- _next_cursor_c(cursor.copy(from = applied.record, controller = applied.controller, documents = documents,
+        documentpolicy = policy, progress = cursor.progress.filter(_ => documents.nonEmpty),
+        candidate = None, validation = None, decisioncontext = None, lastresult = None, issues = issues,
+        nativeProgramRepair = None, programRepairSource = None, nativeReview = None, strategicAttempt = None,
+        phaseStrategy = None, stepStrategy = None, inspectionSource = None, recordingCandidate = None,
+        diagnosticTool = None, compileRepairOrigin = None, candidateObservation = None,
+        stepDeferrals = cursor.stepDeferrals ++ applied.saved.dispositions,
+        stepDeferralReviewEvidence = cursor.stepDeferralReviewEvidence ++ retained))
+    } yield result
+
+    private def _deferral_acceptance(result: Option[(S.Request, ContinuationResult[S.Result])],
+      validation: Option[GoalPhaseNativeValidation.Saved]): Map[String, Deferral.Accepted] =
+      (for {
+        checked <- validation.filter(_.payload.outcome.contains("passed"))
+        pair <- result
+        (request, reply) = pair
+        step <- request.stepIdentity if request.kind == "ReviewStep" && request.candidate.contains(checked.payload.candidate) &&
+          step == checked.payload.step
+        material <- request.review
+        report <- reply.result.value.acceptance
+      } yield step -> Deferral.Accepted(checked.payload.candidate,
+        report.conditions.filter(_.status == "satisfied").map(condition =>
+          GoalPhaseStepDisposition.Acceptance(condition.identity, reply.resultReference)),
+        material.changedPaths, material.diff)).toMap
 
     private def _structural_replan_source_c(source: F.Session, core: ActionCall.Core): Consequence[Replan.Source] = for {
       initial <- _initial_cursor_c(source)
@@ -3597,6 +3743,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence.unit else F.invalid("historical phase dependency binding was removed or changed")
       following <- GoalPhaseNativeHistory.nextC(source.current, cursor.from)
       located <- following match {
+        case Some(entry) if entry.causation.value.startsWith(Deferral.activationCause) =>
+          _replay_step_deferral_c(source, cursor, core)
         case Some(entry) if HistoryReview.cause == entry.causation.value => for {
           retained <- HistoryReview.retainedC(source, cursor.from, core)
           (next, review) = retained
@@ -4112,7 +4260,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .getOrElse(F.invalid("suspended history entry has no suspension boundary"))
           recording <- N.requiredC
           human <- H.requiredC
-          result <- if ((boundary.completion.value: String) == (recording.metadata.completionContract.identity: String)) {
+          following <- GoalPhaseNativeHistory.nextC(source.current, pending)
+          result <- if ((boundary.completion.value: String) == (human.metadata.completionContract.identity: String) &&
+              following.exists(_.causation.value.startsWith(Deferral.activationCause))) {
+            _replay_step_deferral_c(source, cursor.copy(from = pending), core,
+              Some(ContinuationIdentity(boundary.continuationIdentity.value)))
+          } else if ((boundary.completion.value: String) == (recording.metadata.completionContract.identity: String)) {
             val recordingsource = _recording_source(source, cursor)
             if (soughtrecording.contains(N.identity(recordingsource)))
               _recording_port.issuedC(recordingsource, core).map(_ => LocatedRecording(recordingsource, cursor.projectedpaths): Located)
@@ -4365,14 +4518,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             prepared <- _retained_work_c(source, issuecursor, pending, core)
             identity = ContinuationIdentity(boundary.continuationIdentity.value)
             following <- GoalPhaseNativeHistory.nextC(source.current, pending)
+            deferral = following.exists(_.causation.value.startsWith(Deferral.activationCause))
             structural = following.exists(_.causation.value == Replan.cause + identity.value)
             consumed = following.exists(_.causation.value == GoalPhaseConsumedReviewRecovery.cause + identity.value)
             evidence = following.exists(_.causation.value == GoalPhaseReviewEvidenceRecovery.cause + identity.value)
-            canonical <- if (structural || consumed || evidence) Consequence.success(None) else for {
+            canonical <- if (deferral || structural || consumed || evidence) Consequence.success(None) else for {
               adapter <- source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec, CanonicalSource.codec)
               selected <- adapter.loadRetainedC(identity, source.current.identity)(using core.executionContext)
             } yield selected
-            result <- if (evidence) for {
+            result <- if (deferral)
+              _replay_step_deferral_c(source, issuecursor.copy(from = pending), core, work = Some(identity))
+            else if (evidence) for {
               original <- _review_evidence_source_c(prepared)
               _ <- _unused_review_evidence_c(prepared.usedReviewFollowups)
               saved <- GoalPhaseReviewEvidenceRecovery.retainedC(original, core)
@@ -5623,6 +5779,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }(_worktree_invocation_settled)
 
     private def _advance_session_guarded_c(source: F.Session, core: ActionCall.Core,
+      retryProviderAt: Option[InstanceRevision]):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      _advance_step_deferral_c(source, core).flatMap(_.fold(
+        _advance_unmodified_session_c(source, core, retryProviderAt))(Consequence.success))
+
+    private def _advance_unmodified_session_c(source: F.Session, core: ActionCall.Core,
       retryProviderAt: Option[InstanceRevision]):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
         _ <- if (source.current.lifecycle == Lifecycle.Completed) Consequence.unit
@@ -7037,7 +7199,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       direct <- if (finalPending.isEmpty) ProgramRepair.retainedDirectC(source, core, progress)
         else Consequence.success(None)
       tracked = progress.copy(application = application, direct = direct)
-      result <- if (retainedGroup.claude.values.exists(_.value.outcome.forall(_.status == "uncertain")))
+      activated <- if (_file_repair_broker_closed(attempt.record, tracked))
+        GoalPhaseNativeHistory.nextC(source.current, attempt.record).map(_.exists(_.causation.value.startsWith(Deferral.activationCause)))
+      else Consequence.success(false)
+      result <- if (activated)
+        _replay_step_deferral_c(source, cursor.copy(from = attempt.record, nativeProgramRepair = Some(tracked)), core)
+      else if (retainedGroup.claude.values.exists(_.value.outcome.forall(_.status == "uncertain")))
         _paused_c(source, cursor.copy(from = progress.attempt.record, nativeProgramRepair = Some(tracked)),
           "Claude group execution is unconfirmed; no alternate effect was started.")
         else if (claude.exists(_.value.outcome.forall(value => !Set("completed", "skipped")(value.status) && !_claude_repair_fallback(value.status))))
@@ -10048,6 +10215,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _purpose(semantic, failure, review) + guidance.getOrElse("")
     }
 
+    private def _step_deferral_summary(cursor: Cursor): String = {
+      val transfers = cursor.stepDeferrals.map { recorded =>
+        val transfer = recorded.transfer
+        s"${transfer.scope.step} (${recorded.kind}): ${transfer.deferred.mkString(", ")} → " +
+          s"${transfer.destination.identity}@${transfer.destination.revision}"
+      }
+      if (transfers.isEmpty) ""
+      else transfers.mkString("\nStep obligations transferred outside this Phase acceptance scope:\n", "\n", "\n")
+    }
+
     private def _step_evidence_notice(cursor: Cursor, kind: String): String = {
       val evidence = if (kind == "ReviewPhase") {
         val pending = cursor.issues.toVector.flatMap(_.issues).filter(GoalPhaseFixIssues.unresolved).map(_.identity).toSet
@@ -10057,8 +10234,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               "@" + reference.revision + ": " + rationale + ")")
         }
       } else Vector.empty
-      if (evidence.isEmpty) "" else evidence.mkString(
+      val deferrals = if (kind == "ReviewPhase") _step_deferral_summary(cursor) else ""
+      val retained = if (kind != "ReviewPhase" || cursor.stepDeferralReviewEvidence.isEmpty) ""
+      else cursor.stepDeferralReviewEvidence.map { case (step, evidence) =>
+        s"Previously reviewed source retained by the partial deferral of ${step} (tree ${evidence.candidate.tree})\n" +
+          evidence.changedPaths.mkString(", ") + "\n" + evidence.diff
+      }.mkString("\n", "\n", "\n")
+      val gaps = if (evidence.isEmpty) "" else evidence.mkString(
         "\nEvaluate unverified evidence carried from accepted Steps. Each issue remains open until evaluated or separately deferred by the Phase acceptance policy:\n", "\n", "\n")
+      deferrals + retained + gaps
     }
 
     private def _issued_purpose_matches(input: S.Request, cursor: Cursor, semantic: O.Semantic,

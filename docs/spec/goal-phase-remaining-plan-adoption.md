@@ -1,5 +1,37 @@
 # Explicit adoption of a remaining Plan
 
+## Deferring Step obligations
+
+Use `sm-workflow.goal-phase-step-deferral.v1` with the existing description,
+independent evidence preparation and adoption operations. The proposal selects
+a revised Plan and identifies each original Step, its transferred conditions,
+the destination and rationale, the applicable acceptance evidence and the
+references to retained drafts. The recorded disposition is `Deferred` when no
+condition has accepted evidence and `PartiallyDeferred` when some conditions
+have accepted evidence. Remaining conditions that still need verification stay
+open under the revised Plan.
+When a Step remains, the revised purpose, check and checklist selections
+must reflect its open obligations. A condition still required by the shared
+Step acceptance policy cannot be transferred while it applies to that Step.
+
+When a partially deferred Step leaves the plan, the revised plan can name the
+exact retained source files in its Phase repair inventory. This also makes
+those files eligible for Phase repair. Activation requires the independently
+reviewed tree and admits only the named committed changes from that Step.
+
+Adoption records the direction against the original Plan revision, including
+while an issued operation remains unresolved. The old execution outcome and
+its original history are retained. An ordinary Advance admits the revised
+candidate only after a settled writer boundary and Git isolation are confirmed.
+If a writer is still unresolved, Advance reports the obstruction and preserves
+the recorded disposition. An observed WorkOrder termination or nonexecution
+can be supplied through the same evidence path before the exact old suspension
+is superseded.
+
+After activation the same Session selects its first remaining Step. If none
+remains, ordinary whole-Phase validation and independent review still apply.
+Phase review receives the recorded Step dispositions and transfer destinations.
+
 ## Current Step files after a Review Decision
 
 An independently admitted current `ReviewStep` may leave several findings

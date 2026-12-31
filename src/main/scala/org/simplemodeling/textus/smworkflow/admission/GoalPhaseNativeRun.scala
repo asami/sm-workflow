@@ -172,7 +172,7 @@ private[smworkflow] object GoalPhaseNativeRun {
           value.participantIdentity == selected.participantIdentity => Consequence.success(value)
       case _ => invalid("Start has no independently selected complete plan")
     }
-    _ <- O.validatePlanC(admitted.plan)
+    _ <- O.validatePlanC(admitted.plan, allowEmptySteps = false)
     _ <- if (admitted.plan.repairLimit <= GoalPhaseRuntimeRepairControl.ceiling) Consequence.unit
       else invalid("new native Starts require selected repair allowance at most 10")
     plan <- GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, admitted.plan)

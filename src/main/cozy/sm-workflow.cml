@@ -4345,6 +4345,16 @@ on = ordered-plan-selected
 ##### TRANSITION
 
 to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
+to = Implementation
 on = protected-history-review-adopted
 
 ##### TRANSITION
@@ -4411,6 +4421,16 @@ on = implementation-decision-needed
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = InspectCandidate
 on = repair-policy-adopted
 
@@ -4465,6 +4485,16 @@ to = Validation
 on = candidate-observed
 
 #### Validation
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4570,6 +4600,16 @@ on = checks-repair-required
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = Triage
 on = repair-policy-adopted
 
@@ -4609,6 +4649,16 @@ to = Review
 on = triage-escalated
 
 #### Review
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4664,6 +4714,16 @@ on = review-followup-validation
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = Validation
 on = toolchain-validation-retry
 
@@ -4713,6 +4773,16 @@ to = Decision
 on = repair-decision-needed
 
 #### Closing
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4770,6 +4840,16 @@ to = PhaseInspection
 on = last-step-closed
 
 #### PhaseInspection
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4832,6 +4912,16 @@ to = PhaseValidation
 on = phase-candidate-observed
 
 #### PhaseValidation
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4902,6 +4992,16 @@ on = validation-repair-adopted
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = PhaseReview
 on = repair-policy-adopted
 
@@ -4951,6 +5051,16 @@ to = Decision
 on = phase-review-decision-needed
 
 #### PhaseClosing
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -5018,6 +5128,16 @@ to = Closed
 on = phase-repository-closed
 
 #### Decision
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 

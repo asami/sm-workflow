@@ -168,6 +168,18 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
     Vector("test"), repairLimit = 2)
   override protected def goal_selected_paths(goal: ThreeWorkflowRuntimeParameters.Goal): Vector[Vector[String]] =
     _plan.steps.map(_.ownedPaths)
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+    val fresh = !Files.exists(root.resolve("repository/build.sbt"))
+    super._prepare_sbt_build_(root, scenario)
+    if (fresh && root.getFileName.toString.startsWith("failed-step-deferral-")) {
+      val product = root.resolve("repository/src/test/scala/ProductCheck.scala")
+      val checked = Files.readString(product).replace(
+        "assert(java.nio.file.Files.readString",
+        "assert(!java.nio.file.Files.exists(root.resolve(\"step-1.txt\")), \"selected Step failed\")\n" +
+          "    assert(java.nio.file.Files.readString")
+      Files.writeString(product, checked)
+    }
+  }
   private def _host(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = ThreeWorkflowNormalHostFixture.definition(root)
     original.copy(goal = original.goal.copy(input = _input, candidatePaths = _paths,
@@ -175,7 +187,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         GoalPhaseNativeClosure.StepProgram(step.identity, index + 1)
       })))
   }
-  private def _episode(root: Path, initialize: Boolean = false)(task: Episode => Unit): Unit =
+  private def _episode(root: Path, initialize: Boolean = false, plan: O.Plan = _plan)(task: Episode => Unit): Unit =
     _with_runtime_(root, "Goal", Some(_host(root)), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
       if (initialize) prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
@@ -183,7 +195,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(_input),
           selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField -> take(ProfileSelectionJsonV1.encodeStorageC(selection))))
         _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
-          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId, selection.participantIdentity, _plan)))))
+          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId, selection.participantIdentity, plan)))))
       } yield ())
       task(new Episode(root, owner, component, actor, prepare))
     }
@@ -228,17 +240,20 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
       saved.get
     }
     def submit(work: WorkflowInteraction[S.Request, Nothing], outcome: String = "completed",
-      proposal: Option[R.Proposal] = None, displayed: Option[V.GoalPhaseAdvanceResult] = None): ContinuationResult[S.Result] = {
+      proposal: Option[R.Proposal] = None, displayed: Option[V.GoalPhaseAdvanceResult] = None,
+      acceptance: Option[GoalPhaseAcceptanceBoundary.Report] = None): ContinuationResult[S.Result] = {
       val order = _request(work)
       val reference = ContextReference("spec-cbd12-" + _business(work).kind, order.expectedRevision.value)
-      val value = S.Result(outcome, "SPECIFICATION-OWNED semantic response", Vector.empty, planRevision = proposal)
+      val value = S.Result(outcome, "SPECIFICATION-OWNED semantic response", Vector.empty, planRevision = proposal,
+        acceptance = acceptance)
       val evidence = ExecutionEvidence(Vector(reference), Some(if (_business(work).kind.startsWith("Review")) "spec-reviewer" else "participant"))
       val result = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision, order.context.snapshot,
         TypedValue(S.resultCodec.typeIdentity, value), reference, Vector.empty, evidence)
       displayed.foreach(display => prepare(call => for {
         prepared <- NativeReviewPreparation.goalC(display.work.get.review.get.reviewContext.get,
           V.GoalPhaseWorkResult(outcome, value.summary, Vector.empty, None, None, None, None, None, None, None, None,
-            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None),
+            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+            .copy(acceptance = GoalPhaseAcceptanceBoundary.publicReport(acceptance)),
           V.WorkflowArtifactReference(reference.identity, reference.revision),
           V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, reference.revision)), evidence.workerIdentity, None, None),
           "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
@@ -272,6 +287,346 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
           "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
         _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
       } yield ())
+  }
+
+  private[admission] def qualifyStepDeferral(): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
+      .toAbsolutePath), "episode-").toRealPath()
+    var session = ""
+    var pending = Option.empty[InstanceRecord]
+    val nextPlan = _plan.copy(revision = "step-deferral-2",
+      steps = Vector(_plan.steps(1).copy(dependencies = Vector.empty), _plan.steps(2)))
+    _episode(root, initialize = true) { episode =>
+      session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      episode.advance(session)
+      val original = _business(episode.work(session))
+      val rationale = "SPECIFICATION-OWNED future scope proposal"
+      val questionPlan = _plan.copy(revision = "question-2", steps = _plan.steps.map(step =>
+        step.copy(purpose = step.purpose + " with the proposed refinement")))
+      episode.submit(episode.work(session), "decision-needed", Some(R.Proposal("step-deferral-question", "1", rationale, questionPlan)))
+      episode.advance(session).kind shouldBe "Human"
+      pending = Some(episode.current(session))
+
+      val scope = GoalPhaseStepDisposition.Scope(ContextReference(_plan.identity, _plan.revision), "step-1",
+        Vector("step-purpose", "test"))
+      val transfer = GoalPhaseStepDisposition.Transfer(scope, ContextReference("follow-up", "1"),
+        "Move the first Step's unresolved work", Vector.empty, scope.conditions, Vector.empty, Vector.empty)
+      val raw = GoalPhaseStepDeferral.Proposal(GoalPhaseStepDeferral.schemaVersion,
+        R.Proposal("step-deferral", "1", "SPECIFICATION-OWNED scope transfer", nextPlan), None, None, Vector(transfer))
+      val public = GoalPhaseNativeMetadata.record(raw.asJson)
+      val description = episode.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
+      val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
+        "SPECIFICATION-OWNED authorization of full deferral", V.WorkflowArtifactReference("spec-deferral-directive", "1"))
+      val properties = List(Property("input", input.toRecord(), None))
+      episode.call(GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).isSuccess shouldBe false
+      episode.remaining(description, input)
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties)
+        .outcome shouldBe "recorded-awaiting-continuation"
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties)
+        .outcome shouldBe "already-recorded"
+      take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe
+        take(WorkflowInstanceRecordJsonV1.encodeC(pending.get))
+      original.completed shouldBe Vector.empty
+    }
+    _episode(root) { episode =>
+      val activation = episode.advance(session)
+      activation.sessionId shouldBe session
+      activation.kind shouldBe "Wait"
+      activation.message should include ("Step deferral activated")
+      val adopted = episode.current(session)
+      adopted.suspension shouldBe None
+      adopted.history.dropRight(1) shouldBe pending.get.history
+      _checks(root) shouldBe 0
+    }
+    _episode(root) { episode =>
+      val output = episode.advance(session)
+      output.sessionId shouldBe session
+      val work = _business(episode.work(session))
+      work.stepIdentity shouldBe Some("step-2")
+      work.selectedPlan.copy(effectiveAcceptance = None) shouldBe nextPlan
+      work.completed shouldBe Vector.empty
+      _checks(root) shouldBe 0
+    }
+  }
+
+  private[admission] def qualifyIssuedWorkDeferral(): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
+      .toAbsolutePath), "issued-work-").toRealPath()
+    var session = ""
+    var issued = Option.empty[WorkflowInteraction[S.Request, Nothing]]
+    var pending = Option.empty[InstanceRecord]
+    val scope = GoalPhaseStepDisposition.Scope(ContextReference(_plan.identity, _plan.revision), "step-1",
+      Vector("step-purpose", "test"))
+    val transfer = GoalPhaseStepDisposition.Transfer(scope, ContextReference("follow-up", "1"),
+      "Move the first Step without adopting its WorkOrder result", Vector.empty, scope.conditions, Vector.empty, Vector.empty)
+    val nextPlan = _plan.copy(revision = "deferral-work-2",
+      steps = Vector(_plan.steps(1).copy(dependencies = Vector.empty), _plan.steps(2)))
+    val proposal = GoalPhaseStepDeferral.Proposal(GoalPhaseStepDeferral.schemaVersion,
+      R.Proposal("defer-issued-work", "1", "SPECIFICATION-OWNED scope transfer", nextPlan), None, None, Vector(transfer))
+
+    def _adopt(episode: Episode, raw: GoalPhaseStepDeferral.Proposal, directive: String,
+      observations: Vector[V.WorkflowArtifactReference]): String = {
+      val public = GoalPhaseNativeMetadata.record(raw.asJson)
+      val description = episode.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
+      val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
+        "SPECIFICATION-OWNED direction for the exact selected scope", V.WorkflowArtifactReference(directive, "1"))
+      episode.remaining(description, input, observations)
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation,
+        List(Property("input", input.toRecord(), None))).outcome
+    }
+
+    _episode(root, initialize = true) { episode =>
+      session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      episode.advance(session)
+      issued = Some(episode.work(session))
+      pending = Some(episode.current(session))
+      _adopt(episode, proposal, "spec-work-deferral", Vector.empty) shouldBe "recorded-awaiting-continuation"
+      val held = episode.advance(session)
+      held.kind shouldBe "Wait"
+      held.message should include ("no confirmed writer termination or nonexecution")
+      episode.current(session).revision shouldBe pending.get.revision
+    }
+    _episode(root) { episode =>
+      val order = _request(issued.get)
+      val work = ContextReference(order.continuationId.value, pending.get.revision.value.toString)
+      val observation = ContextReference("fixture-workorder-never-launched", "1")
+      val proof = GoalPhaseStepDeferral.WriterObservation(work, "fixture-editor", observation, "not-started")
+      val crossed = GoalPhaseNativeMetadata.record(proposal.copy(writerObservation =
+        Some(proof.copy(work = ContextReference("another-work", work.revision)))).asJson)
+      episode.call(GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, crossed).toRecord(), None))).isSuccess shouldBe false
+      _adopt(episode, proposal.copy(writerObservation = Some(proof)), "spec-writer-observation",
+        Vector(V.WorkflowArtifactReference(observation.identity, observation.revision))) shouldBe "writer-observation-recorded"
+      episode.current(session).revision shouldBe pending.get.revision
+    }
+    _episode(root) { episode =>
+      episode.advance(session).message should include ("Step deferral activated")
+      val current = episode.current(session)
+      current.history.dropRight(1) shouldBe pending.get.history
+      current.suspension shouldBe None
+      val order = _request(issued.get)
+      val lateReference = ContextReference("fixture-late-answer", "1")
+      val late = ContinuationResult(issued.get.handle, order.runId, order.continuationId, order.expectedRevision,
+        order.context.snapshot, TypedValue(S.resultCodec.typeIdentity, S.Result("completed", "Late draft", Vector.empty)),
+        lateReference, Vector.empty, ExecutionEvidence(Vector(lateReference), Some("participant")))
+      episode.call("submitGoalPhaseWorkResult", take(NativeWorkflowOperationInputFixture.submissionC(late))).isSuccess shouldBe false
+      episode.current(session).history shouldBe current.history
+      episode.advance(session).sessionId shouldBe session
+      _business(episode.work(session)).stepIdentity shouldBe Some("step-2")
+      _checks(root) shouldBe 0
+    }
+  }
+
+  private[admission] def qualifyPhaseOnlyDeferral(failedFirstStep: Boolean = false): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
+      .toAbsolutePath), if (failedFirstStep) "failed-step-deferral-" else "phase-only-").toRealPath()
+    var session = ""
+    val nextPlan = _plan.copy(revision = "phase-only-2", steps = Vector.empty)
+    val destination = ContextReference("follow-up", "2")
+    val transfers = _plan.steps.map { step =>
+      val scope = GoalPhaseStepDisposition.Scope(ContextReference(_plan.identity, _plan.revision),
+        step.identity, Vector("step-purpose", "test"))
+      GoalPhaseStepDisposition.Transfer(scope, destination, "Move the unstarted obligations",
+        Vector.empty, scope.conditions, Vector.empty, Vector.empty)
+    }
+    _episode(root, initialize = true) { episode =>
+      session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      val writer = if (!failedFirstStep) None else {
+        episode.advance(session)
+        Files.writeString(root.resolve("repository").resolve(_paths.head), "Source of the fixture failure\n")
+        episode.submit(episode.work(session))
+        val failure = episode.advance(session)
+        _checks(root) shouldBe 1
+        if (failure.kind == "Request") {
+          val work = _request(episode.work(session))
+          work.input.get.value.kind shouldBe "RepairStep"
+          val observation = ContextReference("fixture-repair-never-launched", "1")
+          Some(GoalPhaseStepDeferral.WriterObservation(
+            ContextReference(work.continuationId.value, work.expectedRevision.value.toString),
+            "fixture-editor", observation, "not-started"))
+        } else {
+          failure.kind shouldBe "Human"
+          None
+        }
+      }
+      val proposal = GoalPhaseStepDeferral.Proposal(GoalPhaseStepDeferral.schemaVersion,
+        R.Proposal("defer-all-steps", "1", "SPECIFICATION-OWNED scope transfer", nextPlan), None, None, transfers, writer)
+      val retained = GoalPhaseNativeMetadata.record(proposal.copy(revision =
+        proposal.revision.copy(plan = nextPlan.copy(steps = _plan.steps))).asJson)
+      episode.call(GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, retained).toRecord(), None))).isSuccess shouldBe false
+      val retainedCheck = GoalPhaseNativeMetadata.record(proposal.copy(
+        revision = proposal.revision.copy(plan = nextPlan.copy(steps = _plan.steps.take(1))),
+        transfers = transfers.updated(0, transfers.head.copy(deferred = Vector("test"), open = Vector("step-purpose")))).asJson)
+      episode.call(GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, retainedCheck).toRecord(), None))).isSuccess shouldBe false
+      val public = GoalPhaseNativeMetadata.record(proposal.asJson)
+      val description = episode.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
+      val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
+        "SPECIFICATION-OWNED authorization of the Phase-only plan", V.WorkflowArtifactReference("spec-phase-only", "1"))
+      episode.remaining(description, input, writer.toVector.map(value =>
+        V.WorkflowArtifactReference(value.observation.identity, value.observation.revision)))
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation,
+        List(Property("input", input.toRecord(), None))).outcome shouldBe "recorded-awaiting-continuation"
+      if (failedFirstStep) take(_run_setup_command_(Vector("-C", root.resolve("repository").toString,
+        "restore", "--source=HEAD", "--staged", "--worktree", "--", _paths.head)))
+      Files.writeString(root.resolve("repository").resolve(_paths.last), "Independent unselected draft\n")
+      episode.advance(session).message should include ("Step deferral activated")
+      _checks(root) shouldBe (if (failedFirstStep) 1 else 0)
+    }
+    _episode(root) { episode =>
+      val reviewDisplay = episode.advance(session)
+      reviewDisplay.sessionId shouldBe session
+      val work = episode.work(session)
+      val issued = _request(work)
+      val review = issued.input.get.value
+      review.kind shouldBe "ReviewPhase"
+      review.selectedPlan.copy(effectiveAcceptance = None) shouldBe nextPlan
+      review.completed shouldBe Vector.empty
+      Files.readString(root.resolve("repository").resolve(_paths.last)) shouldBe "Independent unselected draft\n"
+      _checks(root) shouldBe (if (failedFirstStep) 2 else 1)
+      issued.context.summary should include ("follow-up@2")
+      _plan.steps.foreach(step => issued.context.summary should include (step.identity + " (Deferred)"))
+      if (failedFirstStep) {
+        val state = review.issues.get
+        val issue = state.issues.find(i => i.step == "step-1" && i.sourceIdentity.contains("test:test")).get
+        issue.status shouldBe "DEFERRED"
+        state.history.filter(_.issueIdentity == issue.identity).map(_.status) shouldBe Vector("OPEN", "DEFERRED")
+        episode.submit(work, "accept", displayed = Some(reviewDisplay))
+      }
+    }
+  }
+
+  private[admission] def qualifyFutureStepDeferral(): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
+      .toAbsolutePath), "future-step-").toRealPath()
+    _episode(root, initialize = true) { episode =>
+      val session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      episode.advance(session)
+      Files.writeString(root.resolve("repository").resolve(_paths.head), "Already validated content\n")
+      episode.submit(episode.work(session))
+      val review = episode.advance(session)
+      val issued = episode.work(session)
+      _business(issued).kind shouldBe "ReviewStep"
+      _checks(root) shouldBe 1
+      val scope = GoalPhaseStepDisposition.Scope(ContextReference(_plan.identity, _plan.revision),
+        _plan.steps(1).identity, Vector("step-purpose", "test"))
+      val transfer = GoalPhaseStepDisposition.Transfer(scope, ContextReference("follow-up", "3"),
+        "Move one future Step", Vector.empty, scope.conditions, Vector.empty, Vector.empty)
+      val nextPlan = _plan.copy(revision = "future-step-2", steps = Vector(_plan.steps.head,
+        _plan.steps.last.copy(dependencies = Vector(_plan.steps.head.identity))))
+      val proposal = GoalPhaseStepDeferral.Proposal(GoalPhaseStepDeferral.schemaVersion,
+        R.Proposal("defer-future-step", "1", "SPECIFICATION-OWNED future Step deferral", nextPlan),
+        None, None, Vector(transfer))
+      val public = GoalPhaseNativeMetadata.record(proposal.asJson)
+      val description = episode.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
+      val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
+        "SPECIFICATION-OWNED authorization to defer a later Step", V.WorkflowArtifactReference("spec-future-step", "1"))
+      episode.remaining(description, input)
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation,
+        List(Property("input", input.toRecord(), None))).outcome shouldBe "recorded-awaiting-continuation"
+      val current = episode.current(session)
+      episode.advance(session).sessionId shouldBe session
+      episode.current(session).revision shouldBe current.revision
+      _request(episode.work(session)).continuationId shouldBe _request(issued).continuationId
+      _checks(root) shouldBe 1
+      episode.submit(issued, "accept", displayed = Some(review))
+      episode.authority(session, episode.advance(session))
+      episode.advance(session).message should include ("Step deferral activated")
+      episode.advance(session).sessionId shouldBe session
+      val next = _business(episode.work(session))
+      next.stepIdentity shouldBe Some("step-3")
+      next.completed.map(_.step) shouldBe Vector("step-1")
+      _checks(root) shouldBe 1
+    }
+  }
+
+  private[admission] def qualifyPartialStepDeferral(): Unit = {
+    import GoalPhaseAcceptanceBoundary as A
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
+      .toAbsolutePath), "partial-step-").toRealPath()
+    val file = _paths.head
+    val repository = root.resolve("repository")
+    val selected = _plan.copy(steps = _plan.steps.take(2), acceptance = Some(A.Adoption("Verify both behaviors",
+      Vector(A.Condition("accepted-behavior", "step", true, "Retain accepted source"),
+        A.Condition("pending-behavior", "step", true, "Exercise a separate follow-up behavior")))))
+    val observations = Vector(A.Observation("accepted-behavior", "satisfied", "Read the actual selected source"),
+      A.Observation("pending-behavior", "satisfied", "Implementation claims the pending behavior"))
+    val reviewed = A.Report(observations.updated(1, observations(1).copy(status = "not-evaluated",
+      detail = "Independent review did not verify the separate behavior")), Vector.empty)
+    var session = ""
+    var acceptedTree = ""
+    _episode(root, initialize = true, plan = selected) { episode =>
+      session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      episode.advance(session)
+      Files.writeString(repository.resolve(file), "The accepted source change\n")
+      episode.submit(episode.work(session), acceptance = Some(A.Report(observations, Vector.empty)))
+      val review = episode.advance(session)
+      val order = episode.work(session)
+      acceptedTree = _business(order).candidate.get.tree
+      val result = episode.submit(order, "decision-needed", displayed = Some(review), acceptance = Some(reviewed))
+      episode.advance(session).kind shouldBe "Human"
+      val scope = GoalPhaseStepDisposition.Scope(ContextReference(selected.identity, selected.revision),
+        selected.steps.head.identity, Vector("step-purpose", "accepted-behavior", "pending-behavior", "test"))
+      val transfer = GoalPhaseStepDisposition.Transfer(scope, ContextReference("follow-up", "4"),
+        "Retain one reviewed behavior and transfer the other obligations",
+        Vector(GoalPhaseStepDisposition.Acceptance("accepted-behavior", result.resultReference)),
+        Vector("step-purpose", "pending-behavior", "test"), Vector.empty, Vector.empty)
+      val nextPlan = selected.copy(revision = "partial-step-2",
+        steps = Vector(selected.steps(1).copy(dependencies = Vector.empty)), phaseRepairInventory = Vector(file))
+      val proposal = GoalPhaseStepDeferral.Proposal(GoalPhaseStepDeferral.schemaVersion,
+        R.Proposal("defer-partial-step", "1", "SPECIFICATION-OWNED partial deferral", nextPlan),
+        None, None, Vector(transfer))
+      def describeWithRetainedStep(purpose: String, deferred: Vector[String], open: Vector[String]): Boolean = {
+        val retained = selected.copy(revision = nextPlan.revision,
+          steps = selected.steps.updated(0, selected.steps.head.copy(purpose = purpose)))
+        val candidate = proposal.copy(revision = proposal.revision.copy(plan = retained),
+          transfers = Vector(transfer.copy(deferred = deferred, open = open)))
+        episode.call(GoalPhaseRemainingPlanAdoption.describeOperation,
+          List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session,
+            GoalPhaseNativeMetadata.record(candidate.asJson)).toRecord(), None))).isSuccess
+      }
+      describeWithRetainedStep(selected.steps.head.purpose,
+        Vector("step-purpose"), Vector("pending-behavior", "test")) shouldBe false
+      describeWithRetainedStep("Verify the retained part of the Step",
+        Vector("step-purpose", "pending-behavior"), Vector("test")) shouldBe false
+      describeWithRetainedStep("Verify the retained part of the Step",
+        Vector("step-purpose"), Vector("pending-behavior", "test")) shouldBe true
+      val public = GoalPhaseNativeMetadata.record(proposal.asJson)
+      val description = episode.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
+        List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
+      val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
+        "SPECIFICATION-OWNED direction for one retained accepted source path", V.WorkflowArtifactReference("spec-partial", "1"))
+      episode.remaining(description, input, Vector(V.WorkflowArtifactReference(result.resultReference.identity, result.resultReference.revision)))
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation,
+        List(Property("input", input.toRecord(), None))).outcome shouldBe "recorded-awaiting-continuation"
+      take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture", "-c",
+        "user.email=fixture@example.invalid", "commit", "-m", "Retain the reviewed fixture source")))
+      episode.advance(session).message should include ("PartiallyDeferred")
+    }
+    _episode(root, plan = selected) { episode =>
+      episode.advance(session)
+      _business(episode.work(session)).stepIdentity shouldBe Some("step-2")
+      Files.writeString(repository.resolve(_paths(1)), "Following Step content\n")
+      val fullAcceptance = Some(A.Report(observations, Vector.empty))
+      episode.submit(episode.work(session), acceptance = fullAcceptance)
+      val stepReview = episode.advance(session)
+      episode.submit(episode.work(session), "accept", displayed = Some(stepReview), acceptance = fullAcceptance)
+      episode.authority(session, episode.advance(session))
+      episode.advance(session)
+      val request = _request(episode.work(session))
+      val review = request.input.get.value
+      review.kind shouldBe "ReviewPhase"
+      review.selectedPlan.phaseRepairInventory shouldBe Vector(file)
+      review.completed.map(_.step) shouldBe Vector("step-2")
+      request.context.summary should include (acceptedTree)
+      request.context.summary should include ("+The accepted source change")
+      _checks(root) shouldBe 3
+    }
   }
 
   /** Two distinct public continuations share the accepted-result-before-Human reproducer. */
