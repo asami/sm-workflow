@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-19 (Asia/Tokyo)
-Schedule: after [Phase 15](phase-15.md), before [Phase 14](phase-14.md).
+Schedule: after [Phase 15](phase-15.md), before [Phase 40.1](phase-40.1.md).
 Checklist: [Phase 39 acceptance](phase-39-checklist.md)
 
 ## Goal

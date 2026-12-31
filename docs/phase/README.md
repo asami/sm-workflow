@@ -41,18 +41,16 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
 | 6–17 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, bounded AI inputs, and convergence | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [37](phase-37.md) (automatic Session reconstruction and recovery) → [36](phase-36.md) (reliable local and free AI for review and repair, including former Phase 35) → [23](phase-23.md) (strategic convergence) |
-| 18–22 | Routine development operations, publication, investigation, and shared work | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [39](phase-39.md) (project release publication) → [14](phase-14.md) (investigation) → [40](phase-40.md) (shared routine-work intake and delivery) |
-| 23–29 | Chat delegation, AI and runtime stabilization, instruction reuse, output contracts, and Scala lint | [38](phase-38.md) (runtime-managed chat delegation) → [25.6](phase-25.6.md) (AI processing stabilization, with [31](phase-31.md) (generated output schemas) provisionally beside it) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [29](phase-29.md) (Scala lint quality) |
-| 30–33 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| 18–20 | Lint and frequent development work | [28.3](phase-28.3.md) (Scala equality diagnostics) → [40](phase-40.md) (Session lifecycle and local commits) → [21](phase-21.md) (recursive repository catch-up) |
+| 21–24 | Structured output, AI tuning and investigation | [31](phase-31.md) (generated schemas, conditional on Cozy Phase 95) → [25.6](phase-25.6.md) (AI stabilization) → [25.5](phase-25.5.md) (repair strategies and instruction reuse) → [14](phase-14.md) (investigation) |
+| 25–30 | Workspace, publication, plan intake, delegation and quality | [15](phase-15.md) → [39](phase-39.md) → [40.1](phase-40.1.md) → [38](phase-38.md) → [22](phase-22.md) → [29](phase-29.md) |
+| 31–34 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
-Current scheduling update — 2026-12-25: AI cost reduction comes first. After
-[Phase 37](phase-37.md), closed on 2026-12-25 at `aca6d58b`, and [Phase 36](phase-36.md), closed on
-2026-12-29 at `bd92a1b0`, the order is [Phase 23](phase-23.md) → [Phase 21](phase-21.md) → [Phase 15](phase-15.md) →
-[Phase 39](phase-39.md) → [Phase 14](phase-14.md) → [Phase 40](phase-40.md) →
-[Phase 38](phase-38.md) → [Phase 25.6](phase-25.6.md) → [Phase 25.5](phase-25.5.md) →
-[Phase 22](phase-22.md) → [Phase 28.3](phase-28.3.md) → [Phase 29](phase-29.md).
-[Phase 31](phase-31.md) has a provisional slot near Phase 25.6 until Cozy
-Phase 95 is delivered. Later Phases keep their order. [Phase 35](phase-35.md)
+Current scheduling update — 2026-12-31. Phase 37 closed on 2026-12-25 at
+`aca6d58b` and Phase 36 on 2026-12-29 at `bd92a1b0`. After Phase 23, follow
+the table above. Phase 40 closes independently before Phase 21. Phase 40.1
+owns plan intake and checklist updates after Phase 39. Target Phase 31
+immediately after Phase 21, subject to Cozy Phase 95 delivery. Later Phases keep their order. [Phase 35](phase-35.md)
 is merged into Phase 36, which closed with adopted reviews and compiler-error repairs on the
 local LLM and the free OpenAI allowance, and failed-test repairs on the free allowance only. Tuning continues in ordinary operation. Phase 36 covers work
 within one chat. Phase 38 qualifies the same routes for delegated work, and
@@ -130,8 +128,7 @@ before Phase 25.6. The content-review choice reuses applicable reviews from the
 Session. Explicit restart can accept disclosed gaps in the old Session’s
 history. Phase 40 uses [Phase 37](phase-37.md) evidence to start a new
 Session at the earliest unverified prerequisite.
-[P40-05](phase-40.md#p40-05--start-goalphase-from-ordinary-development-plans)
-also lets `sm-goal-phase` interpret existing development plans without
+[Phase 40.1](phase-40.1.md) lets `sm-goal-phase` interpret existing development plans without
 rewriting them. The runtime validates and retains the execution Plan.
 Checklists and HOCON, YAML or JSON execution settings are optional.
 

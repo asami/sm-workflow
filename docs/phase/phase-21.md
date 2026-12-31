@@ -18,8 +18,7 @@ accounting. The original plan was introduced by
 
 The six original P13-01–06 requirements are retained below as P21-01–06,
 respectively. This is restoration of planned work, not implementation,
-qualification or a change to an active Plan. Phase 21 has no selected delivery
-slot and does not change the roadmap's existing execution priority. Preserve
+qualification or a change to an active Plan. The [current roadmap](README.md) schedules Phase 21 after Phase 40 and before Phase 31. Preserve
 existing Goals, Sessions, accepted work, histories, repair counts and successful
 checks. [Phase 20](phase-20.md) retains the AI-consumption summary plan;
 recursive catch-up is allocated to Phase 21 so both plans remain available.
