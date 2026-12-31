@@ -1716,3 +1716,42 @@ Markdown tables in response progress when the terminal completed response carrie
 structured metrics. The tables use those same counts and preserve unknown values and
 coverage; they are a presentation projection and never alter the response or route.
 The full native response remains available for details and omitted rows.
+
+### Returning unfinished Step work
+
+A worker should continue while it can finish its issued work. When it must hand
+off safely within the same scope, an ordinary GoalPhase `ImplementStep` or
+`RepairStep` may return this result through the existing projection and Submit
+commands.
+
+```json
+{
+  "outcome": "partial",
+  "summary": "Implementation has a usable initial edit.",
+  "findings": [],
+  "partialProgress": {
+    "done": ["Added the existing selection to the input reader."],
+    "remaining": ["Complete validation of the input shape in the reader."],
+    "changedPaths": ["src/main/scala/example/Selection.scala"],
+    "reason": "Handing off before the assigned implementation is complete."
+  }
+}
+```
+
+The caller supplies `partialWorkReference` from the issued continuation and its
+expected revision. The standard adapter adds it during projection. For delegated
+work, attach the actual RETURNED dispatch snapshot with
+`submission_with_caller_route` and preserve the complete returned progress body.
+The worker returns the bounded body inline. The adapter can stage that exact body
+as a result Resource for Submit. Old returns
+cannot complete the newer assignment. After response loss, use ordinary Advance
+and retained work readback to collect the current state. The runtime checks the
+scoped worktree and keeps the result against the issued WorkOrder. Ordinary Advance can issue a fresh generation for the same Step with
+the retained `partialResume` result reference and progress. Continue from the
+actual current files. Repeated handoffs with unchanged observed edits remain at
+Wait. Its output directs the caller to make or restore a genuine in-scope edit,
+then call Advance once. A partial return leaves the repair allowance, adopted Plan, successful
+checks and failure history intact. Validation and independent review begin only
+through the existing completed-result progression. Pending runtime-owned checks
+do not call for a decision. Use `decision-needed` for a genuine requirement,
+authority or scope decision. Historical decisions keep their original meaning.

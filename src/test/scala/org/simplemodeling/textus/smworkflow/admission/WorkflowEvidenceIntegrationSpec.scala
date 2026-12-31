@@ -67,7 +67,7 @@ final class WorkflowEvidenceIntegrationSpec extends AnyWordSpec with Matchers wi
       val review = V.GoalPhaseNativeReviewContext(Vector(_order), diff, Vector(_check), None,
         Vector.empty, Vector.empty, Vector.empty, None, None)
       val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, _snapshot, Vector.empty,
-        Some(_snapshot), Some(_binding.checksReceipt), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None)
+        Some(_snapshot), Some(_binding.checksReceipt), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None, None)
       val operation = GoalPhaseNativeRun.completionOperation.operation
       val instructions = "Apply the plan. " + GoalPhaseApiReview.stepReviewPurpose(focused = false) + "Review stays read-only."
       val context = V.WorkflowIssuedWorkContext("review", "schema",

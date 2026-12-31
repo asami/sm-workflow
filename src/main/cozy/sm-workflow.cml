@@ -10049,6 +10049,8 @@ GoalPhaseCompletionPolicyAdoptionResult
 
 Consume outcome, summary and findings for the actual pending implementation/repair/review work, plus genuine result/artifact reference and only consumed evidence. Return committed accepted/outcome/message data for chat, not another Request. Submit never calls Advance or claims unexecuted checks, Step/Phase release or remote effects.
 
+Current ImplementStep and RepairStep can return outcome partial with empty findings and the typed partialProgress extension. Its fields are done and remaining (bounded lists of work descriptions, with remaining nonempty), changedPaths (literal owned worktree paths) and reason (a concise handoff reason). Supply partialWorkReference with the exact issued continuation identity and expected revision on partial Submit. A partial result cannot carry a Plan or scope proposal, decisions, findings, acceptance observations or validation claims. A separate ordinary Advance may issue the same Step and work kind with fresh generation and a partialResume view referring to the retained result and progress. The owning runtime observes source progress. Unchanged repeated handoffs remain at Wait. Partial intake never changes repair counts or starts validation, review or closure.
+
 Supply exactly one of result or resultResource. resultResource carries the complete selected result JSON through the executing Workflow artifact acquisition policy and unchanged owning result decoder. Resource transport grants no evidence, acceptance or following-effect authority.
 
 ##### TYPE
@@ -10069,6 +10071,7 @@ GoalPhaseWorkResult
 | result | GoalPhaseWorkResult | ? |
 | resultResource | string | ? |
 | callerRouteObservation | org.goldenport.record.Record | ? |
+| partialWorkReference | WorkflowArtifactReference | ? |
 | resultReference | WorkflowArtifactReference | 1 |
 | completionFacts | WorkflowArtifactReference | * |
 | executionEvidence | WorkflowExecutionEvidence | ? |
@@ -12549,6 +12552,7 @@ GoalPhaseWorkSubmissionResult
 | operatingProfile | org.goldenport.record.Record | ? |
 | publicationFailure | org.goldenport.record.Record | ? |
 | repairToolEvidence | org.goldenport.record.Record | ? |
+| partialResume | org.goldenport.record.Record | ? |
 
 ## GoalPhaseHumanQuestion
 

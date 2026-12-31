@@ -105,7 +105,7 @@ ROUTING_STATE_LIMIT = 16 * 1024 * 1024
 REPAIR_EVENT_SCHEMA = "sm-workflow.repair-execution-event.v1"
 AI_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.ai-opportunity-event.v1"
 CODEX_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.codex-opportunity-event.v1"
-CODEX_OPPORTUNITY_OUTCOMES = ("accept", "completed", "repair", "decision-needed", "returned")
+CODEX_OPPORTUNITY_OUTCOMES = ("accept", "completed", "repair", "partial", "decision-needed", "returned")
 AI_OPPORTUNITY_WORKFLOWS = {
     "GoalPhaseWorkResult": "goal-phase",
     "DelegateTaskWorkResult": "delegate-task",
@@ -202,6 +202,8 @@ def native_field(value, name):
         "workResource": "work_resource",
         "resultResource": "result_resource",
         "issuedWorkContext": "issued_work_context",
+        "continuationId": "continuation_id",
+        "expectedRevision": "expected_revision",
         "nextSelection": "next_selection",
         "completionEvidence": "completion_evidence",
         "retainedWork": "retained_work",
@@ -730,13 +732,33 @@ def issued_repository_conflict_route(options, task_fd):
     return issued_repository_route(options, task_fd, "submit-repository-conflict")
 
 
+def add_partial_work_reference(pairs, request, status):
+    if status != "partial":
+        return
+    issued = native_field(request, "issuedWorkContext")
+    require(native_field(request, "resultType") == "GoalPhaseWorkResult" and isinstance(issued, dict),
+            "partial requires its actual issued GoalPhase context")
+    identity = native_field(issued, "continuationId")
+    revision = native_field(issued, "expectedRevision")
+    require(nonblank(identity) and nonblank(revision),
+            "partial requires the issued continuation and expected revision")
+    flag = "--partialWorkReference"
+    reference = {"identity": identity, "revision": revision}
+    if flag in pairs[::2]:
+        require(json_object(pairs[pairs.index(flag) + 1]) == reference,
+                "partial work reference differs from the issued WorkOrder")
+    else:
+        pairs.extend([flag, json.dumps(reference)])
+
+
 def submission_pairs(options, session_id, split=False, resource_result=False, issued_request=None, work_resource=None):
     """Forward supplied opaque values under the existing metadata contract."""
     _text, submission = read_object(explicit_path(options["submission"]))
     required = {"resultReference"} if resource_result else {"result"} if split else {"result", "resultReference"}
     transports = {"result", "resultResource"} if resource_result else set()
     require(required <= submission.keys()
-            and submission.keys() <= required | transports | {"completionFacts", "executionEvidence", "callerRouteObservation"},
+            and submission.keys() <= required | transports | {"completionFacts", "executionEvidence", "callerRouteObservation",
+                                                                  "partialWorkReference"},
             "invalid submission call metadata")
     if resource_result:
         require(("result" in submission) != ("resultResource" in submission),
@@ -764,11 +786,19 @@ def submission_pairs(options, session_id, split=False, resource_result=False, is
             submission["result"] = adapter.project_result(issued_request, submission["result"], work_resource)
         except ValueError as error:
             raise CallerError(str(error)) from error
+    if "partialWorkReference" in submission:
+        require(resource_result and isinstance(issued_request, dict) and
+                native_field(issued_request, "resultType") == "GoalPhaseWorkResult"
+                and isinstance(submission["partialWorkReference"], dict),
+                "partialWorkReference requires issued GoalPhase work")
     pairs = ["--sessionId", session_id]
-    for name in ("result", "resultResource", "resultReference", "completionFacts", "executionEvidence", "callerRouteObservation"):
+    for name in ("result", "resultResource", "resultReference", "completionFacts", "executionEvidence",
+                 "callerRouteObservation", "partialWorkReference"):
         if name in submission:
             value = submission[name] if name == "resultResource" else json.dumps(submission[name], ensure_ascii=False, allow_nan=False)
             pairs.extend(["--" + name, value])
+    if isinstance(issued_request, dict) and isinstance(submission.get("result"), dict):
+        add_partial_work_reference(pairs, issued_request, submission["result"].get("outcome"))
     return pairs
 
 
@@ -2237,6 +2267,10 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
         with new_file(material_fd, "public-result.json") as stream:
             stream.write(projected_json.encode("utf-8"))
         command[index + 1] = (material_dir / "public-result.json").as_uri()
+        if projection.get("status") == "partial":
+            pairs = command[2:]
+            add_partial_work_reference(pairs, request, projection["status"])
+            command[2:] = pairs
         require(route_record(task_fd) == {"family": family, "sessionId": outer_id}, "task routing changed after projection")
     return True
 

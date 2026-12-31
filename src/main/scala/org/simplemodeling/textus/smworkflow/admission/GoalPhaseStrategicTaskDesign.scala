@@ -22,15 +22,17 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     goal: String, candidate: Option[Candidate], evidenceReferences: Vector[String],
     checks: Vector[String], capabilities: Option[Vector[String]],
     taskSpecification: Option[TaskSpecification] = None, takeOverReason: Option[String] = None,
-    application: Option[GoalPhaseStepStrategy.Application] = None)
+    application: Option[GoalPhaseStepStrategy.Application] = None,
+    partialResume: Option[GoalPhasePartialWork.Resume] = None,
+    partialBaseline: Option[GoalPhasePartialWork.Observation] = None)
   object IssuedContext {
     given Encoder[IssuedContext] = deriveEncoder[IssuedContext].mapJson(_.mapObject(_.filter {
-      case ("step" | "candidate" | "capabilities" | "taskSpecification" | "takeOverReason" | "application", value) => !value.isNull
+      case ("step" | "candidate" | "capabilities" | "taskSpecification" | "takeOverReason" | "application" | "partialResume" | "partialBaseline", value) => !value.isNull
       case _ => true
     }))
     private val decoder: Decoder[IssuedContext] = deriveDecoder
     given Decoder[IssuedContext] = Decoder.instance { cursor =>
-      if (Vector("step", "candidate", "capabilities", "taskSpecification", "takeOverReason", "application").exists(k => cursor.downField(k).focus.exists(_.isNull)))
+      if (Vector("step", "candidate", "capabilities", "taskSpecification", "takeOverReason", "application", "partialResume", "partialBaseline").exists(k => cursor.downField(k).focus.exists(_.isNull)))
         Left(DecodingFailure("Optional issued strategy facts must be absent or valid", cursor.history))
       else decoder.tryDecode(cursor).flatMap(value =>
         if (issuedValid(value)) Right(value)
@@ -52,7 +54,8 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
         val result = IssuedContext(request.instanceIdentity, request.sourceRevision, request.generation,
           request.kind, request.stepIdentity, request.selectedPlan.identity, request.selectedPlan.revision,
           request.purpose, candidate, request.checksReceipt.toVector, selected, None,
-          application = request.strategyContext.flatMap(_.application))
+          application = request.strategyContext.flatMap(_.application),
+          partialResume = request.partialResume, partialBaseline = request.partialBaseline)
         Option.when(issuedValid(result))(result)
       }
     }

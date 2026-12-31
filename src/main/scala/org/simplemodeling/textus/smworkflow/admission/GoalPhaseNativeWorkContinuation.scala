@@ -24,6 +24,7 @@ import org.goldenport.protocol.spec as spec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import GoalPhaseNativeRun as F
 import GoalPhaseNativeWork as S
+import GoalPhasePartialWork as Partial
 import GoalPhaseOrderedProgression as O
 import GoalPhaseDocumentSource as D
 import GoalPhaseDocumentProgress as P
@@ -4684,7 +4685,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                               validation.payload.selected.exists(c => c.identity == r.identity && c.dependency.isEmpty))
                           }
                         }))
-                    clear = !keepterminal && !keepreviewsource && !providerStop && (state.stage == O.Stage.InspectCandidate || state.stage == O.Stage.Repair ||
+                    partial = value.completion.result.result.value.outcome == Partial.outcome
+                    clear = !partial && !keepterminal && !keepreviewsource && !providerStop && (state.stage == O.Stage.InspectCandidate || state.stage == O.Stage.Repair ||
                       (prepared.input.kind == "RepairStep" && state.stage == O.Stage.PhaseInspection))
                     _ <- if (prepared.input.kind == "ReviewStep" && prepared.input.stepIdentity.isEmpty)
                       F.invalid("issued Step review has no Step identity") else Consequence.unit
@@ -4708,11 +4710,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       sourcehistoryfailedrepair = if (prepared.input.kind == "RepairStep" &&
                         value.completion.result.result.value.outcome == "completed") None else cursor.sourcehistoryfailedrepair,
                       initialPhaseRepair = if (prepared.input.kind == "ReviewPhase") None else cursor.initialPhaseRepair,
-                      phaseInventory = if (!providerStop && prepared.input.kind == "RepairStep" && state.stage != O.Stage.Decision) None else cursor.phaseInventory,
+                      phaseInventory = if (!partial && !providerStop && prepared.input.kind == "RepairStep" && state.stage != O.Stage.Decision) None else cursor.phaseInventory,
                       lastresult = Some(prepared.input -> value.completion.result),
                       strategicAttempt = None,
-                      decisioncontext = if (providerStop) cursor.decisioncontext else None,
-                      validationRepair = if (!providerStop && prepared.input.kind == "ImplementStep") None else cursor.validationRepair,
+                      decisioncontext = if (partial || providerStop) cursor.decisioncontext else None,
+                      validationRepair = if (!partial && !providerStop && prepared.input.kind == "ImplementStep") None else cursor.validationRepair,
                       issues = issues, findings = findings, priorReviews = priorreviews,
                       reviewFollowupActions = cursor.reviewFollowupActions ++ (for {
                         action <- Option.when(prepared.input.kind == "ReviewStep")(
@@ -4729,7 +4731,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         .flatMap { case (step, candidate, validation) =>
                           _compile_repair_origin(step.identity, candidate, validation, _repair_route(_owned_program_repair(prepared)))
                         },
-                      programRepairSource = if (prepared.input.kind == "ReviewStep" && state.stage == O.Stage.Repair)
+                      programRepairSource = if (partial) cursor.programRepairSource
+                        else if (prepared.input.kind == "ReviewStep" && state.stage == O.Stage.Repair)
                         prepared.candidate.zip(cursor.validation) else None,
                       diagnoses = IncrementalSbtDiagnosisRepair.append(cursor.diagnoses, prepared.input,
                         value.completion.result.result.value, value.completion.result.resultReference),
@@ -5631,6 +5634,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } }
       _ <- if (java.util.Objects.equals(input.instanceIdentity, source.current.identity.value) && input.sourceRevision == cursor.from.revision.value.toString &&
           input.kind == semantic.key.kind.toString && input.stepIdentity == semantic.key.step && input.generation == semantic.key.generation &&
+          input.partialResume.map(_.copy(baseline = None)) == _partial_context(cursor, input.kind).flatMap { case (_, result) =>
+            result.result.value.partialProgress.map(Partial.Resume(result.resultReference, _))
+          } &&
           input.originalBase == semantic.originalBase && input.completed == semantic.completed &&
           _issued_purpose_matches(input, cursor, semantic, checkfailure, context) &&
           input.candidate == _issued_candidate(cursor, semantic) && input.checksReceipt == semantic.checksReceipt &&
@@ -5712,6 +5718,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       case "RepairStep" if cursor.phaseInventory.nonEmpty =>
         Consequence.success(cursor.phaseInventory.flatMap(_.actualRequest.review))
+      case "RepairStep" if _partial_context(cursor, kind).nonEmpty =>
+        Consequence.success(_partial_context(cursor, kind).flatMap(_._1.review))
       case "RepairStep" if _current_primary_repair_cause(cursor).nonEmpty => Consequence.success(None)
       case "RepairStep" if _source_history_failure_provenance(cursor).nonEmpty => Consequence.success(None)
       case "RepairStep" if _step_test_report_provenance(cursor).nonEmpty => Consequence.success(None)
@@ -5736,7 +5744,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
 
     private def _check_failure_context_c(cursor: Cursor, kind: String): Consequence[Option[S.CheckFailureContext]] =
-      if (kind == "RepairStep" && cursor.phaseInventory.nonEmpty)
+      if (_partial_context(cursor, kind).nonEmpty)
+        Consequence.success(_partial_context(cursor, kind).flatMap(_._1.checkFailure))
+      else if (kind == "RepairStep" && cursor.phaseInventory.nonEmpty)
         cursor.phaseInventory.get.actualRequest.checkFailure.map(value => Consequence.success(Some(value)))
           .getOrElse(F.invalid("Phase inventory receipt lost its genuine checked failure context"))
       else if (kind == "RepairStep" && _step_test_report_provenance(cursor).nonEmpty)
@@ -5760,7 +5770,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
 
     private def _publication_failure_context_c(cursor: Cursor, kind: String): Consequence[Option[S.PublicationFailureContext]] =
-      _active_primary_repair(cursor).fold(Consequence.success(Option.empty[S.PublicationFailureContext]))(saved =>
+      if (_partial_context(cursor, kind).nonEmpty)
+        Consequence.success(_partial_context(cursor, kind).flatMap(_._1.publicationFailure))
+      else _active_primary_repair(cursor).fold(Consequence.success(Option.empty[S.PublicationFailureContext]))(saved =>
         if (A.canonicalCauseAt(saved, cursor.dependencySourceDirection, cursor.controller))
           A.canonicalWorkContextC(saved, cursor.dependencySourceDirection, cursor.controller, kind)
         else A.workContextC(saved.fact, saved.reference, cursor.controller, kind))
@@ -6101,13 +6113,44 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case _ => _dispatch_c(source, cursor, core)
     }
 
+    private def _partial_context(cursor: Cursor, kind: String): Option[(S.Request, ContinuationResult[S.Result])] =
+      cursor.lastresult.filter { case (request, submitted) =>
+        submitted.result.value.outcome == Partial.outcome && request.kind == kind &&
+          request.selectedPlan == cursor.controller.plan && request.generation < Long.MaxValue &&
+          cursor.controller.generation == request.generation + 1L &&
+          cursor.controller.next.isInstanceOf[O.Semantic] &&
+          cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(step => request.stepIdentity.contains(step.identity))
+      }
+
+    private def _advance_partial_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
+      prior: S.Request, result: ContinuationResult[S.Result]): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      result.result.value.partialObservation match {
+        case None => F.invalid("Partial completion lost its native source observation")
+        case Some(saved) =>
+          Partial.observeC(d, core, cursor.controller, prior).flatMap { observed =>
+            if (saved.progressing) {
+              if (observed != saved.copy(progressing = false)) F.invalid("Partial worktree differs from the saved handoff")
+              else _semantic_frontier_c(source, cursor, core)
+            } else if (observed.head != saved.head)
+              F.invalid("Partial worktree HEAD changed while the handoff was waiting")
+            else if (!Partial.advanced(Some(saved), observed))
+              _wait_cursor_c(cursor, "Partial work is retained without verified source progress. " +
+                "To continue, make or restore the remaining authorized changes in the selected Step worktree, then call Advance once.")
+            else _semantic_frontier_c(source, cursor, core, partialbaseline = Some(observed))
+          }
+      }
+
     private def _dispatch_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       (if (cursor.dependencyChain.historicalPhase.nonEmpty ||
           Set(O.Stage.Review, O.Stage.PhaseReview, O.Stage.Closing, O.Stage.PhaseClosing)(cursor.controller.stage))
         _dependency_freshness_c(cursor, core) else Consequence.unit).flatMap { _ =>
-        if (_strategy_frontier(cursor)) _advance_strategy_c(source, cursor, core)
-        else _dispatch_ready_c(source, cursor, core)
+        val kind = if (cursor.controller.stage == O.Stage.Repair) "RepairStep" else "ImplementStep"
+        _partial_context(cursor, kind) match {
+          case Some((prior, result)) => _advance_partial_c(source, cursor, core, prior, result)
+          case None if _strategy_frontier(cursor) => _advance_strategy_c(source, cursor, core)
+          case None => _dispatch_ready_c(source, cursor, core)
+        }
       }
 
     private def _dispatch_ready_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
@@ -8119,7 +8162,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield plan.copy(input = input, work = plan.work.copy(current = order))
 
     private def _semantic_frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
-      fallbackreason: Option[String] = None):
+      fallbackreason: Option[String] = None, partialbaseline: Option[Partial.Observation] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       for {
         _ <- cursor.dependencySourceDirection.filter(_.target.canonicalOrigin.nonEmpty)
@@ -8146,8 +8189,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         context <- _review_context_c(cursor, semantic.key.kind.toString)
         checkfailure <- _check_failure_context_c(cursor, semantic.key.kind.toString)
         publicationfailure <- _publication_failure_context_c(cursor, semantic.key.kind.toString)
-        initial <- _request(source, cursor, semantic, context, checkfailure, publicationfailure)
-        route <- if (_repair_planning(cursor, initial.kind).nonEmpty ||
+        drafted <- _request(source, cursor, semantic, context, checkfailure, publicationfailure)
+        initial = drafted.withPartialResume(drafted.partialResume.map(_.copy(baseline = partialbaseline)))
+        route <- if (initial.partialResume.nonEmpty || _repair_planning(cursor, initial.kind).nonEmpty ||
             cursor.nativeReview.nonEmpty || cursor.consumedProviderReview.nonEmpty || cursor.nativeProgramRepair.exists(_.complete) ||
             cursor.nativeProgramRepair.exists(progress => IncludedAttempt.repairPreparationNotDispatched(progress.attempt)) ||
             (initial.providerDecline.nonEmpty && cursor.strategicAttempt.isEmpty)) Consequence.success(Right(initial))
@@ -9953,9 +9997,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _request(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       context: Option[GoalPhaseNativeReview.Context], checkfailure: Option[S.CheckFailureContext],
       publicationfailure: Option[S.PublicationFailureContext], legacystrategicinput: Boolean = false): Consequence[S.Request] = {
+      val prior = _partial_context(cursor, semantic.key.kind.toString)
       val request = S.Request(source.current.identity.value, cursor.from.revision.value.toString, semantic.key.kind.toString,
         semantic.key.step, semantic.key.generation,
-        _reverted_purpose(cursor, semantic, _issued_purpose(cursor, semantic, checkfailure, context, legacy = legacystrategicinput)),
+        prior.fold(_reverted_purpose(cursor, semantic,
+          _issued_purpose(cursor, semantic, checkfailure, context, legacy = legacystrategicinput)))(_._1.purpose),
         semantic.selectedPlan,
         semantic.originalBase, semantic.completed, _issued_candidate(cursor, semantic), semantic.checksReceipt,
         semantic.repairDirective, context, cursor.decisioncontext, cursor.documents, checkfailure, cursor.issues,
@@ -9973,7 +10019,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         application <- if (legacystrategicinput) Consequence.success(None) else _application_c(cursor, request)
         captured <- GoalPhaseStrategicTaskDesign.captureIssued(request).map(Consequence.success)
           .getOrElse(F.invalid("New work cannot capture its typed strategy context"))
-        bound = request.copy(strategyContext = Some(captured.copy(application = application)))
+        bound = request.copy(strategyContext = Some(captured.copy(application = application))).withPartialResume(
+          prior.flatMap { case (_, result) => result.result.value.partialProgress.map(Partial.Resume(result.resultReference, _)) })
         _ <- if (GoalPhaseStrategicTaskDesign.issuedMatches(bound)) Consequence.unit
           else F.invalid("New work lost its applicable adopted strategy")
       } yield bound
@@ -10300,7 +10347,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _issued_purpose_matches(input: S.Request, cursor: Cursor, semantic: O.Semantic,
       failure: Option[S.CheckFailureContext], review: Option[GoalPhaseNativeReview.Context]): Boolean = {
       val purpose = _reverted_purpose(cursor, semantic, _issued_purpose(cursor, semantic, failure, review))
-      java.util.Objects.equals(input.purpose, purpose) ||
+      _partial_context(cursor, input.kind).exists(_._1.purpose == input.purpose) ||
+        java.util.Objects.equals(input.purpose, purpose) ||
         (input.strategyContext.flatMap(_.application).isEmpty && java.util.Objects.equals(input.purpose,
           _reverted_purpose(cursor, semantic, _issued_purpose(cursor, semantic, failure, review, legacy = true))))
     }
@@ -10529,7 +10577,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           !withfallback.input.operatingProfile.flatMap(_.dispatchDecision).exists(WorkflowAiDispatch.roleResolved))
         _caller_local_decision_c(withfallback, core)
       else Consequence.success(withfallback)
-      durable <- _durable_work_c(observed)
+      baselined <- if (Partial.eligible(observed.input) && observed.input.partialResume.isEmpty &&
+          strategic.isEmpty && observed.nativeProgramRepair.isEmpty) {
+        Partial.observeC(d, core, observed.controller, observed.input) match {
+          case Consequence.Success(baseline) =>
+            val input = observed.input.withPartialBaseline(baseline)
+            NativeWorkflowOperationOutput.replaceWorkInputC(observed.work, input)
+              .map(work => observed.copy(input = input, work = work))
+          case Consequence.Failure(_) => Consequence.success(observed)
+        }
+      } else Consequence.success(observed)
+      durable <- _durable_work_c(baselined)
       _ <- issued.suspendC(intent, durable)(using core.executionContext)
       _ = observed.work.current match {
         case order: WorkflowContinuation.WorkOrder[S.Request]
@@ -10541,7 +10599,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             GoalPhaseRepairExecutionLog.CallerRoute.Codex, observed.input.operatingProfile.flatMap(_.dispatchDecision))
         case _ => ()
       }
-    } yield observed
+    } yield baselined
 
     private def _consumed_review_assignment(binding: NativeReviewAttempt.Binding, input: S.Request,
       order: WorkflowContinuation.WorkOrder[S.Request]): Boolean = {
@@ -10827,6 +10885,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _step_review_motivation(input.kind, stepreviewreason) +
         admissionreusesummary +
         stepevidencenotice +
+        (if (Partial.eligible(input)) Partial.guidance else "") +
+        input.partialResume.fold("")(resume => " Continue from the retained partial work " +
+          resume.result.identity + "@" + resume.result.revision +
+          " and inspect the current files. Use partialResume.progress for the unfinished work.") +
         (if (input.kind == "ImplementStep" && input.repairDirective.exists(_.reason.startsWith("Human-requested reconciliation: ")))
           " This is explicit human-requested reconciliation of current scoped development changes, not an independent reviewer finding. Preserve the index and every completed old stage/history effect; old unresolved observations remain UNKNOWN and termination-unconfirmed. First assess whether the current changes require different adopted requirements: if so, return decision-needed with the existing complete bounded planRevision Proposal before implementation. Otherwise reconcile within the saved Plan, checks, ownership and limits. Never execute old intent or repeat old staging/history. Ordinary follow-on candidate staging belongs only to this newly issued generation after its semantic result."
           else "") +
@@ -10914,6 +10976,45 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       GoalPhaseWorkClassification.requirementC(input.kind, input.stepIdentity, input.selectedPlan, base)
     }
 
+    private def _partial_result_c(plan: Prepared, submitted: ContinuationResult[S.Result],
+      native: WorkflowManagedCompletion[S.Result], core: ActionCall.Core): Consequence[S.Result] = {
+      val result = submitted.result.value
+      if (result.outcome != Partial.outcome) Consequence.success(result)
+      else for {
+        _ <- Partial.admitC(plan.input, result)
+        order <- _work_order_c(plan)
+        _ <- if (!order.requirement.disposition.exists(_.placement == ExecutionPlacement.Delegated) ||
+            result.callerRouteObservation.flatMap(_.codexLaunch).exists(launch =>
+              submitted.evidence.execution.exists(_.executorContextIdentity == launch.executor)))
+            Consequence.unit
+          else F.invalid("Delegated partial work requires the matching returned caller dispatch observation and executor")
+        _ <- if (result.partialObservation.isEmpty) Consequence.unit
+          else F.invalid("Public partial result cannot supply its own source observation")
+        retained <- native.loadRetainedC(submitted.continuationId)(using core.executionContext)
+        enriched <- retained match {
+          case Some(saved) =>
+            val prior = saved.completion.result.result.value
+            if (prior.copy(partialObservation = None, dependencyAdmission = None) == result &&
+                prior.partialObservation.nonEmpty) Consequence.success(prior)
+            else F.invalid("Partial replay differs from its committed result")
+          case None =>
+            Partial.observeC(d, core, plan.controller, plan.input).flatMap { actual =>
+              if (!Partial.progressValid(result, actual))
+                F.invalid("Reported partial changed paths differ from the current Step worktree")
+              else {
+                val previous = plan.input.partialResume.flatMap(resume => resume.baseline.orElse(plan.lastSemanticResult
+                  .filter(_._2.resultReference == resume.result).flatMap(_._2.result.value.partialObservation)))
+                  .orElse(plan.input.partialBaseline)
+                if (previous.exists(_.head != actual.head) || (plan.input.partialResume.nonEmpty && previous.isEmpty))
+                  F.invalid("Partial continuation no longer has its original worktree HEAD")
+                else Consequence.success(result.copy(partialObservation = Some(actual.copy(
+                  progressing = Partial.advanced(previous, actual)))))
+              }
+            }
+        }
+      } yield enriched
+    }
+
     private[GoalPhaseNativeWorkContinuation] def operationC(core: Option[ActionCall.Core], native: WorkflowManagedCompletion[S.Result],
       result: Option[ContinuationResult[NativeWorkflowResultInput.Value]] = None,
       nativeReview: Boolean = false, programResult: Option[ContinuationResult[S.Result]] = None,
@@ -10969,6 +11070,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               java.util.Objects.equals(r.identity, prior.resultIdentity) && java.util.Objects.equals(r.revision, prior.resultRevision))))
             Consequence.unit else F.invalid("Declined provider cannot complete the replacement assignment")
           admission <- _dependency_admission_c(plan, submitted.result.value)
+          enriched <- _partial_result_c(plan, submitted, native, call)
           _ <- if (submitted.result.value.outcome == "completed") admission.fold(Consequence.unit) { selected =>
             GoalPhaseNativeValidation.selectedChecksC(d, plan.input.selectedPlan, plan.input.stepIdentity)
               .flatMap(GoalPhaseNativeDependencyValidation.bindingChecksC(_, selected.binding))
@@ -10990,7 +11092,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           admittedopportunity = Option.when(GoalPhaseRepairExecutionLog.isPhaseCodexCaller(plan.work))(
             _caller_opportunity(plan, submitted.continuationId.value))
           submitted.copy(result = TypedValue(S.resultCodec.typeIdentity,
-            submitted.result.value.copy(dependencyAdmission = admission)))
+            enriched.copy(dependencyAdmission = admission)))
         }
         def encodeC(resume: ContinuationRuntime.Resume) = F.invalid("result acknowledgement requires native committed completion")
         override def encodeAfterCommitC(resume: ContinuationRuntime.Resume, submitted: ContinuationResult[S.Result],
@@ -11196,6 +11298,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     else if (_is_review(plan.input))
       GoalPhaseNativeReview.completedRequestC(plan.input, submitted.result.value, submitted.resultReference.identity,
         plan.controller, plan.reviewContext, plan.usedReviewFollowups)
+    else if (submitted.result.value.outcome == Partial.outcome) for {
+      _ <- Partial.admitC(plan.input, submitted.result.value)
+      _ <- if (submitted.result.value.partialObservation.exists(Partial.progressValid(submitted.result.value, _)))
+        Consequence.unit else F.invalid("Retained partial result has no matching native worktree observation")
+      semantic <- plan.controller.next match {
+        case value: O.Semantic if value.key.kind.toString == plan.input.kind &&
+            value.key.step == plan.input.stepIdentity && value.key.generation == plan.input.generation &&
+            value.selectedPlan == plan.input.selectedPlan => Consequence.success(value)
+        case _ => F.invalid("Partial result has no current assigned Step")
+      }
+      state <- plan.controller.acceptC(O.SemanticPartial(semantic.key))
+    } yield state
     else if (Set("declined", "blocked")(submitted.result.value.outcome)) for {
       _ <- S.admitProviderStopC(plan.input, submitted.result.value)
       state <- if (submitted.result.value.outcome == "blocked")

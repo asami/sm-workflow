@@ -323,6 +323,8 @@ private[smworkflow] object GoalPhaseFixIssues {
       "deferred issues require an accepting whole-Phase review")
     next <- if (Set("declined", "blocked")(result.outcome))
       W.admitProviderStopC(request, result).map(_ => current)
+    else if (result.outcome == GoalPhasePartialWork.outcome)
+      GoalPhasePartialWork.admitC(request, result).map(_ => current)
     else request.kind match {
       case "ImplementStep" | "TriageStep" => _check(result.issueReport.isEmpty,
         "initial implementation cannot supply an issue report").map(_ => current)

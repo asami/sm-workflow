@@ -71,7 +71,9 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       diagnosticHistory = value.diagnosticHistory.toVector.flatten.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
       operatingProfile = value.operatingProfile.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
       publicationFailure = value.publicationFailure.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
-      repairToolEvidence = value.repairToolEvidence.map(e => GoalPhaseNativeMetadata.record(e.asJson)))
+      repairToolEvidence = value.repairToolEvidence.map(e => GoalPhaseNativeMetadata.record(e.asJson)),
+      partialResume = value.partialResume.map(value =>
+        GoalPhaseNativeMetadata.record(value.asJson.mapObject(_.remove("baseline")))))
 
   def goalValidation(payload: GoalPhaseNativeValidation.Payload): V.GoalPhaseNativeValidationView = {
     val stopped = if (payload.outcome.isEmpty) payload.stopped.lastOption.filter(receipt =>

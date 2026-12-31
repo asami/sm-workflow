@@ -41,6 +41,29 @@ SPEC.loader.exec_module(CALLER)
 class NativeGoalCommandSpecification(unittest.TestCase):
     """Each leaf binds adjacent Given/When/Then to a frozen example and rule."""
 
+    def test_partial_submit_uses_the_exact_issued_work(self):
+        request = {"kind": "Request", "result_type": "GoalPhaseWorkResult",
+                   "issued_work_context": {"result_type": "GoalPhaseWorkResult",
+                                           "continuation_id": "session:ordered-implementation:40",
+                                           "expected_revision": "41"}}
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory) / "submission.json"
+            options = {"submission": str(payload)}
+            payload.write_text(json.dumps({
+                "result": {"outcome": "partial", "summary": "Handoff", "findings": [],
+                           "partialProgress": {"done": ["Edit"], "remaining": ["Finish"],
+                                               "changedPaths": ["selection.scala"], "reason": "Handoff"}},
+                "resultReference": {"identity": "reply", "revision": "1"}
+            }))
+            pairs = CALLER.submission_pairs(options, "session", resource_result=True, issued_request=request)
+        reference = {"identity": "session:ordered-implementation:40", "revision": "41"}
+        self.assertEqual(json.loads(pairs[pairs.index("--partialWorkReference") + 1]), reference)
+        CALLER.add_partial_work_reference(pairs, request, "partial")
+        self.assertEqual(pairs.count("--partialWorkReference"), 1)
+        request["issued_work_context"]["expected_revision"] = "43"
+        with self.assertRaisesRegex(CALLER.CallerError, "differs from the issued WorkOrder"):
+            CALLER.add_partial_work_reference(pairs, request, "partial")
+
     def test_compact_presentation_preserves_invocation_rows(self):
         metrics = {"phaseSession": "s", "operation": "advance", "coverage": "partial",
                    "counts": [{"identity": "work:ReviewStep", "selected": 1, "completed": None}]}

@@ -332,7 +332,7 @@ final class WorkflowEvidenceSplitSpec extends AnyWordSpec with Matchers with Giv
     val review = V.GoalPhaseNativeReviewContext(change.files.map(_._1), change.diff, Vector(check), None, Vector.empty, Vector.empty, Vector.empty, None, None)
     val snapshot = V.GoalPhaseNativeSnapshot("head", "tree")
     val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, snapshot, Vector.empty,
-      Some(snapshot), Some(_binding.checksReceipt), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None)
+      Some(snapshot), Some(_binding.checksReceipt), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None, None)
     val operation = GoalPhaseNativeRun.completionOperation.operation
     val context = V.WorkflowIssuedWorkContext("review", "schema",
       Record.dataAuto("workflowIdentity" -> "GoalPhaseWorkflow", "workflowRevision" -> "1", "instanceIdentity" -> _binding.session),

@@ -292,6 +292,17 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
       _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
     } yield ())
+    def exportRetainedReference(display: V.GoalPhaseAdvanceResult): Unit =
+      prepare(call => for {
+        context <- display.issuedWorkContext.map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Installed qualification requires its issued work context"))
+        reference <- WorkflowRetainedWork.confirmedC(context, call.core)
+        text <- reference.toRecord().toJsonStringC
+      } yield {
+        Files.writeString(root.resolve("partial-work-reference.json"), text + "\n")
+        ()
+      })
+
     def remaining(description: V.GoalPhaseRemainingPlanDescriptionResult, input: V.GoalPhaseRemainingPlanAdoptionInput,
       observations: Vector[V.WorkflowArtifactReference] = Vector.empty): Unit =
       prepare(call => for {
@@ -300,6 +311,113 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
           "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
         _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
       } yield ())
+  }
+
+  private[admission] def qualifyPartialWork(repair: Boolean, stall: Boolean = false): Unit = {
+    val directory = Files.createDirectories(Path.of("target/sm-workflow/work/partial-step").toAbsolutePath)
+    val root = Files.createTempDirectory(directory, if (repair) "failed-step-deferral-partial-" else "partial-").toRealPath()
+    val repository = root.resolve("repository")
+    val paths = Vector(_paths.head, "partial-second.txt", "partial-third.txt")
+    val plan = _plan.copy(steps = _plan.steps.updated(0, _plan.steps.head.copy(ownedPaths = paths)))
+    var session = ""
+    var original = Option.empty[WorkflowInteraction[S.Request, Nothing]]
+    var frontier = Option.empty[InstanceRecord]
+    var submitted = List.empty[Property]
+    def input(work: WorkflowInteraction[S.Request, Nothing], changed: Vector[String]): List[Property] = {
+      val order = _request(work)
+      val ref = ContextReference("spec-partial-return", order.expectedRevision.value)
+      val payload = io.circe.Json.obj("outcome" -> "partial".asJson, "summary" -> "Retain unfinished work".asJson,
+        "findings" -> Vector.empty[String].asJson, "partialProgress" ->
+          GoalPhasePartialWork.Progress(Vector("Initial edit"), Vector("Finish behavior"), changed, "Safe handoff").asJson)
+      List(Property("sessionId", session, None), Property("result", payload.noSpaces, None),
+        Property("resultReference", V.WorkflowArtifactReference(ref.identity, ref.revision), None),
+        Property("partialWorkReference", V.WorkflowArtifactReference(order.continuationId.value, order.expectedRevision.value), None),
+        Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(
+          V.WorkflowArtifactReference(ref.identity, ref.revision)), Some("participant"), None, None), None))
+    }
+    _episode(root, initialize = true, plan = plan) { episode =>
+      session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
+      episode.advance(session).kind shouldBe "Request"
+      Files.writeString(repository.resolve(paths.head), "Initial implementation\n")
+      if (repair) {
+        episode.submit(episode.work(session))
+        episode.advance(session).kind shouldBe "Request"
+        _business(episode.work(session)).kind shouldBe "RepairStep"
+      }
+      original = Some(episode.work(session))
+      paths.zipWithIndex.foreach { case (path, i) =>
+        Files.writeString(repository.resolve(path), s"Partial work ${i + 1}\n")
+      }
+      val before = episode.current(session)
+      episode.call("submitGoalPhaseWorkResult", input(original.get, Vector("unowned.txt"))).isSuccess shouldBe false
+      episode.current(session).revision shouldBe before.revision
+      submitted = input(original.get, paths)
+      episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", submitted).accepted shouldBe true
+      frontier = Some(episode.current(session))
+      frontier.get.suspension shouldBe None
+      frontier.get.currentProgression shouldBe before.currentProgression
+      _checks(root) shouldBe (if (repair) 1 else 0)
+    }
+    _episode(root) { episode =>
+      episode.call("submitGoalPhaseWorkResult", submitted).isSuccess shouldBe false
+      episode.current(session).revision shouldBe frontier.get.revision
+      val next = episode.advance(session)
+      next.kind shouldBe "Request"
+      next.sessionId shouldBe session
+      val continued = episode.work(session)
+      val before = _business(original.get)
+      val after = _business(continued)
+      after.partialResume.get.progress.changedPaths shouldBe paths
+      next.work.get.partialResume.get.getRecord("progress").get.getString("reason") shouldBe Some("Safe handoff")
+      _request(continued).continuationId should not be _request(original.get).continuationId
+      after.generation shouldBe (before.generation + 1L)
+      after.kind shouldBe before.kind
+      after.stepIdentity shouldBe before.stepIdentity
+      after.repairProgress shouldBe before.repairProgress
+      after.selectedPlan shouldBe before.selectedPlan
+      after.originalBase shouldBe before.originalBase
+      after.checkFailure shouldBe before.checkFailure
+      after.review shouldBe before.review
+      episode.current(session).history.take(frontier.get.history.size) shouldBe frontier.get.history
+      val issued = episode.current(session).revision
+      episode.call("submitGoalPhaseWorkResult", submitted).isSuccess shouldBe false
+      episode.current(session).revision shouldBe issued
+      episode.advance(session).kind shouldBe "Request"
+      episode.current(session).revision shouldBe issued
+      paths.zipWithIndex.foreach { case (path, i) =>
+        Files.readString(repository.resolve(path)) shouldBe s"Partial work ${i + 1}\n"
+      }
+      _checks(root) shouldBe (if (repair) 1 else 0)
+      if (stall) {
+        episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", input(continued, paths)).accepted shouldBe true
+        val waiting = episode.current(session).revision
+        for (_ <- 1 to 2) {
+          val output = episode.advance(session)
+          output.kind shouldBe "Wait"
+          output.message should include ("without verified source progress")
+          episode.current(session).revision shouldBe waiting
+          _checks(root) shouldBe 0
+        }
+        Files.writeString(repository.resolve(paths.last), "Genuine additional scoped edit\n")
+        val ready = episode.advance(session)
+        ready.kind shouldBe "Request"
+        val public = take(ready.toRecord().toJsonStringC)
+        public should not include ("partialBaseline")
+        public should not include ("\"baseline\"")
+        episode.exportRetainedReference(ready)
+        val recovered = episode.work(session)
+        _business(recovered).partialResume.flatMap(_.baseline).isDefined shouldBe true
+        _business(recovered).repairProgress shouldBe before.repairProgress
+        val resumed = episode.current(session).revision
+        episode.advance(session).kind shouldBe "Request"
+        episode.current(session).revision shouldBe resumed
+      } else if (!repair) {
+        episode.submit(continued)
+        episode.advance(session).kind shouldBe "Request"
+        _business(episode.work(session)).kind shouldBe "ReviewStep"
+        _checks(root) shouldBe 1
+      }
+    }
   }
 
   private[admission] def qualifyStepDeferral(boundedGitArguments: Boolean = false): Unit = {

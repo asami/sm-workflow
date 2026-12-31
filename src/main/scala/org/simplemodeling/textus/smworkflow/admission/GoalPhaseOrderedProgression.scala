@@ -259,6 +259,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class Terminal(steps: Vector[ClosedStep], repositoryReceipt: Option[String]) extends Next
 
   sealed trait Event
+  final case class SemanticPartial(key: WorkKey) extends Event
   /** Assigned AI work only. Review is deliberately a separate host-admitted event. */
   final case class SemanticCompleted(key: WorkKey, summary: String,
     ordinaryCountExempt: Boolean = false) extends Event
@@ -1223,6 +1224,10 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Implementation, newGeneration = generation + 1, clear = true,
           newDirective = Some(RepairDirective("Human-requested reconciliation: " + direction.identity + "@" + direction.revision,
             Vector(rationale))))
+      case SemanticPartial(value) if !phaseWide && generation < Long.MaxValue &&
+          ((stage == Stage.Implementation && value == key(WorkKind.ImplementStep)) ||
+            (stage == Stage.Repair && value == key(WorkKind.RepairStep))) =>
+        success(stage, newGeneration = generation + 1)
       case SemanticCompleted(value, summary, exempt) if summary != null && summary.trim.nonEmpty &&
           ((stage == Stage.Implementation && value == key(WorkKind.ImplementStep)) ||
             (stage == Stage.Repair && value == key(WorkKind.RepairStep))) &&

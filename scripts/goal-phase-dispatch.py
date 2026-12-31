@@ -1003,6 +1003,12 @@ def caller_route_observation(state):
                 selected['codexLaunch'] = launch
         except ValueError:
             pass
+    if state.get('status') == 'RETURNED' and isinstance(state.get('semanticResult'), dict):
+        returned = state['semanticResult']
+        if returned.get('outcome') == 'partial':
+            if set(returned) != {'outcome', 'summary', 'findings', 'partialProgress'}:
+                raise ValueError('Partial caller observation requires the complete returned progress object')
+            selected['semanticResult'] = copy.deepcopy(returned)
     if 'arguments' in state:
         args = state['arguments'].get('input', {})
         selected['arguments'] = {'input': scalar_fields(args, ('attemptIdentity',))}
@@ -2284,6 +2290,8 @@ def project_result(request, value, work_resource=None):
         if context_type is not None and context_type != result_type:
             raise ValueError('Issued context result type differs from Request')
     if 'resultResource' in value:
+        if value.get('outcome') == 'partial':
+            raise ValueError('Return the complete bounded partial progress object; Submit may use a resultResource')
         if (set(value) != {'outcome', 'summary', 'resultType', 'resultResource'}
                 or result_type not in PUBLIC_RESULT_TYPES or value['resultType'] != result_type
                 or not all(isinstance(value.get(k), str) and value[k].strip() for k in ('outcome', 'summary', 'resultResource'))
@@ -2672,7 +2680,7 @@ CODEX_OPPORTUNITY_WORKFLOWS = {
 }
 CODEX_OPPORTUNITY_IDENTITY = re.compile(r'[A-Za-z0-9:_.+@#/%-]{1,512}')
 CODEX_OPPORTUNITY_SECRET = re.compile(r'(?:^|[:.@#/%+])sk-[A-Za-z0-9_-]{16,}', re.IGNORECASE)
-CODEX_OPPORTUNITY_OUTCOMES = ('accept', 'completed', 'repair', 'decision-needed')
+CODEX_OPPORTUNITY_OUTCOMES = ('accept', 'completed', 'repair', 'partial', 'decision-needed')
 
 
 def _codex_opportunity_identity(value):
