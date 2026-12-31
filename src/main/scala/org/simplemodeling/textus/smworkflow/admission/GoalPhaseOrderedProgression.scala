@@ -497,6 +497,21 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       repairObservations = repairObservations, _replan_bases = anchors,
       _accepted_step_closures = _accepted_step_closures.take(prefix))
 
+    private[admission] def activateStepDeferralC(proposed: Plan, anchor: Snapshot): Consequence[State] = for {
+      _ <- validatePlanC(proposed, allowEmptySteps = true)
+      _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
+      _ <- if (stage != Stage.Closed && closureIntent.isEmpty && releaseCommit.isEmpty && repositoryReceipt.isEmpty &&
+          cursor == completed.size && generation < Long.MaxValue && validSnapshot(anchor) &&
+          proposed.revision != plan.revision && proposed.identity == plan.identity && proposed.repository == plan.repository &&
+          proposed.phase == plan.phase && proposed.steps.take(cursor) == plan.steps.take(cursor))
+        Consequence.unit else invalid("Step deferral cannot replace committed closure or its accepted Step prefix")
+      next = if (proposed.steps.size == cursor) Stage.PhaseInspection else Stage.Implementation
+      anchors = _replan_bases.filter(_.prefix < cursor) :+ ReplanBase(cursor, anchor)
+    } yield new State(proposed, next, cursor, generation + 1, repairs, base, completed,
+      None, None, None, None, None, None, None, None,
+      ordinaryRepairs = ordinaryRepairs, repairControl = repairControl, repairObservations = repairObservations,
+      _replan_bases = anchors, _accepted_step_closures = _accepted_step_closures)
+
     private[admission] def reconstructionMovesRepairScope(proposed: Plan): Boolean = {
       val current = if (cursor == plan.steps.size) ("Release", plan.phase) else ("Step", plan.steps(cursor).identity)
       val next = if (cursor == proposed.steps.size) ("Release", proposed.phase)
@@ -1504,7 +1519,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {
-    _ <- validatePlanC(plan)
+    _ <- validatePlanC(plan, allowEmptySteps = false)
     _ <- if (plan.phaseRepairInventory.isEmpty) Consequence.unit
       else invalid("A new Plan cannot start with unadmitted Phase repair inventory")
     _ <- if (validSnapshot(initial)) Consequence.unit else invalid("native initial Git snapshot is missing")
@@ -1622,12 +1637,15 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     values.distinct == values && values.forall(value => path(value) && value.trim == value &&
       !value.exists(c => c.isControl || "*?[]{}".contains(c)))
 
-  def validatePlanC(plan: Plan): Consequence[Unit] = {
+  // Retained plans may contain only Phase work after authorized Step deferral.
+  def validatePlanC(plan: Plan): Consequence[Unit] = validatePlanC(plan, allowEmptySteps = true)
+
+  private[admission] def validatePlanC(plan: Plan, allowEmptySteps: Boolean): Consequence[Unit] = {
     if (plan == null || !Vector(plan.identity, plan.revision, plan.phase, plan.repository).forall(text) ||
         plan.allowDependencyRepair == null || plan.allowSharedCliUpdate == null ||
         plan.deliverySynchronization == null || plan.deliverySynchronization.exists(_ != "after-scoped-publication") ||
         plan.dependencyWorktreeEdge == null || !plan.dependencyWorktreeEdge.forall(ManagedDevelopment.id) ||
-        plan.steps == null || plan.steps.isEmpty || plan.steps.size > 64 || !_valid_phase_inventory(plan.phaseRepairInventory) ||
+        plan.steps == null || (!allowEmptySteps && plan.steps.isEmpty) || plan.steps.size > 64 || !_valid_phase_inventory(plan.phaseRepairInventory) ||
         !identities(plan.phaseChecks) || plan.phaseChecks.isEmpty || plan.repairLimit < 0 || plan.repairLimit > 64 ||
         plan.phaseReviewClassification == null || plan.phaseReviewClassification.exists(value =>
           value == null || value.kind != GoalPhaseWorkClassification.Kind.REVIEW || value.validateC.toOption.isEmpty))

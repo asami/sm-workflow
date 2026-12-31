@@ -161,6 +161,7 @@ private[smworkflow] object GoalPhaseFixIssues {
   private val _repair = (completedRepairDispositions :+ "BLOCKED").toSet
   private val _review = reviewDispositions.toSet
   private val _empty = State(Vector.empty, Vector.empty, None)
+  private val _step_scope_deferral = "step-scope-deferral:"
 
   def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED" && issue.status != "DEFERRED"
 
@@ -190,7 +191,25 @@ private[smworkflow] object GoalPhaseFixIssues {
           .exists(_.dependency.repository == issue.repository))) &&
       (request.kind == "ReviewPhase" || request.stepIdentity.contains(issue.step) ||
         (request.kind == "RepairStep" && request.stepIdentity.isEmpty &&
-          request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity)))
+          request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity))) &&
+      !(issue.status == "DEFERRED" && request.issues.exists(_.history.reverseIterator
+        .find(_.issueIdentity == issue.identity).exists(_.evidenceReference.startsWith(_step_scope_deferral))))
+
+  private[admission] def transferStepScopeC(previous: Option[State], repository: String,
+    dispositions: Vector[GoalPhaseStepDisposition.Recorded]): Consequence[Option[State]] =
+    previous.fold(Consequence.success(Option.empty[State])) { before =>
+      val after = dispositions.foldLeft(before) { (state, record) =>
+        val transfer = record.transfer
+        val evidence = _step_scope_deferral + record.directive.identity + "@" + record.directive.revision
+        state.issues.filter { issue =>
+          val transferredCheck = issue.source == "TEST" && issue.sourceIdentity.exists(id =>
+            id.indexOf(':') >= 0 && transfer.deferred.contains(id.substring(id.indexOf(':') + 1)))
+          issue.repository == repository && issue.step == transfer.scope.step && unresolved(issue) &&
+            (transfer.open.isEmpty && transfer.accepted.isEmpty || transferredCheck)
+        }.foldLeft(state)((result, issue) => _update(result, issue.copy(status = "DEFERRED"), evidence))
+      }
+      validateC(after).map(_ => Some(after))
+    }
 
   private def _is_review(kind: String): Boolean = kind == "ReviewStep" || kind == "ReviewPhase"
 

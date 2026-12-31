@@ -249,8 +249,11 @@ private[smworkflow] object StandardWorkflowRuntime {
     }
     current <- if (binding._1 == loaded._1) Consequence.success(settings)
       else _goal_settings_c(binding._1, target, creation, core, managed.map(_.workspace))
+    // Phase-only continuation still needs the original Step host for history replay.
+    goal = current.goal.copy(candidatePaths = binding._2,
+      stepValidation = if (binding._1.steps.isEmpty) settings.goal.stepValidation else current.goal.stepValidation)
     composition <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext,
-      current.copy(goal = current.goal.copy(candidatePaths = binding._2)))
+      current.copy(goal = goal))
     plans = new GoalPhaseNativeRun.PlanPort {
       def loadForCallC(identity: String, call: ActionCall.Core) = Consequence.success(loaded._2)
     }
@@ -313,7 +316,7 @@ private[smworkflow] object StandardWorkflowRuntime {
 
   private def _goal_remaining_proposal_c(value: org.goldenport.record.Record):
     Consequence[Option[GoalPhasePlanRevision.Proposal]] =
-    if (GoalPhaseStructuralReplan.selects(value)) Consequence.success(None)
+    if (GoalPhaseStructuralReplan.selects(value) || GoalPhaseStepDeferral.selects(value)) Consequence.success(None)
     else GoalPhasePlanRevision.fromPublicProposalC(Some(value))
 
   private def retainedGoalC(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,

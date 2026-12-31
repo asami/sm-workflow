@@ -190,6 +190,7 @@ private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: Nativ
   }
   val remainingPlanAdoption: GoalPhaseRemainingPlanAdoption.EvidencePort = new GoalPhaseRemainingPlanAdoption.EvidencePort {
     override def inventoryAuthorityC(core: ActionCall.Core, reference: ContextReference) = reader.inventoryAuthorityC(core, reference)
+    override def deferralRecordStorage = Some(reader.declaration.storeName -> reader.declaration.collection)
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json) =
       _admit_evidence_c(core, Purpose.RemainingPlanAdoption, key(reference.identity, reference.revision), binding)
   }

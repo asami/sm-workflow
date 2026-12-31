@@ -68,6 +68,16 @@ private[smworkflow] object GoalPhasePlanRevision {
       validateCapturedC, Set("documents", "revisionScope", "inventoryRevisionSource"))
   }
 
+  private[admission] val stepDeferralProposalDecoder: Decoder[Proposal] =
+    _decoder(deriveDecoder[Proposal], Set("identity", "revision", "reason", "plan"),
+      validateProposalC(_, allowEmptySteps = true))
+
+  private[admission] val stepDeferralCaptureDecoder: Decoder[Captured] = {
+    given Decoder[Proposal] = stepDeferralProposalDecoder
+    _decoder(deriveDecoder[Captured], Set("proposal", "plan"), validateCapturedC(_, allowEmptySteps = true),
+      Set("documents", "revisionScope", "inventoryRevisionSource"))
+  }
+
   def validateOptionC(value: Option[Proposal]): Consequence[Unit] =
     if (value == null) _check(false, "proposal Option is null")
     else value.fold(Consequence.unit)(validateProposalC)
@@ -123,19 +133,23 @@ private[smworkflow] object GoalPhasePlanRevision {
   def publicCaptured(value: Option[Captured]): Option[Record] =
     value.map(captured => GoalPhaseNativeMetadata.record(captured.asJson))
 
-  def validateProposalC(value: Proposal): Consequence[Unit] = for {
+  def validateProposalC(value: Proposal): Consequence[Unit] = validateProposalC(value, allowEmptySteps = false)
+
+  private[admission] def validateProposalC(value: Proposal, allowEmptySteps: Boolean): Consequence[Unit] = for {
     _ <- _check(value != null, "planRevision is invalid")
     _ <- _check(_identity(value.identity), "planRevision.identity requires a valid proposal identity")
     _ <- _check(_identity(value.revision), "planRevision.revision requires a valid proposal revision")
     _ <- _check(_reason(value.reason), "planRevision.reason requires a nonempty rationale")
-    _ <- O.validatePlanC(value.plan)
+    _ <- O.validatePlanC(value.plan, allowEmptySteps)
     _ <- _check(value.plan.effectiveAcceptance.isEmpty, "proposal must contain a raw complete Plan")
   } yield ()
 
-  def validateCapturedC(value: Captured): Consequence[Unit] = for {
+  def validateCapturedC(value: Captured): Consequence[Unit] = validateCapturedC(value, allowEmptySteps = false)
+
+  private[admission] def validateCapturedC(value: Captured, allowEmptySteps: Boolean): Consequence[Unit] = for {
     _ <- _check(value != null, "captured business input is absent")
-    _ <- validateProposalC(value.proposal)
-    _ <- O.validatePlanC(value.plan)
+    _ <- validateProposalC(value.proposal, allowEmptySteps)
+    _ <- O.validatePlanC(value.plan, allowEmptySteps)
     _ <- A.savedPlanC(value.plan)
     _ <- _check(value.revisionScope != null && value.revisionScope.forall(scope =>
       Set(remainingPurposeScope, phaseRepairInventoryScope, phaseAcceptanceDeferralScope)(scope)),

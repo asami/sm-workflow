@@ -190,6 +190,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     currentinventory: Option[CurrentInventoryTarget] = None)
   trait EvidencePort {
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json): Consequence[Unit]
+    def deferralRecordStorage: Option[(String, org.goldenport.cncf.datastore.DataStore.CollectionId)] = None
     def inventoryAuthorityC(core: ActionCall.Core, reference: ContextReference): Consequence[Option[GoalPhaseInventoryAuthority.Boundary]] =
       Consequence.success(None)
   }
@@ -220,6 +221,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
   def selectBinding(value: Json): Either[String, Json] =
     if (Option(value).exists(GoalPhaseStructuralReplan.matchesBinding))
       GoalPhaseStructuralReplan.selectBinding(value)
+    else if (Option(value).exists(GoalPhaseStepDeferral.matchesBinding))
+      GoalPhaseStepDeferral.selectBinding(value)
     else if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
       GoalPhaseRepairInventoryContinuation.selectBinding(value)
     else for {
