@@ -12,3 +12,19 @@ Plan: [Phase 28.3](phase-28.3.md).
 - [ ] P283-04: On the installed Step and merge paths, retain executed checks, diagnostic counts by rule, affected source locations, repair Requests and outcomes. Confirm zero false blockers on the reproduced valid expressions and continued detection of each positive control. Compare an actual production candidate before/after and account for residual findings. Obtain independent review before closure.
 - [ ] P283-01: Reconcile all 446 production findings in Phase 25.3 capture 335. Independently review the valid/invalid/unresolved disposition of its 241 blocked spans before scoring; retain the 24 outside-scope spans separately.
 - [ ] P283-04: Publish the [paired replay result](phase-28.3.md#phase-acceptance-on-the-phase-253-repair) with false-blocked expressions before and after, count and percentage removed, newly blocked expressions, type-resolution coverage, unresolved counts and any lost detections. Require zero confirmed false blockers after replay and detection of every confirmed invalid case and every specified invalid control at the expected site.
+
+## P283-05 — Repair data collection
+
+- [ ] Trace compiler and lint cases from validation to outcome using existing references. Include multiple diagnostics for one cause, a test-source compile failure, fixed-rule and Metals outcomes and a case completed without AI.
+- [ ] Check records for local LLM, OpenAI API, Claude Code CLI and Codex using retained or controlled examples. Resolve the actual prompt, evidence and additions per attempt. Distinguish skipped, failed, fallback and admitted attempts. Verify model, effort, tokens and elapsed time, including missing values.
+- [ ] Follow one ordinary installed repair through the applied diff and candidate change to revalidation. Confirm that an admitted edit with a failing recheck stays unresolved. Recover repair count, final disposition and all attempts without double counting after resume.
+- [ ] Confirm large inputs use readable file references, credentials are excluded and a missing observation leaves a visible gap without stopping work. Verify the records support Phase 25.6 evaluation and Phase 25.5 template tuning.
+
+## P283-06 — Operational FixCheck activation
+
+- [ ] Confirm P283-04 replay and invalid controls passed and P283-05 collection is available. Verify normal publishLocal and actual installed artifact selection. Record previous and effective master, site and project settings.
+- [ ] Step — verify an actual FixCheck execution for the current Step delta.
+- [ ] Phase close — verify an actual FixCheck execution for the cumulative Phase delta, including an earlier Step change.
+- [ ] RepositorySync — verify an actual FixCheck execution for the sync candidate delta. Confirm independent sync ignores the Phase master and Phase-owned sync honors it.
+- [ ] Compare effective rule sets and severities across the three sites for the same project. Verify scope, findings and repair decisions, excluding unrelated files. Incomplete analysis alone causes neither a blocker nor a repair and remains distinguishable from success.
+- [ ] Require all three operational execution records for closure. Report skips separately. Verify FixCheck remains enabled for Phase 40 and subsequent development.
