@@ -16,7 +16,7 @@ import Repair.given
 /** Connects one bound repair attempt to the AI Core WorkOrder operation. */
 private[admission] object GoalPhaseCoreRepair {
   final case class Dispatch(wire: Core.WorkOrderWire, entry: Core.Entry, limit: Int,
-    store: Admission.Store, current: () => Consequence[Boolean], files: Option[GoalPhaseReferencedWork.Issued] = None)
+    store: Admission.Store, current: () => Consequence[Boolean], files: Option[GoalPhaseReferencedWork.Issued] = None, candidateCheck: Option[() => Consequence[Unit]] = None)
   final case class DirectEdit(result: Json, changedPaths: Vector[String])
 
   private val _owner = "sm.workflow.repair_owner_"
@@ -71,7 +71,7 @@ private[admission] object GoalPhaseCoreRepair {
     supply: () => Consequence[String], retainRejected: Attempt.RejectionCapture)(using ExecutionContext):
     Consequence[(Attempt.Outcome, GenericOutcome)] =
     Core.executeC(runner, dispatch.wire, dispatch.entry, dispatch.limit, dispatch.store, dispatch.current, judge,
-      encode = Some(supply), files = dispatch.files).map { (response, effect) =>
+      encode = Some(supply), files = dispatch.files, candidateCheck = dispatch.candidateCheck).map { (response, effect) =>
       val outcome = dispatch.wire.request.fileScope match {
         case Some(scope) => _observe_direct(binding, scope, response, effect)
         case None => _observe(binding, dispatch.entry, response, effect, judge, retainRejected)

@@ -951,11 +951,15 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def summary(value: Attempt): String = (value.outcome match {
     case None => "Native provider review remains UNKNOWN after its retained intent."
-    case Some(outcome) if outcome.status == "uncertain" =>
+    case Some(outcome) if outcome.status == "uncertain" ||
+        (outcome.status == "terminated-failure" && _rejection_stage_of(outcome).nonEmpty) =>
       val stage = _rejection_stage_of(outcome).map(_.wire)
       val detail = stage.flatMap(_ => _rejection_detail(outcome))
       val evidence = stage.toVector.flatMap(_ => outcome.receipt.toVector.flatMap(r => WorkflowRejectedProviderRecord.diagnostics(r.facts)))
-      val summary = if (returnedResultRejection(value)) "Native provider returned an unusable review"
+      val summary = if (returnedResultRejection(value) ||
+          (outcome.status == "terminated-failure" && outcome.receipt.exists(
+            _rejected_file_receipt(answering(value.binding, outcome), _))))
+        "Native provider returned an unusable review"
         else "Native provider review remains UNKNOWN"
       summary + " (" + outcome.reason + stage.fold("")(", rejection stage=" + _) +
         detail.fold("")(", rejection reason=" + _) + evidence.map(", " + _).mkString + ")."
@@ -1186,7 +1190,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private[admission] def coreObservation(binding: Binding,
     response: org.goldenport.cncf.spi.ai.runner.AiRecordResponse, effect: Option[GoalPhaseReviewRouteAdmission.Effect],
-    expected: Expected, localContinuation: Boolean = false): Outcome = {
+    expected: Expected, localContinuation: Boolean = false,
+    retainRejected: (String, Json) => Option[String] = (_, _) => None): Outcome = {
     val metadata = response.metadata
     val status = metadata.getOrElse("ai.task.disposition", "")
     val provider = metadata.get("ai.execution.provider")
@@ -1195,7 +1200,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       metadata.get("ai.task.attempt_id").filter(_ => !binding.usesWorkOrderRouting ||
         metadata.get("ai.task.route").contains("claude-cli")).map("claude-cli" -> _)
     else _core_bounded_attempt(metadata)
-    val disposition = if (status == "needs-additional-context") "needs-evidence" else "completed"
+    val rejectedFileAnswer = metadata.get("ai.task.contract").contains(GoalPhaseCoreReview.fileWorkOrderCapability) &&
+      Set("no-usable-answer", "evaluation-failed")(status)
+    val disposition = if (rejectedFileAnswer) "failed"
+      else if (status == "needs-additional-context") "needs-evidence" else "completed"
     val effectMatches = effect.exists { value =>
       val facts = value.receipt.hcursor
       value.disposition == disposition && active.contains(value.route -> value.attempt) &&
@@ -1220,13 +1228,23 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       key -> Json.fromString(value))*))
     if (binding.usesWorkOrderRouting && !_core_wire_receipt(binding, receipt))
       return Outcome("uncertain", "provider-result-unbound")
+    def rejected(stage: ResultRejection, detail: Option[String]): Outcome =
+      _rejected_result(Some(receipt), WorkflowRejectedProviderRecord.snapshot(response.record), stage, detail, retainRejected,
+        terminal = rejectedFileAnswer)
     status match {
+      case "no-usable-answer" | "evaluation-failed" if rejectedFileAnswer && effectMatches &&
+          _rejected_file_receipt(binding, receipt) =>
+        _reading(binding, response.record, model, metadata, expected, attributable = true) match {
+          case Reading.Refused(stage, detail) => rejected(stage, detail)
+          case _ => Outcome("terminated-failure", "provider-terminal-failure", Some(receipt))
+        }
       case "api-completed" | "completed" | "needs-additional-context"
           if effectMatches && _core_receipt(binding, receipt) =>
         _reading(binding, response.record, model, metadata, expected, attributable = true) match {
           case Reading.Verdict(result) if status != "needs-additional-context" =>
             Outcome("completed", "included-provider-result", Some(receipt), Some(result))
           case Reading.Request(outcome) if status == "needs-additional-context" => outcome.copy(receipt = Some(receipt))
+          case Reading.Refused(stage, detail) => rejected(stage, detail)
           case _ => Outcome("terminated-failure", "provider-terminal-failure", Some(receipt))
         }
       case "not-started" | "unavailable" | "api-declined" if effect.isEmpty =>
@@ -1321,14 +1339,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       .filter(wire => GoalPhaseApiReview.PublicRejection.values.exists(_.wire == wire))
 
   private def _rejected_result(receipt: Option[Receipt], raw: Option[Json], stage: ResultRejection,
-    detail: Option[String], retain: (String, Json) => Option[String]): Outcome = {
+    detail: Option[String], retain: (String, Json) => Option[String], terminal: Boolean = false): Outcome = {
     val reference = raw.flatMap(value => retain(detail.getOrElse(stage.wire), value))
     val observed = receipt.map(r => r.copy(facts = r.facts.mapObject { fields =>
       val staged = fields.add(_rejection_stage, Json.fromString(stage.wire))
       val explained = detail.fold(staged)(reason => staged.add(_rejection_reason, Json.fromString(reason)))
       if (raw.isDefined) WorkflowRejectedProviderRecord.mark(explained, reference) else explained
     }))
-    Outcome("uncertain", _result_not_admitted, observed)
+    Outcome(if (terminal) "terminated-failure" else "uncertain", _result_not_admitted, observed)
   }
 
   private def _conversion_rejection(value: V.GoalPhaseApiReviewResult): Option[ConversionRejection] = value.result.flatMap { result =>
@@ -1979,6 +1997,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
             Set("api-declined", "api-failed", "api-uncertain"))
       }
       case "terminated-failure" => outcome.result.isEmpty && (outcome.reason == "provider-terminal-failure" ||
+        (_rejection_stage_of(outcome).nonEmpty && outcome.receipt.exists(_rejected_file_receipt(binding, _))) ||
         (outcome.reason == "review-context-incomplete" && outcome.receipt.exists(_completed_receipt(binding, _, None))) ||
         (Set(_no_usable_answer, _evaluation_failed, _route_preparation_failed)(outcome.reason) && outcome.receipt.exists(receipt =>
           _generic_receipt(binding, receipt) && receipt.facts.hcursor.get[String]("ai.task.disposition").contains(outcome.reason) &&
@@ -2048,11 +2067,19 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       receipt.responseIdentity.exists(_.matches("(?:resp|req)_[A-Za-z0-9_-]{1,128}")))))
   }
 
-  private def _core_receipt(binding: Binding, receipt: Receipt): Boolean = {
+  private def _rejected_file_receipt(binding: Binding, receipt: Receipt): Boolean = {
+    val fields = receipt.facts.hcursor
+    binding.origin.nonEmpty && fields.get[String]("ai.task.contract").contains(GoalPhaseCoreReview.fileWorkOrderCapability) &&
+      fields.get[String]("ai.task.disposition").toOption.exists(Set("no-usable-answer", "evaluation-failed")) &&
+      _core_receipt(binding, receipt, rejected = true)
+  }
+
+  private def _core_receipt(binding: Binding, receipt: Receipt, rejected: Boolean = false): Boolean = {
     val metadata = receipt.facts.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) =>
       value.asString.map(key -> _) }.toMap
     val owned = metadata.get("sm.workflow.review_owner_attempt").exists(_identifier) &&
-      metadata.get("sm.workflow.review_owner_disposition").exists(Set("completed", "needs-evidence"))
+      metadata.get("sm.workflow.review_owner_disposition").exists(
+        if (rejected) Set("failed") else Set("completed", "needs-evidence"))
     _core_wire_receipt(binding, receipt) &&
       metadata.get("ai.execution.model") == receipt.model && receipt.model.exists(_identifier) &&
       (!binding.usesWorkOrderRouting || metadata.get("ai.execution.provider") == receipt.provider) &&

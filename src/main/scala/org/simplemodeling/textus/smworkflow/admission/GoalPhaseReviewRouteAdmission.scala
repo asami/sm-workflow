@@ -79,21 +79,46 @@ private[admission] object GoalPhaseReviewRouteAdmission {
     } yield ()
   }
 
-  def callback(request: Request, store: Store, current: () => Consequence[Boolean]): Function[String, String] =
-    new Function[String, String] {
-      def apply(text: String): String = {
-        val limit = if (request.fileScope.nonEmpty) 256 * 1024 else 65536
-        val parsed = Option(text).filter(_.length <= limit).flatMap(_parser.parse(_).toOption)
-        val operation = parsed.flatMap(_.hcursor.get[String]("operation").toOption)
-        val response = if (operation.contains("observe")) "recorded" else "admitted"
-        val accepted = scala.util.Try(parsed.filter(value => _request_matches(request, value)).exists { value =>
-          if (operation.contains("admit")) _admit_c(request, store, current, value).isSuccess
-          else if (operation.contains("observe")) _observe_c(request.work, store, value).isSuccess
-          else false
-        }).getOrElse(false)
-        Json.obj(response -> Json.fromBoolean(accepted)).noSpaces
-      }
+  final class Callback private[GoalPhaseReviewRouteAdmission] (
+    request: Request, store: Store, current: () => Consequence[Boolean],
+    candidateCheck: Option[() => Consequence[Unit]]) extends Function[String, String] {
+    private val _owner = Thread.currentThread()
+    @volatile private var _refusal: Option[String] = None
+
+    def refusal: Option[String] = _refusal
+
+    def apply(text: String): String = {
+      val limit = if (request.fileScope.nonEmpty) 256 * 1024 else 65536
+      val parsed = Option(text).filter(_.length <= limit).flatMap(_parser.parse(_).toOption)
+      val operation = parsed.flatMap(_.hcursor.get[String]("operation").toOption)
+      val response = if (operation.contains("observe")) "recorded" else "admitted"
+      // The captured workflow and component storage belong to the dispatch lease.
+      val result = if (Thread.currentThread() ne _owner) Left("callback-outside-dispatch-thread")
+      else try {
+        parsed.toRight("callback-malformed").flatMap { value =>
+          if (!_request_matches(request, value)) Left(_binding_refusal(request, value))
+          else if (operation.contains("observe"))
+            _observe_c(request.work, store, value).toOption.toRight("observation-history-or-persistence")
+          else _admit(request, store, current, candidateCheck, value)
+        }
+      } catch { case scala.util.control.NonFatal(_) => Left("callback-execution-failed") }
+      _refusal = result.left.toOption
+      Json.obj(response -> Json.fromBoolean(result.isRight)).noSpaces
     }
+  }
+
+  def callback(request: Request, store: Store, current: () => Consequence[Boolean],
+    candidateCheck: Option[() => Consequence[Unit]] = None): Callback =
+    new Callback(request, store, current, candidateCheck)
+
+  private val _refusal_reasons = Set("callback-malformed", "callback-request", "callback-work", "callback-candidate",
+    "callback-candidate-revision", "callback-continuation", "callback-file-scope", "callback-route", "callback-contract",
+    "callback-attempt", "callback-execution-failed", "callback-outside-dispatch-thread", "current-session-unavailable", "current-work-revision",
+    "current-candidate-refused", "admission-history-unavailable", "admission-history-conflict", "admission-persistence-failed",
+    "observation-history-or-persistence")
+
+  private[admission] def refusalCode(reason: String): String = "sm.workflow.route-admission." + reason
+  private[admission] val refusalCodes: Set[String] = _refusal_reasons.map(refusalCode)
 
   def effectC(request: Request, store: Store): Consequence[Option[Effect]] =
     _history_c(request.work, store).flatMap(_.findLast(entry =>
@@ -163,13 +188,28 @@ private[admission] object GoalPhaseReviewRouteAdmission {
         c.downField("receipt").focus.exists(receipt => receipt.isNull || receipt.isObject)))
   }
 
+  private def _binding_refusal(request: Request, value: Json): String = {
+    val c = value.hcursor
+    if (!c.get[String]("request_id").contains(request.identity)) "callback-request"
+    else if (!c.get[String]("work_identity").contains(request.work.work)) "callback-work"
+    else if (!c.get[String]("candidate_identity").contains(request.work.candidate)) "callback-candidate"
+    else if (!c.get[String]("candidate_revision").contains(request.work.revision)) "callback-candidate-revision"
+    else if (!_same_continuation(request, value)) "callback-continuation"
+    else if (!_same_file_scope(request, value)) "callback-file-scope"
+    else if (!c.get[String]("route").toOption.exists(_route_allowed(request, _))) "callback-route"
+    else "callback-contract"
+  }
+
   private def _binding(value: Json): Json =
     value.mapObject(_.remove("operation").remove("disposition").remove("receipt"))
 
-  private def _admit_c(request: Request, store: Store, current: () => Consequence[Boolean], value: Json): Consequence[Unit] = for {
-    latest <- current()
-    _ <- if (latest) Consequence.unit else _invalid("Review reservation crosses the current work")
-    history <- _history_c(request.work, store)
+  private def _admit(request: Request, store: Store, current: () => Consequence[Boolean],
+    candidateCheck: Option[() => Consequence[Unit]], value: Json): Either[String, Unit] = for {
+    latest <- current().toOption.toRight("current-session-unavailable")
+    _ <- Either.cond(latest, (), "current-work-revision")
+    _ <- candidateCheck.fold[Either[String, Unit]](Right(()))(
+      check => check().toOption.toRight("current-candidate-refused"))
+    history <- _history_c(request.work, store).toOption.toRight("admission-history-unavailable")
     binding = _binding(value)
     ended = history.dropWhile(_.releasesRoute)
     allowed = request.continuation match {
@@ -184,12 +224,11 @@ private[admission] object GoalPhaseReviewRouteAdmission {
         case _ => false
       }
     }
-    attempt <- binding.hcursor.get[String]("attempt_id").fold(_ => _invalid[String]("Review attempt identity is missing"),
-      Consequence.success)
+    attempt <- binding.hcursor.get[String]("attempt_id").left.map(_ => "callback-attempt")
     distinct = !history.exists(_.binding.hcursor.get[String]("attempt_id").contains(attempt))
-    _ <- if (allowed && distinct && history.size < _maximum_attempts) Consequence.unit
-      else _invalid("External review already owns this route or evidence round")
+    _ <- Either.cond(allowed && distinct && history.size < _maximum_attempts, (), "admission-history-conflict")
     _ <- store.createC(_key(request.work, history.size, "admission"), _record(request.work, binding))
+      .toOption.toRight("admission-persistence-failed")
   } yield ()
 
   private def _observe_c(work: Work, store: Store, value: Json): Consequence[Unit] = for {

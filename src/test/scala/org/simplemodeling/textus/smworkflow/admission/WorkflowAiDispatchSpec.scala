@@ -520,6 +520,7 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
 
       Then("only the authorized attempt is admitted and its observed failure prevents another external send")
       owner.apply(prepaid.noSpaces) shouldBe """{"admitted":false}"""
+      owner.refusal shouldBe Some("callback-route")
       paidOwner.apply(paidAttempt.noSpaces) shouldBe """{"admitted":true}"""
       paidOwner.apply(_observe_(paidAttempt, "failed").noSpaces) shouldBe """{"recorded":true}"""
       paidOwner.apply(_admit_(paid, "claude-cli", "attempt-after-paid").noSpaces) shouldBe """{"admitted":false}"""
@@ -548,7 +549,9 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       followup.apply(sameRoute.mapObject(_.add("candidate_revision", Json.fromString("18"))).noSpaces) shouldBe
         """{"admitted":false}"""
       current = false
+      followup.refusal shouldBe Some("callback-candidate-revision")
       followup.apply(sameRoute.noSpaces) shouldBe """{"admitted":false}"""
+      followup.refusal shouldBe Some("current-work-revision")
       current = true
       followup.apply(sameRoute.noSpaces) shouldBe """{"admitted":true}"""
       followup.apply(_observe_(sameRoute, "uncertain").noSpaces) shouldBe """{"recorded":true}"""

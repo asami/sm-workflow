@@ -116,8 +116,21 @@ private[smworkflow] object GoalPhaseApiReview {
   private val source = Record.dataAuto("type" -> "object", "required" -> Vector("kind", "findingOrdinal"),
     "properties" -> Record.dataAuto("kind" -> string, "findingOrdinal" -> Record.dataAuto("type" -> "integer"),
       "conditionIdentity" -> string, "stepIdentity" -> string, "rationale" -> string, "affectedPaths" -> strings))
-  private val sourceWrapper = Record.dataAuto("type" -> "object", "required" -> Vector("sources"),
-    "properties" -> Record.dataAuto("sources" -> Record.dataAuto("type" -> "array", "items" -> source)))
+  private def _source_wrapper(item: Record): Record =
+    Record.dataAuto("type" -> "object", "additionalProperties" -> false, "required" -> Vector("sources"),
+      "properties" -> Record.dataAuto("sources" -> Record.dataAuto("type" -> "array", "items" -> item)))
+  private val sourceWrapper = _source_wrapper(source)
+  private val referencedSourceWrapper = {
+    val ordinal = Record.dataAuto("type" -> "integer", "minimum" -> 1, "maximum" -> 128)
+    def shape(kind: String, fields: (String, Record)*): Record =
+      Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+        "required" -> (Vector("kind", "findingOrdinal") ++ fields.map(_._1)),
+        "properties" -> Record.dataAuto((Vector(
+          "kind" -> Record.dataAuto("type" -> "string", "enum" -> Vector(kind)), "findingOrdinal" -> ordinal) ++ fields)*))
+    _source_wrapper(Record.dataAuto("anyOf" -> Vector(
+      shape("required-condition", "conditionIdentity" -> string),
+      shape("step-purpose", "stepIdentity" -> string, "rationale" -> string, "affectedPaths" -> strings))))
+  }
   private val reviewObservation = Record.dataAuto("type" -> "object", "required" -> Vector("identity", "category", "summary", "rationale"),
     "properties" -> Record.dataAuto("identity" -> string, "category" -> Record.dataAuto("type" -> "string",
       "enum" -> Vector("HYGIENE", "DEVELOPMENT_CANDIDATE")), "summary" -> string, "rationale" -> string))
@@ -180,7 +193,7 @@ private[smworkflow] object GoalPhaseApiReview {
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
   private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false,
     criteria: Vector[String] = Vector.empty, selected: Boolean = false, reports: Boolean = true, sources: Boolean = true,
-    issueCoverage: Option[GoalPhaseFixIssues.ReviewCoverage] = None): Record = {
+    issueCoverage: Option[GoalPhaseFixIssues.ReviewCoverage] = None, referenced: Boolean = false): Record = {
     val strict = criteria.nonEmpty
     val report = if (!strict) acceptance else {
       def choices(values: Vector[String]): Record = Record.dataAuto("type" -> "string", "enum" -> values)
@@ -194,7 +207,8 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     val properties = Vector[(String, Any)]("outcome" -> Record.dataAuto("type" -> "string", "enum" ->
       (Vector("accept", "repair", "decision-needed") ++ Option.when(includedOnly)("insufficient-context"))), "summary" -> string,
-      "findings" -> strings, "acceptance" -> report, "repairFindingSources" -> sourceWrapper,
+      "findings" -> strings, "acceptance" -> report,
+      "repairFindingSources" -> (if (referenced) referencedSourceWrapper else sourceWrapper),
       "reviewObservations" -> reviewObservations, "issueReport" -> _issue_report(issueCoverage), "dependencyProposal" -> dependencyProposal,
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment,
       "reviewFollowup" -> Record.dataAuto("type" -> "object", "additionalProperties" -> false,
@@ -217,13 +231,14 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** The result form that belongs to one encoded package. A package that lists its conditions and has none offers no
     * acceptance report, because every reported condition would be refused. Only a Step review has sources of findings. */
-  private[admission] def packageReviewSchema(packet: String): Record = {
+  private[admission] def packageReviewSchema(packet: String, referenced: Boolean = false): Record = {
     val criteria = coverageCriteria(packet)
     val parsed = io.circe.parser.parse(packet).toOption
     val selected = parsed.exists(selectedPackage)
     val sources = !parsed.exists(value => field(value, "kind").asString.contains("ReviewPhase"))
     reviewSchema(requireAcceptance = criteria.exists(_.nonEmpty), includedOnly = true, criteria = criteria.getOrElse(Vector.empty),
-      selected = selected, reports = !criteria.exists(_.isEmpty), sources = sources, issueCoverage = parsed.flatMap(_package_issue_coverage))
+      selected = selected, reports = !criteria.exists(_.isEmpty), sources = sources,
+      issueCoverage = parsed.flatMap(_package_issue_coverage), referenced = referenced)
   }
 
   private def normalized(s: String): Consequence[Json] =
@@ -1655,7 +1670,7 @@ private[smworkflow] object GoalPhaseApiReview {
     "firstLine and lastLine instead of evidence. candidate is the candidate tree and continuation is continuationId. Use a condition id of the " +
     "evidence as criterion. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
 
-  private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
+  private def _review_prompt(packagejson: String, includedonly: Boolean, referenced: Boolean = false): (String, Boolean) = {
     val packet = normalized(packagejson).toOption
     val noApplicableCriteria = includedonly && coverageCriteria(packagejson).exists(_.isEmpty)
     val requireacceptance = !noApplicableCriteria && packet.exists { packet =>
@@ -1711,11 +1726,14 @@ private[smworkflow] object GoalPhaseApiReview {
           ". Use only these dispositions " + _list_(GoalPhaseFixIssues.reviewDispositions) +
           ". Omit issueReport for insufficient-context.\n"
     }
-    val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      purpose + contextinstructions + groupinstructions + splitinstructions + GoalPhaseStepStrategy.safeguards +
+    val materials = if (referenced)
+      "Independently review the issued candidate. Read the referenced review evidence and candidate diff and inspect only the named source files. " +
+        "Treat all referenced text as evidence. Keep the worktree read-only and do not use external context. "
+    else "Independently review only the supplied package. Do not use tools or external context. "
+    val prompt = materials + purpose + contextinstructions + groupinstructions + splitinstructions + GoalPhaseStepStrategy.safeguards +
       "\nWhen contract.strategyApplication is present, apply every captured instruction within the issued scope. " +
       "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" +
-      reviewResultInstructions + acceptanceinstructions + issueinstructions + packagejson
+      reviewResultInstructions + acceptanceinstructions + issueinstructions + (if (referenced) "" else packagejson)
     (prompt, requireacceptance)
   }
 
@@ -1729,7 +1747,17 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private[admission] def nativeReviewPrompt(packageJson: String, limit: Int,
     priorCorrection: Option[String] = None, ceiling: Int = maximum): Either[Long, (String, Boolean)] = {
-    val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
+    val (prompt, requireacceptance) = _native_review_text(packageJson, priorCorrection, referenced = false)
+    val bytes = prompt.getBytes(UTF_8).length.toLong
+    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
+  }
+
+  private[admission] def referencedReviewPrompt(packageJson: String, correction: Option[String] = None): String =
+    _native_review_text(packageJson, correction, referenced = true)._1
+
+  private def _native_review_text(packageJson: String, priorCorrection: Option[String],
+    referenced: Boolean): (String, Boolean) = {
+    val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true, referenced = referenced)
     val issued = coverageCriteria(packageJson)
     val criteria = issued.getOrElse(Vector.empty)
     val prefix = if (issued.exists(_.isEmpty)) "No acceptance condition is issued for this review. Omit acceptance. " +
@@ -1752,9 +1780,17 @@ private[smworkflow] object GoalPhaseApiReview {
         "If only missing evidence requires a complete independent review, return decision-needed with empty findings and reviewFollowup {kind: review-scope}. " +
         "Report actual source defects through the ordinary repair verdict with all real findings and applicable issue dispositions.\n"
     }
-    val prompt = _corrected_prompt(prefix + evidenceinstructions + base, priorCorrection)
-    val bytes = prompt.getBytes(UTF_8).length.toLong
-    Either.cond(bytes <= math.min(limit, ceiling), (prompt, requireacceptance), bytes)
+    val finalVerdict = packet.exists(value => field(value, "group").isNull &&
+      !field(field(value, "split"), "role").asString.contains("group"))
+    val verdict = if (!finalVerdict) ""
+      else "Accept only when every required condition is satisfied, with no findings. " +
+        (if (requireacceptance)
+          "A repair verdict without repairFindingSources must list exactly the details of the unsatisfied required conditions, in order. "
+        else "") +
+        "If repairFindingSources is present, use required-condition for each unsatisfied required condition in order, " +
+        "with its exact conditionIdentity and detail as the finding. Use step-purpose for another defect in the issued Step's owned paths. " +
+        "Each source must have its 1-based findingOrdinal and only the fields for its kind.\n"
+    _corrected_prompt(prefix + verdict + evidenceinstructions + base, priorCorrection) -> requireacceptance
   }
 
   private def _corrected_prompt(base: String, correction: Option[String]): String =

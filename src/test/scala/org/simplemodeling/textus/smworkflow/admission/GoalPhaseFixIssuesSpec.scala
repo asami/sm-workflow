@@ -63,6 +63,51 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
       completed = Vector(O.ClosedStep("S1", O.Commit("d" * 40, _base.head, _candidate.tree), "review-first-resolved")))
   }
 
+  "The repair file WorkOrder result schema" should {
+    "serialize the completion contract for both issued-issue and no-issue repairs" in {
+      import GoalPhaseAcceptanceBoundary as A
+      val plan = _take(A.captureC(None, _plan.copy(acceptance = Some(A.Adoption("Selected usage",
+        Vector(A.Condition("repair-quality", "step", true, "Selected behavior")))))))
+      val assessment = GoalPhaseFixAssessment.Report(
+        GoalPhaseFixAssessment.Change("SIMPLE_LOGIC", Vector("selected behavior"), false, true,
+          "The existing conditional was inverted", false, false),
+        GoalPhaseFixAssessment.Convergence("PROGRESSING", "HIGH", "The owned conditional was corrected"))
+      Vector(None, Some(_test_state)).foreach { state =>
+        val request = _request(state = state).copy(selectedPlan = if (state.isEmpty) _plan else plan)
+        val schemaText = _take(GoalPhaseNativeProgramRepair.directResultSchema(request).toJsonStringC)
+        val schema = io.circe.parser.parse(schemaText).fold(error => fail(error.message), identity).hcursor
+        val properties = schema.downField("properties")
+        val required = Vector("outcome", "summary", "findings") ++
+          (if (state.isEmpty) Vector.empty else Vector("acceptance", "issueReport"))
+        schema.get[Vector[String]]("required").toOption shouldBe Some(required)
+        properties.downField("outcome").get[String]("type").toOption shouldBe Some("string")
+        properties.downField("outcome").get[Vector[String]]("enum").toOption shouldBe Some(Vector("completed"))
+        properties.downField("fixAssessment").get[Vector[String]]("required").toOption shouldBe
+          Some(Vector("change", "convergence"))
+
+        val issues = assigned(request)
+        val result = W.Result("completed", "Corrected the selected conditional", Vector.empty,
+          acceptance = state.map(_ => A.Report(
+            Vector(A.Observation("repair-quality", "satisfied", "The selected conditional covers the issued behavior")),
+            Vector.empty)),
+          fixAssessment = Some(assessment), issueReport = state.map(_ => Report(issues.map(i => _claim(i.identity)))))
+        if (state.isDefined) {
+          properties.downField("acceptance").get[Vector[String]]("required").toOption shouldBe
+            Some(Vector("conditions", "advisories"))
+          val report = properties.downField("issueReport")
+          report.get[Vector[String]]("required").toOption shouldBe Some(Vector("dispositions"))
+          val item = report.downField("properties").downField("dispositions").downField("items")
+          item.downField("properties").downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe
+            Some(issues.map(_.identity))
+          item.downField("properties").downField("disposition").get[Vector[String]]("enum").toOption shouldBe
+            Some(completedRepairDispositions)
+        }
+        val decoded = W.resultCodec.decode(W.resultCodec.encode(result)).fold(error => fail(error), identity)
+        _take(W.admitSemanticResultC(request, decoded))
+      }
+    }
+  }
+
   "Native accumulated Phase deferrals" should {
     "retain two adopted findings across a later checked candidate and reject altered attribution" in {
       import GoalPhaseAcceptanceBoundary as A

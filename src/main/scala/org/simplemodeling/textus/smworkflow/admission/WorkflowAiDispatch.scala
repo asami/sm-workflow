@@ -622,7 +622,8 @@ private[smworkflow] object WorkflowAiDispatch {
 
   private[admission] val _conclusion_codes = Set("unclassified", "ai.task.invalid", "ai.task.encoder",
     "ai.task.declined", "ai.task.failed", "ai.task.dispatch", "ai.task.generic.encoder",
-    _preparation_code, "ai.output.schema", "ai.input-budget", "ai.cost-budget", _adapter_code, preparationNoSendCode)
+    _preparation_code, "ai.output.schema", "ai.input-budget", "ai.cost-budget", _adapter_code, preparationNoSendCode) ++
+    GoalPhaseReviewRouteAdmission.refusalCodes
 
   private val _configuration_properties = Set(
     "textus.ai.bounded-task.openai-daily-local-policy", "textus.ai.bounded-task.openai-groups",

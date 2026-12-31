@@ -1187,6 +1187,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             "candidate_revision" -> revision.asJson, "route" -> route.asJson, "model" -> model.asJson,
             "attempt_id" -> attempt.asJson, "evidence_continuation" -> Json.Null)
           val disposition = if (compiler) "uncertain" else "completed"
+          if (!large) {
+            // A provider worker must hand the claim back to the dispatch owner before any send.
+            val job = new java.util.concurrent.FutureTask[String](() => callback.apply(admission.noSpaces))
+            new Thread(job, "fixture-ai-core-deadline").start()
+            job.get(15L, java.util.concurrent.TimeUnit.SECONDS) shouldBe """{"admitted":false}"""
+            callback.asInstanceOf[GoalPhaseReviewRouteAdmission.Callback].refusal shouldBe
+              Some("callback-outside-dispatch-thread")
+          }
           callback.apply(admission.noSpaces) shouldBe """{"admitted":true}"""
           callback.apply(admission.mapObject(_.add("operation", "observe".asJson).add("disposition", disposition.asJson)
             .add("receipt", Json.obj("provider" -> provider.asJson, "model" -> model.asJson))).noSpaces) shouldBe

@@ -1243,17 +1243,28 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private[admission] def directResultSchema(input: S.Request): Record = {
     val acceptance = input.selectedPlan.effectiveAcceptance.exists(value =>
       GoalPhaseAcceptanceBoundary.applicable(value, "RepairStep").nonEmpty)
-    val issues = GoalPhaseFixIssues.assigned(input).nonEmpty
-    val required = Vector("outcome", "summary", "findings") ++ Option.when(acceptance)("acceptance") ++
-      Option.when(issues)("issueReport")
-    Record.dataAuto("type" -> "object", "required" -> required,
-      "properties" -> Record.dataAuto(
-        "outcome" -> Record.dataAuto("enum" -> Vector("completed", "decision-needed")),
-        "summary" -> Record.dataAuto("type" -> "string"),
-        "findings" -> Record.dataAuto("type" -> "array", "items" -> Record.dataAuto("type" -> "string")),
-        "issueReport" -> Record.dataAuto("type" -> "object"),
-        "acceptance" -> Record.dataAuto("type" -> "object"),
-        "fixAssessment" -> Record.dataAuto("type" -> "object")))
+    val issues = GoalPhaseFixIssues.assigned(input)
+    val text = Record.dataAuto("type" -> "string")
+    val fields = Vector(
+      "outcome" -> Record.dataAuto("type" -> "string", "enum" -> Vector("completed")),
+      "summary" -> text,
+      "findings" -> Record.dataAuto("type" -> "array", "items" -> text),
+      "fixAssessment" -> GoalPhaseFixAssessment.completedResultSchema
+    ) ++ Option.when(acceptance)("acceptance" -> GoalPhaseApiReview.acceptance) ++
+      Option.when(issues.nonEmpty)("issueReport" -> _direct_issue_report(issues.map(_.identity)))
+    val required = fields.collect { case (name, _) if name != "fixAssessment" => name }
+    Record.dataAuto("type" -> "object", "required" -> required, "additionalProperties" -> false,
+      "properties" -> Record.dataAuto(fields*))
+  }
+
+  private def _direct_issue_report(identities: Vector[String]): Record = {
+    val issue = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+      "required" -> Vector("issueIdentity", "disposition", "rationale"), "properties" -> Record.dataAuto(
+        "issueIdentity" -> Record.dataAuto("type" -> "string", "enum" -> identities),
+        "disposition" -> Record.dataAuto("type" -> "string", "enum" -> GoalPhaseFixIssues.completedRepairDispositions),
+        "rationale" -> Record.dataAuto("type" -> "string")))
+    Record.dataAuto("type" -> "object", "additionalProperties" -> false, "required" -> Vector("dispositions"),
+      "properties" -> Record.dataAuto("dispositions" -> Record.dataAuto("type" -> "array", "items" -> issue)))
   }
 
   /** A model that writes only what the form requires must still give an edit that can be admitted. */

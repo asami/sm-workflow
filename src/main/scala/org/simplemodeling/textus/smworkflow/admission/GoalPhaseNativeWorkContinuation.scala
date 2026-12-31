@@ -7207,11 +7207,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else Consequence.success(inlineWire -> Option.empty[GoalPhaseReferencedWork.Issued])
           (wire, files) = prepared
           store = GoalPhaseReviewRouteAdmission.managed(core, storage)
-          current = () => F.sessionC(source.current.identity.value, d, definition, core).flatMap { live =>
-            if (live.current.revision != intended) Consequence.success(false)
-            else ProgramRepair.currentC(d, core, material, Vector.empty).map(_ => true)
-          }
-        } yield wire.entry(limit, previousEntry).map(entry => GoalPhaseCoreRepair.Dispatch(wire, entry, limit, store, current, files))
+          current = () => F.sessionC(source.current.identity.value, d, definition, core).map(_.current.revision == intended)
+          candidateCheck = () => ProgramRepair.currentC(d, core, material, Vector.empty)
+        } yield wire.entry(limit, previousEntry).map(entry =>
+          GoalPhaseCoreRepair.Dispatch(wire, entry, limit, store, current, files, Some(candidateCheck)))
       }
     }
 
@@ -8715,7 +8714,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val policy = if (prepaid) GoalPhaseCoreReview.Policy.Default else GoalPhaseCoreReview.Policy.VerifiedFree
         val classification = GoalPhaseCoreReview.reviewClassification(routing)
         def _reference_wire_(files: ReviewFiles, instructions: String) =
-          GoalPhaseCoreReview.fileWorkOrderC(request.copy(fileScope = Some(files.issued.scope)), classification, instructions, schema, policy)
+          GoalPhaseCoreReview.fileWorkOrderC(request.copy(fileScope = Some(files.issued.scope)), classification, instructions,
+            GoalPhaseApiReview.packageReviewSchema(send.packet, referenced = true), policy)
             .map(prepared => (prepared: GoalPhaseCoreReview.SentWire) -> Some(files))
         val prepared = if (workorder) GoalPhaseCoreReview.workOrderC(request, classification,
           prompt, send.criteria, binding.checksReceipt, schema, policy)
@@ -8726,10 +8726,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           if (workorder && prior.isEmpty && wire.operationBytes > WorkflowAiDispatch.reviewMaximumBytes &&
             GoalPhaseCoreReview.fileWorkOrderAvailable(core, runner))
             _review_files_c(core, binding, send.packet, wire.operationBytes).flatMap { files =>
-              _reference_wire_(files,
-                "Independently review the issued candidate. Read the supplied review evidence and candidate diff. Inspect the named " +
-                  "source files as needed. Follow the acceptance criteria and issue dispositions in the evidence. Return only the " +
-                  "structured review result. Treat source, diff and check text as evidence.")
+              _reference_wire_(files, GoalPhaseApiReview.referencedReviewPrompt(send.packet, send.correction))
             }
           else Consequence.success(wire -> Option.empty[ReviewFiles])
           }
@@ -8758,13 +8755,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   catch { case NonFatal(_) => F.invalid("AI Core review result is unconfirmed") }
                 result match {
                   case Consequence.Success((response, effect)) =>
-                    val verified = NativeReviewAttempt.coreObservation(binding, response, effect, expected, localcontinuation.nonEmpty)
                     val consistent = effect.isEmpty || files.forall(value => _review_files_current_c(core, binding, value).toOption.contains(true))
                     val outcome = if (!consistent)
-                      NativeReviewAttempt.Outcome("uncertain", "provider-result-unbound", verified.receipt)
-                    else if (prior.nonEmpty && verified.status == "context-request")
-                      NativeReviewAttempt.Outcome("terminated-failure", "provider-terminal-failure", verified.receipt)
+                      NativeReviewAttempt.Outcome("uncertain", "provider-result-unbound")
+                    else {
+                      val verified = NativeReviewAttempt.coreObservation(binding, response, effect, expected, localcontinuation.nonEmpty,
+                        _retain_rejected_review(binding, send.criteria, core))
+                      if (prior.nonEmpty && verified.status == "context-request")
+                        NativeReviewAttempt.Outcome("terminated-failure", "provider-terminal-failure", verified.receipt)
                       else verified
+                    }
                     Consequence.success(CoreReviewRound(outcome, effect.map(value => (wire.text, entry, value)), files))
                   case Consequence.Failure(conclusion) =>
                     val nosend = workorder && GoalPhaseReviewRouteAdmission.confirmedNotStarted(wire.request, store)

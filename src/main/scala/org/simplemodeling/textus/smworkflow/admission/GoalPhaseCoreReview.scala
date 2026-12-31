@@ -3,7 +3,7 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.Json
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.function.Supplier
+import java.util.function.{Function, Supplier}
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.context.ExecutionContext
@@ -147,7 +147,8 @@ private[admission] object GoalPhaseCoreReview {
   def executeC(runner: AiRunner, wire: SentWire, entry: Entry, limit: Int,
     store: Admission.Store, current: () => Consequence[Boolean], judge: WorkflowAiDispatch.Judge,
     encode: Option[() => Consequence[String]] = None,
-    files: Option[GoalPhaseReferencedWork.Issued] = None)(using ExecutionContext):
+    files: Option[GoalPhaseReferencedWork.Issued] = None, candidateCheck: Option[() => Consequence[Unit]] = None)
+    (using ExecutionContext):
     Consequence[(AiRecordResponse, Option[Admission.Effect])] = {
     val request = wire.request
     if (request.allowPrepaid != (wire.policy == Policy.Default))
@@ -165,7 +166,8 @@ private[admission] object GoalPhaseCoreReview {
     val contract = wire.contract(entry)
     val base = Vector("candidateIdentity" -> request.work.candidate.asJson, "candidateRevision" -> request.work.revision.asJson) ++
       request.continuation.map(value => "evidenceContinuation" -> value.reference.asJson)
-    val properties = Vector(Property(Admission.property, Admission.callback(request, store, current), None),
+    val callback = Admission.callback(request, store, current, candidateCheck)
+    val properties = Vector(Property(Admission.property, callback, None),
       WorkflowAiDispatch.evaluationProperty(judge)) ++ files.map(issued =>
         Property(GoalPhaseReferencedWork.contentMatcherProperty, issued.contentMatcher, None))
     val classification = wire.classification.fields
@@ -210,8 +212,12 @@ private[admission] object GoalPhaseCoreReview {
           response.metadata.get("ai.task.candidate_revision").contains(request.work.revision) &&
           response.metadata.get("ai.task.attempt_id").contains(request.identity)))) Consequence.unit
         else _invalid(if (wire.isWorkOrder) "AI Core returned a crossed WorkOrder response" else "AI Core returned a crossed review response")
-      effect <- Admission.effectC(request, store)
-    } yield (response, effect)
+      effect <- Admission.effectC(request, store).leftMap { conclusion =>
+        callback.refusal.fold(conclusion)(reason => conclusion ++ Consequence.operationIllegal(
+          Admission.refusalCode(reason), "AI route admission callback refused").conclusion)
+      }
+    } yield (response.copy(metadata = response.metadata - "sm.workflow.route_admission_refusal" ++
+      callback.refusal.map("sm.workflow.route_admission_refusal" -> _)), effect)
   }
 
   private def _file_scope_matches(wire: SentWire, metadata: Map[String, String]): Boolean =

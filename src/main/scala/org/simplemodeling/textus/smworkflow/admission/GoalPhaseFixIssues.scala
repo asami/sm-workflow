@@ -157,7 +157,8 @@ private[smworkflow] object GoalPhaseFixIssues {
   } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected, state.history, earlier)
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
-  private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
+  private[admission] val completedRepairDispositions: Vector[String] = Vector("FIXED", "UNRESOLVED", "DECLINED")
+  private val _repair = (completedRepairDispositions :+ "BLOCKED").toSet
   private val _review = reviewDispositions.toSet
   private val _empty = State(Vector.empty, Vector.empty, None)
 

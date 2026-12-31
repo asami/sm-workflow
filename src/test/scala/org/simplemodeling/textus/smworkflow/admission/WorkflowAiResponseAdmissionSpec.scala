@@ -172,6 +172,67 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
         Left("finding-sources-in-phase-review")
     }
 
+    "share the typed verdict instructions and retain a refused reference-only review" in {
+      import org.goldenport.cncf.spi.ai.runner.AiRecordResponse
+      val review = _binding.copy(coreRouting = Some(true), workOrderRouting = Some(true), verifiedFreePolicy = Some(true),
+        reviewRouting = Some(WorkflowAiThinkingPolicy.reviewRouting(WorkflowAiThinkingPolicy.ReviewPurpose.Implementation)))
+      val packet = _json(_packet(Vector("AC-01"))).mapObject(_.add("contract", Json.obj(
+        "effectiveAcceptance" -> Json.obj("usage" -> Json.Null, "conditions" -> Json.arr(Json.obj(
+          "identity" -> "AC-01".asJson, "scope" -> "all".asJson, "required" -> true.asJson,
+          "description" -> "It works".asJson, "source" -> "adopted".asJson))))))
+        .noSpaces
+      val inlinePrompt = GoalPhaseApiReview.nativeReviewPrompt(packet, 524288).toOption.get._1
+      val referenced = GoalPhaseApiReview.referencedReviewPrompt(packet)
+      Vector("AC-01", "exactly the details", "required-condition", "step-purpose", "1-based findingOrdinal",
+        "issueReport.dispositions").foreach { rule =>
+        inlinePrompt should include (rule)
+        referenced should include (rule)
+      }
+      referenced should not include (packet)
+      val sourceItems = _json(GoalPhaseApiReview.packageReviewSchema(packet, referenced = true).toJsonStringC.toOption.get)
+        .hcursor.downField("properties").downField("repairFindingSources").downField("properties")
+        .downField("sources").downField("items")
+      sourceItems.get[Vector[Json]]("anyOf").toOption.get.map(_.hcursor.get[Vector[String]]("required").toOption.get) shouldBe
+        Vector(Vector("kind", "findingOrdinal", "conditionIdentity"),
+          Vector("kind", "findingOrdinal", "stepIdentity", "rationale", "affectedPaths"))
+
+      val model = "claude-sonnet"
+      val metadata = Map("ai.task.contract" -> GoalPhaseCoreReview.fileWorkOrderCapability,
+        "ai.task.id" -> review.attempt, "ai.task.attempt_id" -> review.attempt, "ai.task.work_identity" -> review.continuation,
+        "ai.task.candidate_revision" -> review.revision.toString, "ai.task.candidate_identity" -> review.candidate.tree,
+        "ai.task.disposition" -> "no-usable-answer", "ai.task.route" -> "claude-cli",
+        "ai.execution.provider" -> "claude-code", "ai.execution.model" -> model)
+      val effect = GoalPhaseReviewRouteAdmission.Effect("claude-cli", model, review.attempt, "failed",
+        Json.obj("provider" -> "claude-code".asJson, "model" -> model.asJson))
+      val malformed = _with(_repair("HYGIENE"),
+        "repairFindingSources" -> _json("""{"sources":[{"kind":"required-condition","findingOrdinal":2,"conditionIdentity":"AC-01"}]}"""))
+      val invalidVerdict = _with(_accept, "acceptance" -> _report(_condition("AC-01", "unsatisfied")))
+      val expected = A.Expected(requireAcceptance = true, criteria = Some(Vector("AC-01")), packet = Some(packet))
+      val cases = Vector(
+        _with(malformed, "acceptance" -> _report(_condition("AC-01"))) -> "invalid-finding-sources",
+        invalidVerdict -> "verdict-differs-from-conditions")
+      cases.foreach { case (raw, reason) =>
+        val response = AiRecordResponse(GoalPhaseNativeMetadata.record(raw), Some(model), metadata)
+        var retained = Option.empty[(String, Json)]
+        val refused = A.coreObservation(review, response, Some(effect), expected, retainRejected = (why, value) => {
+          retained = Some(why -> value)
+          Some("retained-provider-answer")
+        })
+        refused.status shouldBe "terminated-failure"
+        A.validOutcome(review, refused) shouldBe true
+        val attempt = A.Attempt(review, Some(refused))
+        val saved = A.codec.decode(A.codec.encode(attempt)).fold(fail(_), identity)
+        saved shouldBe attempt
+        A.summary(saved) should include ("Native provider returned an unusable review")
+        refused.result shouldBe None
+        _reason(refused) shouldBe Some(reason)
+        retained.map(_._2) shouldBe Some(raw)
+        val unowned = A.coreObservation(review, response, None, expected,
+          retainRejected = (_, _) => fail("A response without its actual claim must not be retained as attributable"))
+        _reason(unowned) shouldBe None
+      }
+    }
+
     "have no report on conditions when none was issued" in {
       Given("answers to a review without an issued condition")
       val statuses = Vector("satisfied", "unsatisfied", "not-evaluated")
