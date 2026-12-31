@@ -576,3 +576,34 @@ crossed or absent observations. Inventory recognition remains separate from
 permission to execute. These are authored fixtures, not observed test results
 or real Human directions. Issue-25 remains OPEN pending candidate validation
 and independent review; no check, adoption or closure is claimed here.
+
+### S09 reconstruction scope and authored coverage
+
+The issued S09 work retains P23-05, P23-09 and P23-12. The recorded
+structural-deferral input transfers S08 and S10–S12 to the follow-on scope at
+`target/sm-workflow/tasks/phase-23-20261230/scala-3.3.8-close/followup-scope.json`
+(revision `b38c2c38f0fc988bb99ce93e5842756a728a17f3749b87da20a6b2a565ca0253`).
+S08 transfers P23-10 and P23-13–15; S11 transfers P23-11. The destination
+document describes a proposed follow-up with no assigned Phase identity. The
+S08 implementation and separate CML delta are preserved references, not
+accepted checks or a closed Step. The existing S05 issue-18 remains OPEN.
+
+The admission suite already describes native double reopenings for retained
+review findings, completed and uncertain advisory dispatch, selected repair,
+and a failed TestCompile with its managed evidence. The authored S09 additions
+compare the candidate, plan and repair state on reopening and reject a crossed
+candidate tree or check. RepositorySync's authored additions reopen a stored
+successful, failed or timed-out validation twice and check its receipt,
+frontier and SBT execution markers. These are executable specifications, not
+observed results. Compile, test-admission, full boundary coverage and
+independent review for the S09 candidate remain unverified.
+
+The Standalone and GoalTask owner specifications now include two additional
+fresh runtime reads over each retained store after recovery. They compare the
+issued work or Human decision, stored payload, revision, history and checkout.
+A separate fixture seeds nine or ten spent repairs, records a passed Compile
+receipt followed by a failed focused receipt, and specifies the last available
+repair or exhausted Human decision across two fresh reads. Those receipts and
+the seeded counts are fixture inputs; neither an actual SBT execution nor an
+actual tenth repair is claimed. Boundary coverage beyond these cases remains
+open until separately established by candidate validation and review.

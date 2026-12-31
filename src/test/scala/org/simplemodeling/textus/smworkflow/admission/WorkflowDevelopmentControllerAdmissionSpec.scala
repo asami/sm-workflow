@@ -882,8 +882,17 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         state.ownerFindingEvidence shouldBe initial.get.ownerFindingEvidence
         state.stage shouldBe initial.get.stage
         state.generation shouldBe initial.get.generation
+        state.plan shouldBe initial.get.plan
+        state.cursor shouldBe initial.get.cursor
+        state.base shouldBe initial.get.base
+        state.candidate shouldBe initial.get.candidate
+        state.candidateParent shouldBe initial.get.candidateParent
+        state.completed shouldBe initial.get.completed
         state.repairs shouldBe initial.get.repairs
         state.ordinaryRepairs shouldBe initial.get.ordinaryRepairs
+        state.pendingRepair shouldBe initial.get.pendingRepair
+        state.repairDirective shouldBe initial.get.repairDirective
+        state.repairObservations shouldBe initial.get.repairObservations
         state.checksReceipt shouldBe initial.get.checksReceipt
         state.reviewEvidence shouldBe initial.get.reviewEvidence
         e.current(session).history.size shouldBe historySize
@@ -1800,6 +1809,8 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
             WorkflowValidationOutput.Scope.Snapshot(Some(actual.step), savedValidation.record.revision.value))
           val selector = WorkflowValidationOutput.Selector("test-compile")
           WorkflowValidationOutput.selectC(subject.copy(head = Some("wrong")), actual.receipts, selector).isSuccess shouldBe false
+          WorkflowValidationOutput.selectC(subject.copy(tree = "wrong"), actual.receipts, selector).isSuccess shouldBe false
+          WorkflowValidationOutput.selectC(subject, actual.receipts, WorkflowValidationOutput.Selector("wrong-check")).isSuccess shouldBe false
           WorkflowValidationOutput.selectC(subject, actual.receipts, selector).flatMap {
             case WorkflowValidationOutput.Selected.Managed(reference) =>
               val capture = WorkflowSbtCompletion.capture(reference)
@@ -1846,8 +1857,15 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         state.ownerFindingEvidence shouldBe baseline.get.ownerFindingEvidence
         state.stage shouldBe baseline.get.stage
         state.generation shouldBe baseline.get.generation
+        state.plan shouldBe baseline.get.plan
+        state.cursor shouldBe baseline.get.cursor
+        state.candidate shouldBe baseline.get.candidate
+        state.candidateParent shouldBe baseline.get.candidateParent
+        state.completed shouldBe baseline.get.completed
         state.repairs shouldBe baseline.get.repairs
         state.ordinaryRepairs shouldBe baseline.get.ordinaryRepairs
+        state.pendingRepair shouldBe baseline.get.pendingRepair
+        state.repairDirective shouldBe baseline.get.repairDirective
         state.checksReceipt shouldBe baseline.get.checksReceipt
         e.current(session).history.size shouldBe historySize
         compileExecutions(root) shouldBe sbtExecutions
@@ -2347,7 +2365,9 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
       unbound.findingInventory.unidentified.size shouldBe 3
     }
     "project standalone admitted checks, task obligations and original review separately" in {
+      import io.circe.syntax.*
       val s = StandaloneFixExecution
+      import StandaloneFixExecution.given
       val t = WorkflowSbtValidation
       val ref = org.goldenport.cncf.workflow.ContextReference("request", "1")
       val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, t.Kind.Compile),
@@ -2363,6 +2383,19 @@ final class WorkflowDevelopmentControllerAdmissionSpec extends AnyWordSpec with 
         GoalPhaseRuntimeRepairControl.Context(GoalPhaseRuntimeRepairControl.version, 10),
         acceptanceRevisions = Some(Vector(amendment)))
       val work = s.Work("session", "5", "Repair", state)
+      // A persisted pre-effect intent is collection-only on subsequent reads.
+      // It must not be mistaken for a fresh validation slot.
+      val intent = s.intentC(state.copy(stage = "Validate", receipts = Vector.empty)).toOption.get
+      val firstRead = io.circe.parser.decode[s.State](intent.asJson.noSpaces).toOption.get
+      val secondRead = io.circe.parser.decode[s.State](firstRead.asJson.noSpaces).toOption.get
+      firstRead shouldBe intent
+      secondRead shouldBe intent
+      secondRead.pendingCheck shouldBe Some("compile")
+      secondRead.candidate shouldBe Some(candidate)
+      secondRead.automaticCount shouldBe 1
+      secondRead.ordinaryCount shouldBe 1
+      s.intentC(firstRead).isSuccess shouldBe false
+      s.intentC(secondRead).isSuccess shouldBe false
       val applicability = work.findingApplicabilityC.toOption.get
       applicability.taskDependencies shouldBe Vector("dependency-A")
       applicability.conditions shouldBe Vector("new condition")
