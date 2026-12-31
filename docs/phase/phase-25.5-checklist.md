@@ -3,8 +3,11 @@
 - [ ] P255-01: Versioned templates and Project/Phase/Task instantiation verified with current candidate binding and unchanged mandatory checks.
 - [ ] P255-02: Scope isolation, dependency invalidation, concurrent publication, restart and provenance verified.
 - [ ] P255-03: Template-specific capability and model suitability recorded separately from entitlement; hypotheses distinguished from evidence.
+- [ ] P255-03: Trace each P256-15 comparison to a work kind, purpose, effective class and template version. Record the baseline, eligible model/effort alternatives, measured quality, cost per accepted task and decision. Keep the baseline for missing or inconclusive evidence.
+- [ ] P255-03: Verify the Textus AI Core work table resolves the qualified choices for all five classes through actual API and CLI inputs, including file WorkOrders. Cover Home overrides, disabled routes, fallback, budget limits and explicit-only Opus high/max.
 - [ ] P255-04: Free Astra versus authorized lower-cost Sol, shared quota, weekly headroom/reset, unknown balances, reuse and bounded surplus pre-generation policies verified with fixtures; no implicit paid dispatch.
 - [ ] P255-05: Comparable cached/uncached evidence includes amortized generation, repeated input, quality, retries, latency and total cost per accepted task.
+- [ ] P255-05: Validate proposed model and effort changes on fresh matched cases with equivalent checks. Confirm preserved quality and savings including all rework and fallback. Exercise restoration of the prior policy on regression or loss of savings.
 - [ ] P255-06: Diagnostic pattern matching uses stable codes/rule IDs and version-aware normalized evidence; unknown, ambiguous and interacting diagnostics handled safely.
 - [ ] P255-06: Representative compiler/lint strategy templates specialize and cache at Project/Phase scope, bind current Task evidence, preserve deterministic-first repair and mandatory validation.
 - [ ] P255-06: Pattern/template-version metrics and comparable repair evidence support refinement; false matches, invalidation, retries and Take Over verified.

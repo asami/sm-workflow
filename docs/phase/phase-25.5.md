@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-25 (Asia/Tokyo)
-Scheduled: after [Phase 25.6 AI processing stabilization](phase-25.6.md) and before [Phase 22](phase-22.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 25.6 AI processing stabilization](phase-25.6.md) and before [Phase 14](phase-14.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: Phase 25.4 strategic judgement and typed Task Specification
 Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 
@@ -50,6 +50,36 @@ templates may favor Astra; ordinary review/test templates may favor Sol;
 routine templates may be adequately served by Terra or programmatic rules.
 No fixed model assignment. Keep exact model identity, execution route and
 entitlement separate.
+
+#### Select model and effort from measured results
+
+Use the [P256-15 comparisons](phase-25.6.md#p256-15--compare-model-and-reasoning-effort-by-work-type)
+for each work kind, purpose and effective execution class. Link the current
+choice, proposed model and effort, eligible alternatives, sample counts,
+quality, end-to-end cost and decision rationale to the relevant template
+version. Keep routine and difficult repairs, focused re-review, integration
+review and strategy design distinct. Record separate decisions for changes
+in effort, model and provider.
+
+Use Sonnet low for simple-work, Sonnet medium for simple-thinking and
+standard-work, Sonnet high for advanced-thinking and Opus medium for
+deep-thinking as the initial Claude baseline. Use Astra medium as the OpenAI
+deep-thinking baseline where eligible. Opus high and max require explicit
+selection, including on retries and fallback.
+
+Prefer a change only when comparable evidence shows savings per accepted task
+at preserved quality. Include rework and fallback in the decision and report
+time, allowance and monetary trade-offs separately. Keep the current setting
+when samples are sparse, outcomes conflict or required metrics are missing.
+Recheck proposed changes on fresh representative cases under P255-05 and
+restore the prior policy if quality regresses or savings disappear.
+
+sm-workflow supplies the purpose, effective class and capability requirements.
+Apply qualified preferences through the versioned Textus AI Core work-routing
+table. Verify the effective selection with Home overrides and the actual
+API request or CLI invocation, including file WorkOrders. Preserve explicit
+user choices, route eligibility and budget boundaries. [Phase 27](phase-27.md)
+owns dynamic allocation based on remaining capacity.
 
 ### P255-04 — Strategic investment and allowance-aware generation
 
