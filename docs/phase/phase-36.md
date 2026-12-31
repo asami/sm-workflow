@@ -462,10 +462,11 @@ owner of CNCF.
 
 ### Added work before P36-10 — Order of compile repairs
 
-Added on December 28, 2026. Each means of repair gets its own compilation, so
+Added on December 28, 2026 and updated on December 31, 2026 for the cleanup and formatting policy. Each means of repair gets its own compilation, so
 its effect is known, and AI gets only the errors that the tools leave.
 
-1. After the implementation, run Scalafix and scalafmt, and compile.
+1. After implementation, run applicable Scalafix syntax cleanup, then Scalafmt
+   and compile. Select each tool's inputs independently.
 2. On an error, apply the fixed repair rules and compile.
 3. Then use Metals and compile.
 4. Then use the local model and compile.
@@ -477,21 +478,28 @@ its effect is known, and AI gets only the errors that the tools leave.
 
 - Keep a repair that reduces the errors, also when some remain. After any other
   repair, restore the source to its state right before it. This covers AI edits.
-- Scalafix has no stage of its own between Metals and the local model.
+- Use Scalafix for cleanup only. For new or changed Scala files, skip the
+  probe and process when no effective rule could apply. Run on uncertainty.
+  Reconsider inputs after a configuration change or incomplete cleanup.
 - A Scalafix rule that needs compiled information runs after a compilation that succeeded.
 - A syntax error in one file does not stop Scalafix or scalafmt for this order.
 
 ### Added work before P36-10 — Settings of the source tools
 
-Added on December 28, 2026.
+Added on December 28, 2026 and updated on December 31, 2026 for the formatting default and file selection.
 
 - sm-workflow has its own scalafmt settings. Merge them with the `.scalafmt.conf` of the
   project and pass the result to the tool as a parameter. The project wins for each item.
   The own settings keep the layout of doc comments.
 - Each tool can be switched off in `project.yaml`: `validation.metals.enabled`,
-  `validation.scalafix.enabled` and `validation.scalafmt.enabled`. Metals and Scalafix
-  are on by default. scalafmt is off by default, and no whole repository is
-  formatted.
+  `validation.scalafix.enabled` and `validation.scalafmt.enabled`. All three
+  default to enabled. Explicit `validation.scalafmt.enabled: false` disables
+  formatting independently of Scalafix.
+- Before compilation after implementation and each edit, format only new or
+  changed Scala files in the issued scope since the last successful formatting
+  pass. On first use select the implementation delta. Skip unchanged retries,
+  include a previously formatted file if edited again, and leave all other
+  files untouched. A failed pass does not advance the formatting baseline.
 - When a tool is on and does not work, the command ends with an error that names the
   tool and the reason. It is no such error when the tool finds nothing to change, when it
   cannot read a source with a syntax error, or when it is off.

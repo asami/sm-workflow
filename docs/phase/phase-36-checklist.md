@@ -286,3 +286,12 @@ and [Phase 22](phase-22.md#p22-29--installed-repair-path-of-phase-36) hold them 
 | Closure, failed test on the local model | No adopted result in about 19 answers | 25.6 |
 | Closure, independent check | One adopted review missed four known defects | 25.6 |
 | Closure, tuning items | Recorded with the decision of the user. Tuning itself follows in ordinary operation | 25.6 |
+
+## Post-closure formatting verification
+
+Added on December 31, 2026, outside the Phase 36 closure tally.
+
+- [ ] With `validation.scalafmt.enabled` omitted, verify formatting of new
+  and changed Scala files before the first compile and after repairs. Check
+  zero launches on unchanged retry, selection on re-edit, untouched unrelated
+  files and explicit false, independently of Scalafix selection.
