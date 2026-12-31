@@ -260,7 +260,10 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     target <- targetForC(source, d, core)
     frontier <- source.frontierC
     _ <- _check(frontier == source.session.current, "source is stale or an old work/answer remains ongoing")
-    _ <- source.continueC
+    state <- source.continueC
+    previous = source.reconstruction.fold(source.controller.plan)(_.selected.controller.plan)
+    parent = source.reconstruction.fold(source.controller.candidateBase.head)(_.selected.payload.observation.head)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(previous), state.plan, parent)
     payload = Payload(target, decision, source.session.participantIdentity, target.captured.proposal.reason)
     _ <- _check(domain.statemachine.GoalPhaseRunLifecycle.permits("Decision", event, "Implementation"),
       "CML current inventory continuation edge is absent")

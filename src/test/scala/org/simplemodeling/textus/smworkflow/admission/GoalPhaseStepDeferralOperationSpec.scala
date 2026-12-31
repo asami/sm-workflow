@@ -26,3 +26,13 @@ final class GoalPhaseStepDeferralOperationSpec extends AnyWordSpec {
     }
   }
 }
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class GoalPhaseStepDeferralGitAdmissionSpec extends AnyWordSpec {
+  "Step deferral Git admission" should {
+    "preflight the revised Git selection before recording or activating the deferred Step" in {
+      new GoalPhaseRemainingPlanOperationSpec().qualifyStepDeferral(boundedGitArguments = true)
+    }
+  }
+}

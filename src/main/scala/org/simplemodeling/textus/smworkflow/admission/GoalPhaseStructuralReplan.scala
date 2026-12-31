@@ -151,6 +151,8 @@ private[smworkflow] object GoalPhaseStructuralReplan {
     _ <- if (pending.current == source.pending && pending.issued == source.work &&
         pending.continuation.status == ContinuationRuntimePersistence.Status.Available && pending.continuation.claimId.isEmpty)
       Consequence.unit else F.invalid("Structural replan cannot supersede a claimed, completed or changed native WorkOrder")
+    _ <- GoalPhaseGitPlanAdmission.admitC(declaration, core, Some(source.controller.plan), actual.captured.plan,
+      actual.history.fold(actual.tip.head)(_.proof.parent.head))
     entry = F.history(source.pending, "phase.Implementation", cause + target.pending.identity)
     _ <- adapter.executeC(ContinuationIdentity(target.pending.identity), source.pending.revision, pending.entityRevision,
       source.pending, entry, TypedValue(codec.typeIdentity, payload))(using core.executionContext)
@@ -212,7 +214,8 @@ private[smworkflow] object GoalPhaseStructuralReplan {
       prior.flatMap(_ => GoalPhaseNativeValidation.selectedChecksC(declaration, captured.plan, Some(step.identity)).map(_ => ()))
     }
     _ <- GoalPhaseNativeValidation.selectedChecksC(declaration, captured.plan, None)
-    _ <- if (captured.plan.phaseOwnedPaths.forall(path => declaration.candidatePaths.exists(owner =>
+    _ <- if (GoalPhaseGitPlanAdmission.usesDynamicSelection(declaration) ||
+        captured.plan.phaseOwnedPaths.forall(path => declaration.candidatePaths.exists(owner =>
         path == owner || path.startsWith(owner + "/")))) Consequence.unit
       else F.invalid("Structural replan requires the proposed owned paths in the current host admission")
     root <- G.rootC(core)

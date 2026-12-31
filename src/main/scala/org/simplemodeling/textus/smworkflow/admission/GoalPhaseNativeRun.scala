@@ -187,6 +187,7 @@ private[smworkflow] object GoalPhaseNativeRun {
     _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch && observed.dirty.isEmpty)
       Consequence.unit else invalid("ordered Phase requires its selected clean native root/branch")
     base = O.Snapshot(observed.head, observed.tree)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, preflight, None, plan, base.head)
     metrics = GoalPhasePhaseMetrics.capture(core, GoalPhasePhaseMetrics.scope(d), base)
     dependencyroute <- DependencyDevelopmentDelivery.startRouteC(plan, d.managedDevelopment, identity.value, core)
     payload = Payload(selected.participantIdentity, root, observed.branch, plan, base, admitted.documents,

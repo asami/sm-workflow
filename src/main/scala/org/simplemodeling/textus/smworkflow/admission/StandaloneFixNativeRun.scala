@@ -20,7 +20,9 @@ import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import StandaloneFixExecution as S
+import GoalPhaseNativeCandidateBoundary as B
 import RepositorySyncManagedGitObservation as G
+import WorkflowCandidateGitSelection as GS
 import WorkflowManagedProcessExecution as E
 import WorkflowObligationReconstruction as WR
 
@@ -139,7 +141,8 @@ private[smworkflow] object BoundedWorkRuntime {
     commitCandidate: Option[RepositorySyncPurpose.Candidate] = None,
     recoveries: Option[Vector[BoundedWorkReconstruction.Recovery]] = None,
     existingChanges: Option[DelegateTask.ExistingChanges] = None,
-    terminalValidationResume: Option[StandaloneFixTerminalValidationResume.Direction] = None)
+    terminalValidationResume: Option[StandaloneFixTerminalValidationResume.Direction] = None,
+    candidateDerivedCommit: Boolean = false)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -189,7 +192,8 @@ private[smworkflow] object BoundedWorkRuntime {
       "commitCandidate" -> payload.commitCandidate.asJson,
       "recoveries" -> payload.recoveries.asJson,
       "existingChanges" -> payload.existingChanges.asJson,
-      "terminalValidationResume" -> payload.terminalValidationResume.asJson)
+      "terminalValidationResume" -> payload.terminalValidationResume.asJson,
+      "candidateDerivedCommit" -> Option.when(payload.candidateDerivedCommit)(true).asJson)
     Json.fromFields(fields.filterNot { case (key, value) =>
       value.isNull && key != "implementationWorker"
     })
@@ -229,6 +233,11 @@ private[smworkflow] object BoundedWorkRuntime {
       recoveries <- cursor.get[Option[Vector[BoundedWorkReconstruction.Recovery]]]("recoveries")
       existingChanges <- cursor.get[Option[DelegateTask.ExistingChanges]]("existingChanges")
       terminalvalidationresume <- GoalPhaseNativeMetadata.optional[StandaloneFixTerminalValidationResume.Direction](cursor, "terminalValidationResume")
+      candidateselection <- GoalPhaseNativeMetadata.optional[Boolean](cursor, "candidateDerivedCommit")
+      _ <- Either.cond(candidateselection.isEmpty || (candidateselection.contains(true) &&
+        state.input.commitSelection.isEmpty && state.candidate.exists(c => c.paths.nonEmpty &&
+          GS.literalPathsC(c.paths, state.input.ownedPaths).isSuccess)), (),
+        io.circe.DecodingFailure("Candidate-derived commit requires an ordinary accepted finite path selection", cursor.history))
     } yield Payload(
       state, root, branch,
       baseHead, implementationWorker, unrelated,
@@ -239,7 +248,8 @@ private[smworkflow] object BoundedWorkRuntime {
       validationCaptureReservation, managedDependency, requestReconstruction,
       dependencyDelivery, queueActivated, supplementalOwnedPaths,
       deliveryContinuations, includedAi, phaseWorktreeStart,
-      formatting, validationSbtIntent, commitCandidate, recoveries, existingChanges, terminalvalidationresume)
+      formatting, validationSbtIntent, commitCandidate, recoveries, existingChanges, terminalvalidationresume,
+      candidateselection.contains(true))
   }
 
 
@@ -2356,8 +2366,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     }
   } yield response
 
-  /** The logical selection must be registered in the actual CNCF host. The
-    * Task never substitutes a Phase Step's commit selection or invents consent. */
+  /** The accepted candidate narrows the granted Task commit operation. */
   private def commitC(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] = {
     val paths = recordPaths(h, payload)
@@ -2403,13 +2412,20 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   private def commitPreparedC(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
-    _ <- freshC(payload, core)
+    candidate <- payload.state.candidate.filter(_.paths.nonEmpty).map(Consequence.success)
+      .getOrElse(invalid("Task commit needs the accepted candidate and its nonempty delta"))
+    owners = payload.state.input.ownedPaths
     selection <- GitSelectionId.parseC(if (delegation) "delegate-task" else "goal-task")
     parent <- GitObjectId.parseC(payload.baseHead)
-    checked <- E.executeGitC(core, GitOperation.CheckSelectedIndex(selection, parent)).flatMap(_.valueC)
-    changes <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent)).flatMap(_.valueC)
+    selected <- GS.fromPathsC(core, selection, candidate.paths, owners)
+    _ <- _commit_source_fresh_c(payload, candidate, core, selected)
+    _ <- selected.fold(Consequence.unit)(GS.preflightC(core, _, payload.baseHead))
+    checked <- selected.fold(E.executeGitC(core, GitOperation.CheckSelectedIndex(selection, parent)).flatMap(_.valueC))(
+      GS.checkC(core, _, payload.baseHead).map(_.check))
+    changes <- selected.fold(E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent)).flatMap(_.valueC))(
+      GS.changesC(core, _, payload.baseHead))
     plan <- if (delegation) CommitHygiene.planC(core, h.hygieneMode, checked,
-      payload.state.input.ownedPaths, h.paths, payload.state.candidate.get.head, payload.hygiene.nonEmpty, trailing = true)
+      owners, h.paths, candidate.head, payload.hygiene.nonEmpty, trailing = true)
       else Consequence.success(CommitHygiene.Record(CommitHygiene.error, "clean", Vector.empty, Vector.empty, "Existing Task commit policy"))
     response <- if (delegation && checked.findingKeys.nonEmpty) for {
       prepared <- saveC(h, store, from, payload.copy(hygiene = Some(plan), state = payload.state.copy(
@@ -2419,41 +2435,75 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         else Consequence.success(view(prepared, payload.state, "Incomplete", plan.diagnostic))
     } yield result
     else for {
-    _ <- if (checked.findingKeys.isEmpty && changes.map(_.path.value).toSet == payload.state.candidate.toVector.flatMap(_.paths).toSet &&
-      changes.nonEmpty) Consequence.unit else invalid("Task commit selection differs from the reviewed actual delta")
-    _ <- freshC(payload, core)
-    next = payload.state.copy(stage = "CommitIntent", message = "Typed selected commit intent retained; observe before any retry")
-    intent <- saveC(h, store, from, payload.copy(state = next), core)
-    _ <- freshC(payload, core)
-    actual <- E.executeGitC(core, GitOperation.CommitSelected(selection))
-    p = actual.processResult
-    observed = S.CommitExecution(actual.outcome.toString, actual.selectedPaths.map(_.value),
-      WorkflowSbtCapture.termination(p), WorkflowSbtCapture.exitCode(p),
-      WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value)
-    state = next.copy(stage = actual.outcome match {
-      case GitExecutionOutcome.Failed(_) => "CommitFailed"
-      case _ => "CommitUnknown"
-    }, commitExecution = Some(observed), message = "Actual typed commit result retained: " + actual.outcome.toString)
-    saved <- saveC(h, store, intent, payload.copy(state = state), core)
-    covered = if (delegation) actual.selectedPaths.nonEmpty &&
-      actual.selectedPaths.forall(p => S.owned(p.value, payload.state.input.ownedPaths)) &&
-      payload.state.candidate.toVector.flatMap(_.paths).forall(path => S.owned(path, actual.selectedPaths.map(_.value)))
-      else actual.selectedPaths.map(_.value).toSet == payload.state.candidate.toVector.flatMap(_.paths).toSet
-    response <- if (actual.outcome == GitExecutionOutcome.Succeeded && covered) reconcileC(h, store, saved, payload.copy(state = state), core)
-      else Consequence.success(view(saved, state, "Incomplete", state.message))
+      _ <- if (checked.findingKeys.isEmpty && changes.map(_.path.value).toSet == candidate.paths.toSet && changes.nonEmpty)
+        Consequence.unit else invalid("Task commit selection differs from the reviewed actual delta")
+      _ <- _commit_source_fresh_c(payload, candidate, core, selected)
+      next = payload.state.copy(stage = "CommitIntent", message = "Typed selected commit intent retained; observe before any retry")
+      prepared = payload.copy(state = next, candidateDerivedCommit = selected.nonEmpty)
+      intent <- saveC(h, store, from, prepared, core)
+      _ <- _commit_source_fresh_c(prepared, candidate, core, selected)
+      actual <- selected.fold(E.executeGitC(core, GitOperation.CommitSelected(selection)))(GS.commitC(core, _))
+      p = actual.processResult
+      observed = S.CommitExecution(actual.outcome.toString, actual.selectedPaths.map(_.value),
+        WorkflowSbtCapture.termination(p), WorkflowSbtCapture.exitCode(p),
+        WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value)
+      state = next.copy(stage = actual.outcome match {
+        case GitExecutionOutcome.Failed(_) => "CommitFailed"
+        case _ => "CommitUnknown"
+      }, commitExecution = Some(observed), message = "Actual typed commit result retained: " + actual.outcome.toString)
+      completed = prepared.copy(state = state)
+      saved <- saveC(h, store, intent, completed, core)
+      covered = selected.fold {
+        if (delegation) actual.selectedPaths.nonEmpty &&
+          actual.selectedPaths.forall(p => S.owned(p.value, owners)) &&
+          candidate.paths.forall(path => S.owned(path, observed.selectedPaths))
+        else observed.selectedPaths.toSet == candidate.paths.toSet
+      }(GS.matchesSuccessful(_, actual))
+      response <- if (actual.outcome == GitExecutionOutcome.Succeeded && covered)
+        reconcileC(h, store, saved, completed, core)
+        else Consequence.success(view(saved, state, "Incomplete",
+          if (actual.outcome == GitExecutionOutcome.Succeeded) "Actual commit receipt differs from the admitted Task selection" else state.message))
     } yield response
   } yield response
+
+  private def _commit_source_fresh_c(payload: Payload, candidate: S.Candidate, core: ActionCall.Core,
+    selected: Option[GS.Prepared]): Consequence[Unit] = selected match {
+    case None => freshC(payload, core)
+    case Some(value) => for {
+      differences <- GS.changesC(core, value, candidate.tree)
+      root <- G.rootC(core)
+      current <- G.observeC(core)
+      paths = value.parameters.paths.map(_.value)
+      conflicts = current.dirty.filterNot(d => GS.selectedDirty(Vector(d), paths, requireStaged = true)).map(_.path)
+      _ <- if (conflicts.isEmpty) Consequence.unit else invalid(
+        "Task commit has overlapping or partially staged changes at " + conflicts.mkString(", "))
+      _ <- if (root == payload.root && current.branch == payload.branch && current.head == payload.baseHead &&
+        current.head == candidate.head && differences.isEmpty &&
+        paths.forall(p => managedInventoryAllows(payload, p) && S.permitted(p, payload.state.input))) Consequence.unit
+        else invalid("Task commit parent, branch or selected index differs from the accepted candidate")
+    } yield ()
+  }
 
   /** Reconcile a matching actual commit; never rerun a retained uncertain effect. */
   private def reconcileC(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
     root <- G.rootC(core)
     observed <- G.observeC(core)
-    response <- if (root == payload.root && observed.branch == payload.branch && observed.head != payload.baseHead &&
+    selected = payload.state.candidate.toVector.flatMap(_.paths)
+    exactreceipt = !payload.candidateDerivedCommit ||
+      payload.state.commitExecution.filter(_.outcome == GitExecutionOutcome.Succeeded.toString).forall(e =>
+        e.selectedPaths.size == selected.size && e.selectedPaths.toSet == selected.toSet)
+    clean = if (payload.candidateDerivedCommit)
+      GS.selectedDirty(observed.dirty, selected, requireStaged = true) && !observed.dirty.exists(B.touches(_, selected))
+      else observed.dirty == payload.unrelated.getOrElse(Vector.empty)
+    response <- if (!exactreceipt) Consequence.success(view(from, payload.state, "Incomplete",
+      "Actual commit receipt differs from the admitted Task selection; the original commit intent is retained without replay"))
+    else if (root == payload.root && observed.branch == payload.branch && observed.head != payload.baseHead &&
       payload.state.candidate.exists(_.tree == observed.tree) &&
-      observed.dirty == payload.unrelated.getOrElse(Vector.empty)) for {
+      clean) for {
       commit <- G.commitC(core, observed.head)
-      _ <- if (commit.parents == Vector(payload.baseHead)) Consequence.unit else invalid("Observed Task commit has different ancestry")
+      _ <- if (commit.identity == observed.head && commit.tree == observed.tree && commit.parents == Vector(payload.baseHead))
+        Consequence.unit else invalid("Observed Task commit has different ancestry or contents")
       next <- S.committedC(payload.state, S.Commit(commit.identity, payload.baseHead, commit.tree))
       saved <- saveC(h, store, from, payload.copy(state = next), core)
       retained <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)

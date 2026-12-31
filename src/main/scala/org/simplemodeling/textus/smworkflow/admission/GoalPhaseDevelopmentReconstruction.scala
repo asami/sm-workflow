@@ -328,6 +328,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       else from.suspension.isEmpty && payload.prefixSelection.forall(_.supersededQuestion.isEmpty)),
       "selection requires its current unissued canonical native frontier")
     state <- selectedStateC(controller, payload, actualAnswer)
+    _ <- if (state.plan == controller.plan) Consequence.unit
+      else GoalPhaseGitPlanAdmission.admitC(d, core, Some(controller.plan), state.plan, payload.observation.head)
     event = if (state.stage == O.Stage.Decision && state.decision.nonEmpty)
       "development-reconstruction-uncertain" else "development-reconstructed-" + state.stage.toString
     _ <- _check(domain.statemachine.GoalPhaseRunLifecycle.permits(controller.stage.toString, event, state.stage.toString),

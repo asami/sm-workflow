@@ -245,7 +245,8 @@ private[smworkflow] object StandardWorkflowRuntime {
           else Consequence.success(Option.empty[GoalPhaseRemainingPlanAdoption.InventoryRegistration])
         selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory, registration,
           earlierState = request.operation == GoalPhaseNativeRun.advanceOperation.operation)
-      } yield selected
+        proposedPaths = if (reconstruction.nonEmpty) proposal.toVector.flatMap(_.plan.phaseOwnedPaths) else Vector.empty
+      } yield selected._1 -> (selected._2 ++ proposedPaths).distinct
     }
     current <- if (binding._1 == loaded._1) Consequence.success(settings)
       else _goal_settings_c(binding._1, target, creation, core, managed.map(_.workspace))

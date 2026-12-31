@@ -430,6 +430,33 @@ final class GoalPhaseNativeClosureSpec extends AnyWordSpec with Matchers with Gi
   }
 
   "Bounded EOF correction" should {
+    "select the remaining Step changes when an admitted correction restores an exact parent entry" in {
+      Given("a reviewed Scala file with one added blank last line and a separate meaningful documentation change")
+      val source = _change()
+      val document = _change(path = "docs/check.md", before = "1" * 40, after = "2" * 40)
+      val normalized = source.copy(oldBlob = source.newBlob, newBlob = source.oldBlob)
+      val admitted = take(_admit(Vector(normalized), Map(
+        "d" * 40 -> _blob("source\n"), "e" * 40 -> _blob("source\n\n"))))
+
+      When("the Step computes its effective selection for the commit intent")
+      val remaining = K.effectiveSelectionPathsC(Vector(source, document), _paths, admitted)
+      val noChange = K.effectiveSelectionPathsC(Vector(source), Vector(source.path.value), admitted)
+
+      Then("the meaningful change is selected and a completely normalized delta cannot prepare a commit")
+      take(remaining) shouldBe Vector(document.path.value)
+      noChange.isSuccess shouldBe false
+
+      When("the admitted normalization leaves a difference from the parent blob or mode")
+      val otherBlob = source.copy(oldBlob = Some(take(GitObjectId.parseC("f" * 40))))
+      val otherMode = source.copy(oldMode = "100755")
+      val withBlobDifference = K.effectiveSelectionPathsC(Vector(otherBlob, document), _paths, admitted)
+      val withModeDifference = K.effectiveSelectionPathsC(Vector(otherMode, document), _paths, admitted)
+
+      Then("both filenames remain in each effective selection")
+      take(withBlobDifference) shouldBe _paths
+      take(withModeDifference) shouldBe _paths
+    }
+
     "admit multiple regular files with only extra terminal LF removal and preserve original targets" in {
       Given("earlier actual-shaped EOF-only findings covering two owned files and exact typed old/new blobs")
       val changes = Vector(_change(), _change("docs/check.md", "1" * 40, "2" * 40, "100755"))

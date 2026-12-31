@@ -45,7 +45,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     "The original unanswered question is retained as superseded-by-adoption, without an answer. " +
     "Accepted Steps, commits, reviews, base and repair history remain. Review condition adoption adds one required Step condition " +
     "for newly issued and future unaccepted work and consumes one ordinary repair. Current primary-Component inventory adoption " +
-    "only appends explicitly registered literal paths to the current Step, preserves all conditions and consumes no repair. " +
+    "only appends admitted literal paths to the current Step, preserves all conditions and consumes no repair. " +
     "Ordinary same-purpose inventory-only semantic results use native automatic continuation before Human; this manual contract remains readable for past receipts and actual concerns. No check, Submit, Advance or commit runs here."
 
   final case class CheckedReview(candidate: O.Snapshot, checksReceipt: String) derives io.circe.Codec.AsObject
@@ -271,9 +271,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
           "historically accepted work keeps its original contract."
       } + target.currentInventory.fold("") { inventory =>
         " Current Component " + inventory.componentInstance + ", Step " + inventory.stepIdentity +
-          "; append " + inventory.appendedPaths.mkString(", ") + ". Registered candidatePaths/staging ordinals: " +
+          "; append " + inventory.appendedPaths.mkString(", ") + ". Candidate staging ordinals: " +
           inventory.candidatePaths.zipWithIndex.map((path, index) => (index + 1).toString + "=" + path).mkString(", ") +
-          ". Preserve earlier ordinals and completed-Step Git selections; current-Step selection must include the appended paths."
+          ". Preserve earlier staging ordinals and completed Step receipts. Commit selection follows the accepted candidate within the adopted scope."
       })
 
   def adoptC(source: H.Source, d: F.Declaration, core: ActionCall.Core, input: V.GoalPhaseRemainingPlanAdoptionInput):
@@ -303,6 +303,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       case None => installation.evidence.admitC(core, reference, binding)
     }
     state <- _adopted_c(source, actual, reference.identity, input.rationale)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(source.controller.plan), state.plan,
+      source.controller.candidateBase.head)
     payload = TypedValue(codec.typeIdentity, Payload(actual, reference, source.session.participantIdentity, input.rationale, authority))
     _ <- if (held) for {
       _ <- if (source.from == source.session.current && domain.statemachine.GoalPhaseRunLifecycle.permits(
@@ -500,7 +502,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       _ <- checked.fold(Consequence.unit)(value => _review_candidate_current_c(source, d, core, value))
       metadata = CurrentInventoryTarget(core.component.get.core.instanceId.canonicalKey, step, added, d.candidatePaths, checked)
       _ <- if (_valid_inventory_target(metadata)) Consequence.unit
-        else F.invalid("Every appended current inventory path requires explicit finite host candidatePaths registration")
+        else F.invalid("Every appended current inventory path must appear in the finite literal candidate-path projection")
     } yield Some(metadata)
     target = Target(source.from.identity.value, H.identity(source).value, source.from.revision.value.toString,
       pending.revision.value.toString, source.controller.plan, source.controller.base, source.controller.completed,

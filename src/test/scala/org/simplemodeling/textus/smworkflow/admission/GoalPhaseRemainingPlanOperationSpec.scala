@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.file.{Files, Path}
+import io.circe.Json
 import io.circe.generic.auto.*
 import io.circe.syntax.*
 import org.goldenport.Consequence
@@ -168,6 +169,18 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
     Vector("test"), repairLimit = 2)
   override protected def goal_selected_paths(goal: ThreeWorkflowRuntimeParameters.Goal): Vector[Vector[String]] =
     _plan.steps.map(_.ownedPaths)
+  override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
+    val configuration = super.process_plan(root, scenario, goal)
+    if (!Files.exists(root.resolve("bounded-git-arguments"))) configuration
+    else configuration.mapObject { obj =>
+      val repositories = obj("gitRepositories").get.mapArray(_.map { repository =>
+        if (!repository.hcursor.get[String]("identity").contains("sm-workflow-git")) repository
+        else repository.mapObject(r => r.add("limits", r("limits").get.mapObject(
+          _.add("argumentBytes", Json.fromInt(512)))))
+      })
+      obj.add("gitRepositories", repositories)
+    }
+  }
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     val fresh = !Files.exists(root.resolve("repository/build.sbt"))
     super._prepare_sbt_build_(root, scenario)
@@ -289,19 +302,25 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
       } yield ())
   }
 
-  private[admission] def qualifyStepDeferral(): Unit = {
+  private[admission] def qualifyStepDeferral(boundedGitArguments: Boolean = false): Unit = {
     val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/step-deferral")
       .toAbsolutePath), "episode-").toRealPath()
     var session = ""
     var pending = Option.empty[InstanceRecord]
-    val nextPlan = _plan.copy(revision = "step-deferral-2",
-      steps = Vector(_plan.steps(1).copy(dependencies = Vector.empty), _plan.steps(2)))
-    _episode(root, initialize = true) { episode =>
+    var adoption = List.empty[Property]
+    val argumentLimit = root.resolve("bounded-git-arguments")
+    val successorPath = if (boundedGitArguments)
+      Vector.fill(5)("retained-step-directory-" + ("a" * 115)).mkString("/") + "/step-2.txt"
+    else _paths(1)
+    val initialPlan = _plan.copy(steps = _plan.steps.updated(1, _plan.steps(1).copy(ownedPaths = Vector(successorPath))))
+    val nextPlan = initialPlan.copy(revision = "step-deferral-2",
+      steps = Vector(initialPlan.steps(1).copy(dependencies = Vector.empty), initialPlan.steps(2)))
+    _episode(root, initialize = true, plan = initialPlan) { episode =>
       session = episode.invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input)).sessionId
       episode.advance(session)
       val original = _business(episode.work(session))
       val rationale = "SPECIFICATION-OWNED future scope proposal"
-      val questionPlan = _plan.copy(revision = "question-2", steps = _plan.steps.map(step =>
+      val questionPlan = initialPlan.copy(revision = "question-2", steps = initialPlan.steps.map(step =>
         step.copy(purpose = step.purpose + " with the proposed refinement")))
       episode.submit(episode.work(session), "decision-needed", Some(R.Proposal("step-deferral-question", "1", rationale, questionPlan)))
       episode.advance(session).kind shouldBe "Human"
@@ -318,16 +337,41 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, public).toRecord(), None)))
       val input = V.GoalPhaseRemainingPlanAdoptionInput(session, description.target, public,
         "SPECIFICATION-OWNED authorization of full deferral", V.WorkflowArtifactReference("spec-deferral-directive", "1"))
-      val properties = List(Property("input", input.toRecord(), None))
-      episode.call(GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).isSuccess shouldBe false
+      adoption = List(Property("input", input.toRecord(), None))
+      episode.call(GoalPhaseRemainingPlanAdoption.adoptionOperation, adoption).isSuccess shouldBe false
       episode.remaining(description, input)
-      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties)
-        .outcome shouldBe "recorded-awaiting-continuation"
-      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties)
-        .outcome shouldBe "already-recorded"
       take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe
         take(WorkflowInstanceRecordJsonV1.encodeC(pending.get))
       original.completed shouldBe Vector.empty
+    }
+    if (boundedGitArguments) {
+      Files.createFile(argumentLimit)
+      _episode(root) { episode =>
+        val rejected = episode.call(GoalPhaseRemainingPlanAdoption.adoptionOperation, adoption)
+        rejected.isSuccess shouldBe false
+        rejected.toString should include ("Candidate Git selection needs check-selected-index")
+        rejected.toString should include (successorPath)
+        episode.current(session).revision shouldBe pending.get.revision
+        _checks(root) shouldBe 0
+      }
+      Files.delete(argumentLimit)
+    }
+    _episode(root) { episode =>
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, adoption)
+        .outcome shouldBe "recorded-awaiting-continuation"
+      episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, adoption)
+        .outcome shouldBe "already-recorded"
+    }
+    if (boundedGitArguments) {
+      Files.createFile(argumentLimit)
+      _episode(root) { episode =>
+        val rejected = episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+        rejected.isSuccess shouldBe false
+        rejected.toString should include ("Candidate Git selection needs check-selected-index")
+        episode.current(session).revision shouldBe pending.get.revision
+        _checks(root) shouldBe 0
+      }
+      Files.delete(argumentLimit)
     }
     _episode(root) { episode =>
       val activation = episode.advance(session)

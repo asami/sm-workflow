@@ -151,6 +151,8 @@ private[smworkflow] object GoalPhaseStepDeferral {
         _ <- if (actual == target) Consequence.unit
           else F.invalid("Step deferral description is stale; describe the actual current Plan revision")
         dispositions <- _dispositions_c(source, actual.captured.plan, proposal, reference)
+        _ <- GoalPhaseGitPlanAdmission.admitC(declaration, core, Some(source.controller.plan), actual.captured.plan,
+          source.controller.tipSnapshot.head)
         _ <- _record_c(declaration, core, Saved(target, reference, input.rationale, dispositions))
       } yield "recorded-awaiting-continuation"
     }
@@ -316,6 +318,7 @@ private[smworkflow] object GoalPhaseStepDeferral {
       head <- GitObjectId.parseC(observed.head)
       changed <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeChanges(base, head)).flatMap(_.valueC)
       anchor = O.Snapshot(observed.head, observed.tree)
+      _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(old), nextPlan, anchor.head)
       _ <- if (dispositions.forall(record => record.transfer.accepted.isEmpty ||
           source.accepted.get(record.transfer.scope.step).exists(_.candidate.tree == anchor.tree)))
         Consequence.unit

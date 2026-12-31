@@ -1074,14 +1074,31 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           GoalPhaseRemainingPlanAdoption.projectReviewInventoryC(human, proposal.get.plan)
         case _ => Consequence.success(Vector.empty[String])
       }
-      registeredpaths <- (located, registration, proposal) match {
-        case (Human(human, _, _), Some(value), Some(proposed)) if reviewinventory && controller.cursor < controller.plan.steps.size &&
+      proposedpaths <- (located, proposal) match {
+        case (Human(human, _, _), Some(proposed)) if reviewinventory && controller.cursor < controller.plan.steps.size &&
             controller.decisionSource.exists(Set(O.Stage.Implementation, O.Stage.Repair)) &&
             proposed.plan.steps.map(_.ownedPaths) != controller.plan.steps.map(_.ownedPaths) =>
-          GoalPhaseRemainingPlanAdoption.InventoryRegistration.projectC(value, human, proposed)
+          registration match {
+            case Some(value: GoalPhaseRemainingPlanAdoption.InventoryRegistration.Batch) =>
+              GoalPhaseRemainingPlanAdoption.InventoryRegistration.projectC(value, human, proposed)
+            case legacy =>
+              GoalPhaseRemainingPlanAdoption.resolveRetainedInventoryC(human, proposed).flatMap { selected =>
+                val proposedplan = selected.map(_.plan).getOrElse(proposed.plan)
+                val single = legacy.collect { case value: GoalPhaseRemainingPlanAdoption.InventoryRegistration.Single => value }
+                single.filter(value => value.sessionId == source.current.identity.value &&
+                  value.stepIdentity == controller.step.identity && value.currentRevision == controller.plan.revision) match {
+                  case Some(value) if value.proposedRevision != proposedplan.revision =>
+                    F.invalid("Current inventory crosses the explicitly registered proposed Plan revision")
+                  case Some(value) =>
+                    value.selectC(source.current.identity.value, controller.step.identity, controller.plan, proposedplan)
+                  case None => O.currentInventoryPathsC(controller.plan,
+                    proposedplan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance), controller.step.identity)
+                }
+              }
+          }
         case _ => Consequence.success(Vector.empty[String])
       }
-    } yield (controller.plan, (extended ++ reviewpaths ++ registeredpaths).distinct)
+    } yield (controller.plan, (extended ++ reviewpaths ++ proposedpaths).distinct)
 
     def apiReviewWorkC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {

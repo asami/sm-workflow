@@ -309,17 +309,17 @@ be mixed into inventory adoption. The historical engineering case added exactly
 project generates its ABI from CML.
 
 R14. Additions are finite, unique, standard-valid literal relative paths.
-Duplicate, already owned or covered by the current Step, traversal/root,
-wildcard, parent expansion and overlapping additions refuse. Description
-requires every added literal path in the same-repository host's finite
-`candidatePaths`. The target's optional typed
-`currentInventory` contains `componentInstance`, `stepIdentity`, `appendedPaths`
-and complete ordered `candidatePaths`. A checked Review source adds `review`
-with the exact `candidate` and `checksReceipt`. Description
-shows the path-to-staging-ordinal mapping and explains the separate registration
-of the current Step's Git selection. Existing ordinals and earlier Step selections
-must remain intact. Plan direction does not grant File, staging, Git or commit
-capabilities. Omitted metadata remains legacy-compatible; present null,
+Duplicate, already owned or covered by the current Step, traversal/root, wildcard, parent expansion and
+overlapping additions refuse. For the standard same-repository runtime, the
+description projects validated proposed paths into `candidatePaths`, preserving
+earlier staging ordinals. Explicit fixed compositions require the paths in their
+declared candidate scope. The target's optional typed `currentInventory` contains
+`componentInstance`, `stepIdentity`, `appendedPaths` and complete ordered
+`candidatePaths`. A checked Review source adds `review` with the exact
+`candidate` and `checksReceipt`. The adopted Plan sets the ownership boundary
+for later staging. Step closure selects the literal delta of the newly accepted
+candidate. Plan direction does not grant File, staging, Git or commit capabilities.
+Omitted metadata remains legacy-compatible. Present null,
 malformed/extra nested keys, missing inventory metadata on an append,
 cross-Step/excess paths and coexistence with `reviewRepair` refuse.
 
@@ -330,7 +330,8 @@ uses `sessionId`, `stepIdentity`, `currentRevision`, `proposedRevision` and
 `paths` and adds the exact `base` snapshot, using the WorkOrder's `originalBase`.
 Its `currentRevision` names the adopted predecessor and `proposedRevision`
 names the effective revision of the retained proposal, including an effective
-revision assigned by the runtime.
+revision assigned by the runtime. The standard candidate projection needs no
+registration when no registration constrains the invocation.
 
 ```json
 {

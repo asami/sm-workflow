@@ -51,6 +51,9 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _ <- if (core != null && core.executionContext != null && operation != null && selection != null &&
         (operation match {
           case GitOperation.StageSelectedAll(id) => id == selection.identity
+          case GitOperation.CheckSelectedIndex(id, _) => id == selection.identity
+          case GitOperation.SelectedIndexChanges(id, _) => id == selection.identity
+          case GitOperation.CommitSelected(id) => id == selection.identity
           case _ => false
         })) Consequence.unit
       else Consequence.stateConflict("Workflow selected Git target or operation is absent or crossed")
