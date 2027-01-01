@@ -26,6 +26,9 @@ Plan: [Phase 28.3](phase-28.3.md).
 
 ## P283-06 — Operational FixCheck activation
 
+- [ ] Reconcile all 1.0.0 Scalafix ignores with the release record. Execute each original assertion and its valid control with the current Scalafix and real Scala 3.9 inputs. Record versions and outcomes.
+- [ ] Re-enable recovered cases. For each remaining ignore, verify the upstream limitation, affected version, issue and retry condition. Report passed, failed and ignored counts separately. Verify switch/configuration tests and P283-04 invalid controls actually ran.
+
 - [ ] Confirm P283-04 replay and invalid controls passed and P283-05 collection is available. Verify normal publishLocal and actual installed artifact selection. Record previous and effective master, site and project settings.
 - [ ] Step — verify an actual FixCheck execution for the current Step delta.
 - [ ] Phase close — verify an actual FixCheck execution for the cumulative Phase delta, including an earlier Step change.

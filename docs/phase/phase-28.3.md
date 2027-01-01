@@ -174,6 +174,19 @@ strategies and prompts.
 
 ## P283-06 — Enable operational FixCheck
 
+Before activation, revisit every unit test marked `ignore` for a Scalafix
+limitation during the Scala 3.9 migration to 1.0.0. Match the release list
+to the retained test bodies and original expectations. Run each case with
+the ignore lifted in a trial build using the current Scalafix public API,
+real Scala 3.9 classpath and compiler SemanticDB. Check the expected finding
+and a valid control. Restore passing cases to the normal suite.
+
+For each remaining upstream limitation, record the suite, case, versions,
+observed diagnostic, upstream issue and condition for retry. Keep the ignore
+specific to the affected case and version. Count ignored cases separately
+from passes. Investigate any other failure as a regression. Keep switch and
+configuration tests active. The P283-04 invalid controls remain mandatory.
+
 After the P283-04 replay meets the acceptance criteria and P283-05 collection
 is available, run normal `publishLocal`, verify the installed CLI loads the
 qualified artifacts and enable the operational settings. Record the prior and
