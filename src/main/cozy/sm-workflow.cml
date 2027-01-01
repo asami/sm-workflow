@@ -114,6 +114,7 @@ org.simplemodeling.textus.smworkflow
 |------+------|--------------|
 | sessionId | string | 1 |
 | sourceHistoryObservationResource | string | ? |
+| reviewEvidenceRecovery | string | ? |
 
 ## GoalPhaseDiagnosticSelection
 
@@ -1740,6 +1741,22 @@ OperationResult
 |------+------|--------------|
 | sessionId | string | 1 |
 
+## GoalPhaseProtectedHistoryCompatibilityInput
+
+### DESCRIPTION
+
+Select the exact stopped historical review revision and a clean direct successor of the original committed candidate. The paths must be the exact bounded compatibility delta, disjoint from the protected history and active Step scope.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| priorReviewSessionId | string | 1 |
+| priorReviewRevision | string | 1 |
+| successorHead | string | 1 |
+| successorTree | string | 1 |
+| paths | string | + |
+
 ## GoalPhaseProtectedHistoryReviewDescriptionInput
 
 - input-kind :: COMMAND
@@ -1749,6 +1766,7 @@ OperationResult
 | name | type | multiplicity |
 |------+------|--------------|
 | sessionId | string | 1 |
+| compatibility | GoalPhaseProtectedHistoryCompatibilityInput | ? |
 
 ## GoalPhaseProtectedHistoryReviewDescriptionResult
 
@@ -1774,6 +1792,7 @@ OperationResult
 |------+------|--------------|
 | sessionId | string | 1 |
 | reviewSessionId | string | 1 |
+| compatibility | GoalPhaseProtectedHistoryCompatibilityInput | ? |
 
 ## GoalPhaseStepReviewDescriptionResult
 
@@ -2137,6 +2156,7 @@ OperationResult
 | decisionReference | WorkflowArtifactReference | ? |
 | inventoryContinuation | Record | ? |
 | deliveryRoute | Record | ? |
+| advisorySelection | GoalPhaseReviewAdvisorySelection | ? |
 
 ## GoalPhaseOrderedDecisionResultReference
 
@@ -2658,6 +2678,43 @@ OperationResult
 | dependencyValidation | org.goldenport.record.Record | ? |
 | diagnosticRepair | org.goldenport.record.Record | ? |
 | contextAssessment | GoalPhaseContextAssessment | ? |
+
+The public result Record may also contain an optional `advisorySelection` of
+type GoalPhaseReviewAdvisorySelection. It is a separate ReviewStep adjunct and
+is retained alongside the generated GoalPhaseWorkResult value.
+
+## GoalPhaseReviewAdvisorySelection
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| findingOrdinals | int | * |
+| evidenceReferences | string | * |
+| ambiguityRationale | string | 1 |
+| competingApproaches | GoalPhaseReviewCompetingApproaches | ? |
+
+## GoalPhaseReviewCompetingApproaches
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| items | GoalPhaseReviewCompetingApproach | * |
+
+## GoalPhaseReviewCompetingApproach
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| findingOrdinal | int | 1 |
+| kind | string | 1 |
+| action | string | 1 |
+| rationale | string | 1 |
+| affectedPaths | string | * |
+| reviewReference | string | 1 |
+| checksReference | string | 1 |
 
 ## GoalPhaseContextAssessment
 
@@ -4326,6 +4383,16 @@ on = ordered-plan-selected
 ##### TRANSITION
 
 to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
+to = Implementation
 on = protected-history-review-adopted
 
 ##### TRANSITION
@@ -4392,6 +4459,16 @@ on = implementation-decision-needed
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = InspectCandidate
 on = repair-policy-adopted
 
@@ -4449,8 +4526,23 @@ on = candidate-observed
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = Validation
 on = qualification-selected
+
+##### TRANSITION
+
+to = Review
+on = review-tests-deferred
 
 ##### TRANSITION
 
@@ -4546,6 +4638,16 @@ on = checks-repair-required
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = Triage
 on = repair-policy-adopted
 
@@ -4585,6 +4687,16 @@ to = Review
 on = triage-escalated
 
 #### Review
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4640,6 +4752,16 @@ on = review-followup-validation
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = Validation
 on = toolchain-validation-retry
 
@@ -4689,6 +4811,16 @@ to = Decision
 on = repair-decision-needed
 
 #### Closing
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4746,6 +4878,16 @@ to = PhaseInspection
 on = last-step-closed
 
 #### PhaseInspection
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4808,6 +4950,16 @@ to = PhaseValidation
 on = phase-candidate-observed
 
 #### PhaseValidation
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4878,6 +5030,16 @@ on = validation-repair-adopted
 
 ##### TRANSITION
 
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
+
+##### TRANSITION
+
 to = PhaseReview
 on = repair-policy-adopted
 
@@ -4927,6 +5089,16 @@ to = Decision
 on = phase-review-decision-needed
 
 #### PhaseClosing
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -4994,6 +5166,16 @@ to = Closed
 on = phase-repository-closed
 
 #### Decision
+
+##### TRANSITION
+
+to = Implementation
+on = step-deferral-implementation
+
+##### TRANSITION
+
+to = PhaseInspection
+on = step-deferral-phase-inspection
 
 ##### TRANSITION
 
@@ -6523,6 +6705,12 @@ subject-type = RepositorySyncPolicyDecisionRequest
 
 ##### PendingMergePrepared
 
+##### MergeFormatting
+
+##### MergeFormattingIntent
+
+##### MergeFormattingStageIntent
+
 ##### MergeConflicted
 
 ##### MergeResolutionAdmitted
@@ -6811,6 +6999,21 @@ when = sync.ConflictDecisionRequired, conflict.Retained, nativeReview.Retained, 
 
 state = PendingMergePrepared
 when = sync.PendingMergePrepared, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting
+
+state = MergeFormatting
+when = sync.MergeFormatting, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting-intent
+
+state = MergeFormattingIntent
+when = sync.MergeFormattingIntent, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting-stage-intent
+
+state = MergeFormattingStageIntent
+when = sync.MergeFormattingStageIntent, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
 
 ##### merge-validated
 
@@ -7504,6 +7707,11 @@ on = native-review-inputs-validation-retained
 
 ##### TRANSITION
 
+to = MergeFormatting
+on = native-format-started
+
+##### TRANSITION
+
 to = ValidationChecking
 on = native-check-prepared
 
@@ -7511,6 +7719,37 @@ on = native-check-prepared
 
 to = MergeValidated
 on = native-validation-admitted
+
+#### MergeFormatting
+
+##### TRANSITION
+
+to = MergeFormattingIntent
+on = native-format-prepared
+
+##### TRANSITION
+
+to = MergeFormattingStageIntent
+on = native-format-stage-prepared
+
+##### TRANSITION
+
+to = PendingMergePrepared
+on = native-format-candidate-observed
+
+#### MergeFormattingIntent
+
+##### TRANSITION
+
+to = MergeFormatting
+on = native-format-recorded
+
+#### MergeFormattingStageIntent
+
+##### TRANSITION
+
+to = MergeFormatting
+on = native-format-stage-recorded
 
 #### ValidationChecking
 
@@ -7742,6 +7981,11 @@ on = native-review-rejected
 
 ##### TRANSITION
 
+to = Converged
+on = external-reconciliation-observed
+
+##### TRANSITION
+
 to = RepairBudgetContinuationAdmitted
 on = repair-budget-continuation
 
@@ -7827,10 +8071,25 @@ on = native-repair-candidate-observed
 
 ##### TRANSITION
 
+to = Converged
+on = external-reconciliation-observed
+
+##### TRANSITION
+
 to = MergeCheckContinuationAdmitted
 on = native-merge-check-continuation-admitted
 
 #### ReviewDecisionRequired
+
+##### TRANSITION
+
+to = MergeAdmitted
+on = native-merge-admitted
+
+##### TRANSITION
+
+to = Converged
+on = external-reconciliation-observed
 
 ##### TRANSITION
 
@@ -8584,6 +8843,8 @@ A daily AI review stopped by a daily-policy preparation error or a retained outc
 
 Ordinary Advance also recovers a conclusively returned verified daily review rejected at public decoding, typed conversion or canonical validation. It records at most one automatic retry for the same candidate and retained checks under independently bound verified-free routing. If the second response conclusively returns unusable, the retained independent Codex assignment may follow when authorized.
 
+When a conclusively returned native Step review requests a consumed follow-up again, ordinary Advance leaves that result and the used action in history. It can retire the available, unclaimed provider WorkOrder and issue the already authorized independent caller review of the same checked candidate. It does not accept the discarded verdict, run its requested action again or repeat successful checks. Claimed, unresolved or changed work remains at its existing admission boundary.
+
 Optional reissueUnknownReview is the full native review attempt identity. The authenticated Phase participant authorizes one fresh independent review of the same checked candidate after an eligible returned UNKNOWN. A public-result, typed-conversion or canonical-result rejection is eligible when the retained receipt proves a completed provider response for the exact review and the same independent authority. An old receipt may prove completion without the original Record. New rejections attach a managed Evidence reference when available and the retry uses the recorded diagnosis. The original attempt remains UNKNOWN, and the accepted checks and repair counters remain in place. An intent without a retained return, an issued reviewer, a changed candidate, or a reissue already consumed at this frontier is ineligible. Ordinary Advance uses the recorded reissue once. If both provider reviews return unusable results, ordinary Advance can issue the retained independent Codex assignment when the same assignment is authorized and both attempts have conclusive provider receipts. This option is exclusive with releaseUnstartedReview and sourceHistoryObservationResource.
 
 Optional reviewFollowupSuite selects one exact registered fully qualified TestOnly suite. After a Step review-scope correction, an evidence-only review stop can select the suite directly, including from its already pending unanswered legacy question. A real business question and an answered Decision retain their original routes. This option also supports the existing eligible Step Review frontier after ResumeAssignedWork. Use ordinary Advance afterward to retain the successful checks, run the missing check, and issue an independent review.
@@ -8591,6 +8852,10 @@ Optional reviewFollowupSuite selects one exact registered fully qualified TestOn
 Optional reviewFollowupFailureResource is an absolute local file URI for the authenticated Phase participant's exact caller observation after a fixed Step review TestOnly exited nonzero but failed to save its result. Supply target from describeGoalPhaseValidationRecovery, invocation from the original Advance log, and terminalLog and junitReport references as {uri, sha256}. Use only the original caller's digest-bound records from that invocation and candidate. The runtime checks the current intent and candidate, fixed program, workspace, matching CNCF terminal event and complete failed suite before retaining a separate observation. The old native result remains absent. Ordinary Advance uses this failure for the existing repair path. This option is exclusive with other continuation options.
 
 Optional reviewTestReselection is an authenticated participant direction to omit one named optional case from a conclusively ended supplemental Step TestOnly. The JSON fields are sourceRevision, completedRevision, head, tree, suite, excludedCase, and reason. It requires one complete report showing exactly that cancellation and no failed tests. The decision retains the failed check, authenticates the required successful prefix, and selects only the exact replacement using registered TestOnly programs and the existing literal case selector. Ordinary Advance runs the replacement and may issue the independent Step review. This option is exclusive with the other continuation options.
+
+Optional resumeDeferredPlanning is the exact native revision of an accepted Defer on the current ordinary Plan-revision decision. The authenticated participant may explicitly reopen the saved proposal as a fresh Human question in the same Session. The original answer and adopted Plan remain in history. Reopening issues no semantic work or checks and adopts no proposal. Repeat of the exact request displays the newly issued unanswered question. Without this option, Defer stays quiet. This option is exclusive with the other continuation options.
+
+Optional reviewEvidenceRecovery is a closed JSON object with workResource, candidate (head and tree), checksReceipt, issueIdentities, and material (checks, definitions, and sourceRanges containing path, firstLine, and lastLine). The authenticated Phase participant selects all recurring findings of the actual prior independent Step review on the exact checked candidate. The reviewer must have explicitly identified each finding as evidence-only. The exact ordinary caller RepairStep must be available and unclaimed with prior provider effects accounted for. The runtime verifies the selection's authority and at least one available item before retaining the transition. The old review and its issues, successful checks, and repair counts remain in history. A separate ordinary Advance resumes independent review. This continuation is exclusive with the other continuation options.
 
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
@@ -8616,6 +8881,8 @@ GoalPhaseAdvanceInput
 | reviewFollowupSuite | string | ? |
 | reviewFollowupFailureResource | string | ? |
 | reviewTestReselection | string | ? |
+| resumeDeferredPlanning | string | ? |
+| reviewEvidenceRecovery | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |
@@ -8721,7 +8988,7 @@ GoalPhaseClosureRecoveryResult
 
 ##### DESCRIPTION
 
-At the original unissued whole-Phase candidate with a missing fixed FixCheck binding, return the exact FixCheck deferral target and only DeferPhaseFixCheck. Otherwise read only the exact currently unresolved selected native Validation check, genuine known-failed single whole-Phase Decision, or distinct confirmed terminated TimedOut/incomplete single whole-Phase Decision for sessionId. Return decision-required, its complete current target and recoveryOperation recoverGoalPhaseValidation. Unknown and known-failed targets retain exactly AuthorizeNewAttempt and Defer. Only a confirmed timeout offers exactly AuthorizeNewAttempt, LimitedRepair, Defer, in that order. Present AuthorizeNewAttempt as deadline extension with unchanged wire meaning: one NEW attempt of the SAME candidate/check with actual current host permissions and normal configured deadline, without a required source change or corrective Step. The normal host deadline must actually be adjusted before separate Advance; authorization does not change its configured value. LimitedRepair permits bounded investigation/preparation: fix known errors, identify the test actually executing at termination from actual start/end observations and retained output with diagnostic stack/process evidence when needed, investigate/debug suspected hang and fix established causes. Timeout alone is not proof of hang; the last printed test may already have completed. Report test identity unknown or evidence missing honestly; investigation may establish normal slow execution or external wait rather than deadlock. CNCF owns execution and result interpretation; no app regex parser or fabricated current-test identity supplies evidence. Defer permits deeper investigation without retry. Existing unknown and knownFailedPhase representations retain their meaning and wire when the optional terminatedTimeoutPhase is absent. A present terminatedTimeoutPhase is the complete actual source.kind=terminated-timeout record, mutually exclusive with knownFailedPhase/dependency, strictly canonical and exactly bound to all shared outer Session/Plan/base/candidate/source/frontier/check/attempt/intent fields. Require actual contiguous original intent/result/final receipt proof, all Steps accepted, exact unsuspended Decision and one unchanged whole-Phase candidate/check; missing/UNKNOWN, not-started, cancelled, termination-unconfirmed, other incomplete, Step/multi-check/review/closure/pending-repair/stale/crossed sources refuse this extension. HumanNewAttempt for an unresolved check preserves unknown history. Ordinary .textus/config.json textus.subsystem.process-execution.plan is a JSON string; its exact selected sbtPrograms target/identity/operation has complete finite limits including positive Long executionTimeoutMillis in milliseconds. The host may extend only that selected deadline while preserving all other program fields/programs; CNCF owns interpretation and execution, and sm-workflow production does not parse that plan. Original timeout receipt/output, history, Plan/revision, base, accepted prefix, candidate and counters remain. Description acquires no authority, mutates no storage and performs no effect. Historical provider-observation mode is unsupported; partial output or absence of a result cannot establish a completed outcome or NotExecuted.
+At the original unissued whole-Phase candidate with a missing fixed FixCheck binding, return the exact FixCheck deferral target and only DeferPhaseFixCheck. Otherwise read only the exact currently unresolved selected native Validation check, genuine known-failed single whole-Phase Decision, or distinct confirmed terminated TimedOut/incomplete single whole-Phase Decision for sessionId. Return decision-required, its complete current target and recoveryOperation recoverGoalPhaseValidation. Unknown and known-failed targets retain exactly AuthorizeNewAttempt and Defer, except that an unresolved supplemental Step review TestOnly names its suites in reviewTests and offers AuthorizeNewAttempt, DeferReviewTests, Defer. Only a confirmed timeout offers exactly AuthorizeNewAttempt, LimitedRepair, Defer, in that order. Present AuthorizeNewAttempt as deadline extension with unchanged wire meaning: one NEW attempt of the SAME candidate/check with actual current host permissions and normal configured deadline, without a required source change or corrective Step. The normal host deadline must actually be adjusted before separate Advance; authorization does not change its configured value. LimitedRepair permits bounded investigation/preparation: fix known errors, identify the test actually executing at termination from actual start/end observations and retained output with diagnostic stack/process evidence when needed, investigate/debug suspected hang and fix established causes. Timeout alone is not proof of hang; the last printed test may already have completed. Report test identity unknown or evidence missing honestly; investigation may establish normal slow execution or external wait rather than deadlock. CNCF owns execution and result interpretation; no app regex parser or fabricated current-test identity supplies evidence. Defer permits deeper investigation without retry. Existing unknown and knownFailedPhase representations retain their meaning and wire when the optional terminatedTimeoutPhase is absent. A present terminatedTimeoutPhase is the complete actual source.kind=terminated-timeout record, mutually exclusive with knownFailedPhase/dependency, strictly canonical and exactly bound to all shared outer Session/Plan/base/candidate/source/frontier/check/attempt/intent fields. Require actual contiguous original intent/result/final receipt proof, all Steps accepted, exact unsuspended Decision and one unchanged whole-Phase candidate/check; missing/UNKNOWN, not-started, cancelled, termination-unconfirmed, other incomplete, Step/multi-check/review/closure/pending-repair/stale/crossed sources refuse this extension. HumanNewAttempt for an unresolved check preserves unknown history. Ordinary .textus/config.json textus.subsystem.process-execution.plan is a JSON string; its exact selected sbtPrograms target/identity/operation has complete finite limits including positive Long executionTimeoutMillis in milliseconds. The host may extend only that selected deadline while preserving all other program fields/programs; CNCF owns interpretation and execution, and sm-workflow production does not parse that plan. Original timeout receipt/output, history, Plan/revision, base, accepted prefix, candidate and counters remain. Description acquires no authority, mutates no storage and performs no effect. Historical provider-observation mode is unsupported; partial output or absence of a result cannot establish a completed outcome or NotExecuted.
 
 ##### TYPE
 
@@ -8749,7 +9016,7 @@ GoalPhaseValidationRecoveryDescriptionResult
 
 ##### DESCRIPTION
 
-Accept explicit independently evidenced direction for the complete current described target, rationale, actual participant/reference/issuer/time under existing goal-phase-validation-recovery purpose. Validate the choice against the actual decoded and current target: unknown and known-failed allow only AuthorizeNewAttempt and Defer; confirmed timeout allows exactly AuthorizeNewAttempt, LimitedRepair, Defer. Authentication, AI output and old consumed evidence are not consent. DeferPhaseFixCheck records one independent Human direction against the exact original unissued whole-Phase candidate. The original Plan and accepted Step prefix remain. Separate ordinary Advance runs the remaining checks and issues independent Phase review. FixCheck has no execution or outcome receipt. After exact current timeout proof and independent Human admission, LimitedRepair returns the existing result with accepted=true and outcome limited-repair-preparation-required. Request bounded diagnosis/planning for known errors and evidence-based suspected-hang investigation as described above, then describeGoalPhaseFailedPhaseRepair with a captured concrete proposal followed by independently authorized adoptGoalPhaseFailedPhaseRepair. Only an adopted Plan issues the normal corrective Step through separate advanceGoalPhase. LimitedRepair authorizes investigation/preparation, never adoption of an unknown future Plan, retry or check success. It makes no Store/history/Plan/counter/Git/SBT mutation, saves no retry Direction or Decision-to-Decision selection event and leaves the original Decision available for existing interrupted-target proof. Defer also writes nothing and permits deeper investigation without retry. Preserve existing unresolved and known-failed paths. Only AuthorizeNewAttempt on the actual typed confirmed timeout target uses separate GoalPhaseTerminatedTimeoutValidationRecoveryDirection, unchanged schema sm-workflow.goal-phase-terminated-timeout-validation-recovery.v1 and namespace session:ordered-terminated-timeout-validation-recovery:DecisionRevision@1. Re-prove its shared actual terminal source, exact target and no existing direction; save one CAS Direction with pure Unit effect through existing phase-validation-retry-admitted Decision to PhaseValidation. Retained traversal requires the original historical proof, exact participant/reference and adjacent actual successor. Plan/revision/base/candidate/accepted Steps/counters/repair limit remain; generation increases once and new validation projections/namespace are selected. A later SEPARATE ordinary advanceGoalPhase executes the same candidate/check under current normal CNCF deadline configuration; for deadline extension the normal host deadline must actually be adjusted first and authorization changes no configured value. Deadline-only continuation requires no corrective Step or repair-count use. Original timed-out/incomplete output/history never becomes success; the fresh attempt may pass, fail or time out and retains its own receipt. FixCheck deferral confirms candidate freshness through Git/File observations. This Operation executes no Git/File writes, SBT, Start, Submit or Advance and supplies no provider observation, manufactured NotExecuted/success, review acceptance or closure, and does not widen general Decision resumption. Missing, unknown/null, crossed, stale, altered binding or duplicate retry direction refuses. No new approval gate is imposed merely by executor/target/runtime representation changes.
+Accept explicit independently evidenced direction for the complete current described target, rationale, actual participant/reference/issuer/time under existing goal-phase-validation-recovery purpose. Validate the choice against the actual decoded and current target: unknown and known-failed allow only AuthorizeNewAttempt and Defer; a target with reviewTests also allows DeferReviewTests, which retains the unknown outcome, records the tests as a DEFERRED issue and returns the successful required checks to independent review; confirmed timeout allows exactly AuthorizeNewAttempt, LimitedRepair, Defer. Authentication, AI output and old consumed evidence are not consent. DeferPhaseFixCheck records one independent Human direction against the exact original unissued whole-Phase candidate. The original Plan and accepted Step prefix remain. Separate ordinary Advance runs the remaining checks and issues independent Phase review. FixCheck has no execution or outcome receipt. After exact current timeout proof and independent Human admission, LimitedRepair returns the existing result with accepted=true and outcome limited-repair-preparation-required. Request bounded diagnosis/planning for known errors and evidence-based suspected-hang investigation as described above, then describeGoalPhaseFailedPhaseRepair with a captured concrete proposal followed by independently authorized adoptGoalPhaseFailedPhaseRepair. Only an adopted Plan issues the normal corrective Step through separate advanceGoalPhase. LimitedRepair authorizes investigation/preparation, never adoption of an unknown future Plan, retry or check success. It makes no Store/history/Plan/counter/Git/SBT mutation, saves no retry Direction or Decision-to-Decision selection event and leaves the original Decision available for existing interrupted-target proof. Defer also writes nothing and permits deeper investigation without retry. Preserve existing unresolved and known-failed paths. Only AuthorizeNewAttempt on the actual typed confirmed timeout target uses separate GoalPhaseTerminatedTimeoutValidationRecoveryDirection, unchanged schema sm-workflow.goal-phase-terminated-timeout-validation-recovery.v1 and namespace session:ordered-terminated-timeout-validation-recovery:DecisionRevision@1. Re-prove its shared actual terminal source, exact target and no existing direction; save one CAS Direction with pure Unit effect through existing phase-validation-retry-admitted Decision to PhaseValidation. Retained traversal requires the original historical proof, exact participant/reference and adjacent actual successor. Plan/revision/base/candidate/accepted Steps/counters/repair limit remain; generation increases once and new validation projections/namespace are selected. A later SEPARATE ordinary advanceGoalPhase executes the same candidate/check under current normal CNCF deadline configuration; for deadline extension the normal host deadline must actually be adjusted first and authorization changes no configured value. Deadline-only continuation requires no corrective Step or repair-count use. Original timed-out/incomplete output/history never becomes success; the fresh attempt may pass, fail or time out and retains its own receipt. FixCheck deferral confirms candidate freshness through Git/File observations. This Operation executes no Git/File writes, SBT, Start, Submit or Advance and supplies no provider observation, manufactured NotExecuted/success, review acceptance or closure, and does not widen general Decision resumption. Missing, unknown/null, crossed, stale, altered binding or duplicate retry direction refuses. No new approval gate is imposed merely by executor/target/runtime representation changes.
 
 ##### TYPE
 
@@ -9704,6 +9971,8 @@ GoalPhaseStepReviewRequestResult
 
 Describe the exact committed candidate and outstanding protected first-parent effects of an active unissued Step with adopted design. Return the native target and StandaloneFix input for independent code review. This views native history and Git without granting or launching work.
 
+When compatibility is supplied, require the exact stopped historical StandaloneFix review and its completed Compile and unsuccessful TestOnly. Observe the clean direct successor and its exact regular-file delta. The new compatibility-review input binds the successor and ordered checks. The new review separately examines the original protected effects and the compatibility delta. A delta confined to src/test/ requires a fresh positive TestOnly on the successor. Other deltas require fresh Compile and TestOnly.
+
 ##### TYPE
 
 COMMAND
@@ -9731,6 +10000,8 @@ GoalPhaseProtectedHistoryReviewDescriptionResult
 ##### DESCRIPTION
 
 Qualify the exact outstanding protected history from a completed independent native StandaloneFix review bound to the GoalPhase frontier and actual reviewed commit and tree. Require the selected passing checks and every scoped review condition. Preserve accepted Step receipts and repair accounting. Ordinary Advance retains its normal implementation authority.
+
+For compatibility, repeat the exact description selection and provide the distinct completed successor review Session. Adoption retains the original protected-history subject and records the clean successor as the active Step base. Ordinary Advance verifies that base before requesting refreshed advisory design or issuing implementation.
 
 ##### TYPE
 
@@ -9816,6 +10087,8 @@ GoalPhaseCompletionPolicyAdoptionResult
 
 Consume outcome, summary and findings for the actual pending implementation/repair/review work, plus genuine result/artifact reference and only consumed evidence. Return committed accepted/outcome/message data for chat, not another Request. Submit never calls Advance or claims unexecuted checks, Step/Phase release or remote effects.
 
+Current ImplementStep and RepairStep can return outcome partial with empty findings and the typed partialProgress extension. Its fields are done and remaining (bounded lists of work descriptions, with remaining nonempty), changedPaths (literal owned worktree paths) and reason (a concise handoff reason). Supply partialWorkReference with the exact issued continuation identity and expected revision on partial Submit. A partial result cannot carry a Plan or scope proposal, decisions, findings, acceptance observations or validation claims. A separate ordinary Advance may issue the same Step and work kind with fresh generation and a partialResume view referring to the retained result and progress. The owning runtime observes source progress. Unchanged repeated handoffs remain at Wait. Partial intake never changes repair counts or starts validation, review or closure.
+
 Supply exactly one of result or resultResource. resultResource carries the complete selected result JSON through the executing Workflow artifact acquisition policy and unchanged owning result decoder. Resource transport grants no evidence, acceptance or following-effect authority.
 
 ##### TYPE
@@ -9836,6 +10109,7 @@ GoalPhaseWorkResult
 | result | GoalPhaseWorkResult | ? |
 | resultResource | string | ? |
 | callerRouteObservation | org.goldenport.record.Record | ? |
+| partialWorkReference | WorkflowArtifactReference | ? |
 | resultReference | WorkflowArtifactReference | 1 |
 | completionFacts | WorkflowArtifactReference | * |
 | executionEvidence | WorkflowExecutionEvidence | ? |
@@ -12316,6 +12590,7 @@ GoalPhaseWorkSubmissionResult
 | operatingProfile | org.goldenport.record.Record | ? |
 | publicationFailure | org.goldenport.record.Record | ? |
 | repairToolEvidence | org.goldenport.record.Record | ? |
+| partialResume | org.goldenport.record.Record | ? |
 
 ## GoalPhaseHumanQuestion
 
@@ -12332,6 +12607,7 @@ GoalPhaseWorkSubmissionResult
 | sourceHistoryRecovery | org.goldenport.record.Record | ? |
 | developmentReconstruction | org.goldenport.record.Record | ? |
 | dependencyDelivery | org.goldenport.record.Record | ? |
+| advisorySelection | GoalPhaseReviewAdvisorySelection | ? |
 
 ## GoalPhaseCompletionResult
 
@@ -12670,6 +12946,45 @@ Explicit original review-fix request selection metadata and absolute local file:
 | idempotencyKey | string | 1 |
 | selectionCollection | string | 1 |
 
+## WorkflowCommitExistingStartPreparationInput
+
+- input-kind :: COMMAND
+
+### DESCRIPTION
+
+Explicit commit request selection metadata and absolute local file: URI reference. Supplied facts authenticate no origin and grant no effect.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | string | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| origin | string | 1 |
+| idempotencyKey | string | 1 |
+| selectionCollection | string | 1 |
+
+## PrepareReviewedCommitStartInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+
+## PrepareDirectCommitStartInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+
 ## WorkflowGoalTaskStartPreparationInput
 
 - input-kind :: COMMAND
@@ -13003,6 +13318,22 @@ Select one large public field from its exact native retained owner. Small curren
 | reference | WorkflowRetainedSnapshotReference | 1 |
 | material | record | 1 |
 
+## WorkflowRetainedCaptureRange
+
+### DESCRIPTION
+
+Select a bounded byte range of stdout or stderr from one occurrence of a check in the exact retained validation snapshot. An optional executionId selects one managed occurrence of that check.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| check | string | 1 |
+| stream | string | 1 |
+| offset | long | 1 |
+| length | int | 1 |
+| executionId | string | ? |
+
 ## WorkflowRetainedWorkReadResult
 
 ### ATTRIBUTE
@@ -13031,7 +13362,9 @@ Explicitly retrieve only the selected retained issued work as its original full 
 
 The optional `native-review-outcome` view selects the retained native provider outcome for an exact GoalPhase ReviewStep or ReviewPhase. It returns the observed status and reason, any sanitized provider receipt, and the typed result JSON and sidecar reference when available. A completed suspended review also reports eligibility for existing deterministic issue-scope correction. The observed provider outcome is independent of native result admission.
 
-Ordinary GoalPhase and RepositorySync review responses include compact check evidence. The view `review-check-excerpt` requires `range` as JSON with the exact check, stream, firstLine and lastLine from the issued review. It reads at most 128 requested lines from that retained check, with no validation or replay. The view `legacy-review-body` explicitly retrieves the legacy full check fields for those original review clients.
+For the native provider materials view, append the exact provider attempt identity to `native-provider-materials:` and supply the original GoalPhase work resource. It returns retained initial or follow-up material from the typed AI runner when authorized and available, with omissions and the observed boundary for preparation, runner input access, or attributable runner reply. Claude Code process calls and external Codex work have separate execution boundaries and are outside this view. Historical prompts require an actual retained observation.
+
+Ordinary GoalPhase and RepositorySync review responses include compact check evidence. The view `review-check-excerpt` requires `range` as JSON with the exact check, stream, firstLine and lastLine from the issued review or the failed Compile of an issued GoalPhase Step RepairStep. It reads at most 128 requested lines from that retained check, with no validation or replay. The view `legacy-review-body` explicitly retrieves the legacy full check fields for those original review clients.
 
 ##### TYPE
 
@@ -13063,6 +13396,8 @@ WorkflowRetainedWorkReadResult
 
 Explicitly read the selected immutable native snapshot material. Resolve only the exact owner, Session, receipt and instance revision through native storage and original-participant admission. Return concrete failures without substituting latest, re-observing historical source or repeating any business effect. Recovery and preparation consume retainedSnapshot descriptors internally before the unchanged complete target codec and live admission checks. DelegateTask materialKind bounded-derived-delivery is a distinct read-only view of an exact bounded-state source: authenticate its original same-owner scope supersessions and derive only genuinely omitted correction source references. Preserve the original snapshot and all validation, commit, publication, failure, UNKNOWN, counts and lifecycle facts. The derived view supplies no requester result acceptance or adoption authority; existing result-received and independently evidenced adoption still own those decisions.
 
+With outputRange, a StandaloneFix, GoalTask or DelegateTask bounded-state reference, GoalPhase goal-validation reference, or RepositorySync native validation or Purpose snapshot selects one retained validation stream. Return only the requested byte slice in material. When checks repeat, executionId must select one retained managed occurrence of the check. CNCF checks the original process owner and completed capture. This read is available before review or repair work is issued.
+
 ##### TYPE
 
 COMMAND
@@ -13078,6 +13413,7 @@ WorkflowRetainedSnapshotReference
 | name | type | multiplicity |
 |------+------|--------------|
 | input | WorkflowRetainedSnapshotReference | 1 |
+| outputRange | WorkflowRetainedCaptureRange | ? |
 
 ##### OUTPUT
 
@@ -14188,6 +14524,68 @@ WorkflowStandaloneReviewFixStartPreparationInput
 
 WorkflowPreparationResult
 
+#### prepareReviewedCommitStart
+
+##### DESCRIPTION
+
+Default compact format retains only the derived importer through configured CommonEvidence/File authority and returns its confirmed reference. Use readPreparedImport with retainedImport for complete importer data. Explicit --preparationFormat legacy-full preserves historical complete output without retention. Missing setup/storage never falls back to full bodies. Preparation is prepared, never check acceptance.
+
+Prepare only the explicitly selected commit request for startReviewedCommit and its normal selection import, without a Phase or Plan. The returned import grants no execution authority.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+PrepareReviewedCommitStartInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+| preparationFormat | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+WorkflowPreparationResult
+
+#### prepareDirectCommitStart
+
+##### DESCRIPTION
+
+Default compact format retains only the derived importer through configured CommonEvidence/File authority and returns its confirmed reference. Use readPreparedImport with retainedImport for complete importer data. Explicit --preparationFormat legacy-full preserves historical complete output without retention. Missing setup/storage never falls back to full bodies. Preparation is prepared, never check acceptance.
+
+Prepare only the explicitly selected commit request for startDirectCommit and its normal selection import, without a Phase or Plan. The returned import grants no execution authority.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+PrepareDirectCommitStartInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+| preparationFormat | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+WorkflowPreparationResult
+
 #### prepareDelegateTaskStart
 
 ##### DESCRIPTION
@@ -14711,6 +15109,86 @@ WorkflowCallerInformationResult
 
 # VALUE
 
+## WorkflowRequirementSource
+
+### DESCRIPTION
+
+One source document of adopted requirements. kind is journal, direct-instruction, specification, issue, review or investigation-proposal.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| kind | string | 1 |
+| reference | WorkflowArtifactReference | 1 |
+
+## WorkflowAdoptedRequirement
+
+### DESCRIPTION
+
+One adopted condition and the listed sources that state it.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| condition | string | 1 |
+| sources | WorkflowArtifactReference | + |
+
+## WorkflowProposalApproval
+
+### DESCRIPTION
+
+The recorded approval of one investigation proposal with its exact approved paths and conditions. It is part of the selected input and authenticates nobody by itself.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| proposal | WorkflowArtifactReference | 1 |
+| approval | WorkflowArtifactReference | 1 |
+| approvedPaths | string | + |
+| approvedConditions | string | + |
+
+## WorkflowRequirementAdoption
+
+### DESCRIPTION
+
+Attribution of every adopted condition to its sources. It adds no condition, path or authority.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sources | WorkflowRequirementSource | + |
+| requirements | WorkflowAdoptedRequirement | + |
+| proposalApprovals | WorkflowProposalApproval | * |
+
+## StandaloneFixCompatibilityCheckBinding
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| identity | string | 1 |
+| workspace | string | 1 |
+| program | string | ? |
+| testClasses | string | * |
+
+## StandaloneFixCompatibilityReviewBinding
+
+### DESCRIPTION
+
+The protected-history description binds the exact clean successor and ordered checks. Start checks this binding before validation or review can launch.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| head | string | 1 |
+| tree | string | 1 |
+| checks | StandaloneFixCompatibilityCheckBinding | + |
+
 ## StandaloneFixInput
 
 - input-kind :: COMMAND
@@ -14730,6 +15208,8 @@ WorkflowCallerInformationResult
 | kind | string | 1 |
 | scalaLint | string | 1 |
 | repairLimit | int | 1 |
+| requirementAdoption | WorkflowRequirementAdoption | ? |
+| compatibilityReview | StandaloneFixCompatibilityReviewBinding | ? |
 
 ## StandaloneFixAdvanceInput
 
@@ -14943,6 +15423,14 @@ operation = StandaloneFixService.startStandaloneFix
 
 operation = StandaloneFixService.startStandaloneReviewFix
 
+#### startReviewedCommit
+
+operation = StandaloneFixService.startReviewedCommit
+
+#### startDirectCommit
+
+operation = StandaloneFixService.startDirectCommit
+
 #### advanceStandaloneFix
 
 operation = StandaloneFixService.advanceStandaloneFix
@@ -14988,9 +15476,65 @@ on = standalone-accepted
 
 ### DESCRIPTION
 
-Standalone bounded repair. Native WorkOrder, managed checks, diagnosis and repair policy own execution. Acceptance leaves changes uncommitted; this service has no commit or push operation.
+Standalone bounded repair. Native WorkOrder, managed checks, diagnosis and repair policy own execution. Repair acceptance leaves changes uncommitted. Only the explicit commit starts create a local commit; this service never pushes.
 
 ### OPERATION
+
+#### describeStandaloneFixRepairContinuation
+
+##### DESCRIPTION
+
+Describe an exact exhausted standalone repair window with a retained failed check or blocking review. This read-only operation preserves the same candidate, checks, counts and history.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRepairContinuationDescriptionInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionResult
+
+#### resumeStandaloneFixRepair
+
+##### DESCRIPTION
+
+Admit an independently evidenced RenewRepairWindow direction for the exact described standalone candidate. Defer writes nothing. The same Session retains cumulative counts and prior results; separate ordinary Advance owns the Repair and standalone acceptance remains uncommitted.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRepairContinuationInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionResult
 
 #### describeStandaloneFixValidationRecovery
 
@@ -15052,7 +15596,7 @@ StandaloneFixView
 
 ##### DESCRIPTION
 
-Resolve the shared finite reasoned NeedInformation batch for the exact pending standalone repair. Retained delivery is reused without rereading sources. The shared diagnostic DTO name is historical; no Phase or Step is created or required.
+Resolve the shared finite reasoned NeedInformation batch for the exact pending standalone repair. Retained delivery is reused without rereading sources. The shared diagnostic DTO name is historical; no Phase or Step is created or required. Supply exactly one of `input` or `inputResource`. The resource must be an authorized absolute local file URI containing the same diagnostic input as UTF-8 JSON.
 
 ##### TYPE
 
@@ -15068,7 +15612,8 @@ GoalPhaseDiagnosticInformationInput
 
 | name | type | multiplicity |
 |------+------|--------------|
-| input | GoalPhaseDiagnosticInformationInput | 1 |
+| input | GoalPhaseDiagnosticInformationInput | ? |
+| inputResource | string | ? |
 
 ##### OUTPUT
 
@@ -15081,6 +15626,8 @@ GoalPhaseDiagnosticInformationResult
 ##### DESCRIPTION
 
 Start an idempotent bounded standalone repair for the selected participant and repository request. Native WorkOrder and managed validation own subsequent progress; successful acceptance leaves changes uncommitted.
+
+For compatibility-review, use the exact compatibilityReview binding from the protected-history description. Start checks the clean committed successor and the selected check bindings before validation or independent review can launch.
 
 ##### TYPE
 
@@ -15140,11 +15687,77 @@ StandaloneReviewFixInput
 
 StandaloneFixView
 
+#### startReviewedCommit
+
+##### DESCRIPTION
+
+Commit already existing selected changes after an independent review accepts them. Selected checks run first. Findings, an unavailable reviewer, a failed check or changed content end the request with the changes uncommitted. No repair and no push.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+StartReviewedCommitInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| idempotencyKey | string | 1 |
+| sessionId | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+StandaloneFixView
+
+#### startDirectCommit
+
+##### DESCRIPTION
+
+Commit already existing selected changes with the supplied message and no AI review. Selected checks run first; skipped checks are reported as not executed. Refused when the host requires review. No repair and no push.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+StartDirectCommitInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| idempotencyKey | string | 1 |
+| sessionId | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+StandaloneFixView
+
 #### advanceStandaloneFix
 
 ##### DESCRIPTION
 
 Advance the retained standalone repair through native WorkOrder, managed checks, diagnosis and independent review. Redisplay an existing pending request rather than issue duplicate work; acceptance leaves changes uncommitted.
+
+Optional resumeFailedValidation is a closed JSON string with sourceRevision, check, head, tree and rationale. An authenticated participant can select continuation from the exact retained Human checkpoint of a validation-only request after a conclusive nonzero SBT exit. The selection preserves the failed receipt in history, the qualifying prefix, the candidate, and the original remaining checks. It starts no check. Ordinary Advance afterward uses the selected registered program and runs the failed check and any outstanding original checks. Repeating the same selected direction does not start another check. Pending, uncertain, changed or crossed attempts are refused.
 
 ##### TYPE
 
@@ -15161,6 +15774,7 @@ StandaloneFixAdvanceInput
 | name | type | multiplicity |
 |------+------|--------------|
 | sessionId | string | 1 |
+| resumeFailedValidation | string | ? |
 
 ##### OUTPUT
 
@@ -15342,6 +15956,108 @@ StandaloneFixView
 | repair | WorkflowSemanticWorkClassification | 1 |
 | review | WorkflowSemanticWorkClassification | 1 |
 
+## GoalTaskWorkUnit
+
+### DESCRIPTION
+
+One coherent unit of a Task with its own objective and conditions. Dependencies name other units of the same Task.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| identity | string | 1 |
+| objective | string | 1 |
+| ownedPaths | string | + |
+| conditions | string | + |
+| dependencies | string | * |
+
+## GoalTaskRelatedRepository
+
+### DESCRIPTION
+
+Another repository whose delivery is owned by a DelegateTask request with this requestIdentity.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+
+## GoalTaskComposition
+
+### DESCRIPTION
+
+Ordered work units and related repositories of one Task. The Task keeps one Session, one integrated review and one local commit.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| units | GoalTaskWorkUnit | * |
+| relatedRepositories | GoalTaskRelatedRepository | * |
+
+## GoalTaskRelatedDeliverySession
+
+### DESCRIPTION
+
+The DelegateTask destination Session that owns one named delivery request.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| requestIdentity | string | 1 |
+| sessionId | string | 1 |
+
+## GoalTaskRelatedDeliveryInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| deliveries | GoalTaskRelatedDeliverySession | * |
+
+## GoalTaskRepositoryOutcome
+
+### DESCRIPTION
+
+The retained outcome of one repository. status is delivered, committed, no-change, in-progress, stopped, unconfirmed or not-observed.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+| sessionId | string | ? |
+| checkpoint | string | ? |
+| status | string | 1 |
+| detail | string | 1 |
+| commit | string | ? |
+| publication | string | ? |
+| synchronization | string | ? |
+
+## GoalTaskRelatedDeliveryReport
+
+### DESCRIPTION
+
+outcome is complete, partial or open. Every repository is listed with its own outcome and commit.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| outcome | string | 1 |
+| message | string | 1 |
+| task | GoalTaskRepositoryOutcome | 1 |
+| relatedRepositories | GoalTaskRepositoryOutcome | * |
+
 ## GoalTaskInput
 
 - input-kind :: COMMAND
@@ -15364,6 +16080,8 @@ StandaloneFixView
 | sourceKind | string | 1 |
 | dependencies | string | * |
 | workClassification | WorkflowTaskWorkClassification | ? |
+| requirementAdoption | WorkflowRequirementAdoption | ? |
+| composition | GoalTaskComposition | ? |
 
 ## GoalTaskAdvanceInput
 
@@ -15581,6 +16299,10 @@ operation = GoalTaskService.describeGoalTaskValidationContinuation
 
 operation = GoalTaskService.adoptGoalTaskValidationContinuation
 
+#### describeGoalTaskRelatedDelivery
+
+operation = GoalTaskService.describeGoalTaskRelatedDelivery
+
 #### describeGoalTaskMalformedIssuedWorkRecovery
 
 operation = GoalTaskService.describeGoalTaskMalformedIssuedWorkRecovery
@@ -15697,7 +16419,7 @@ GoalTaskScopeCorrectionView
 
 ##### DESCRIPTION
 
-Same active GoalTask repair-trend Human stop with remaining allowance, or one exact exhausted-ten target with its own independently admitted scoped Human exception. Complete opaque native target and independently admitted exact Human direction. The scoped exception preserves the original ten-batch policy, input and full history; only its one actual completed native Repair may increment cumulative counts from ten to eleven. It cannot renew itself or authorize another automatic repair. Before appending one Repair checkpoint, ContinueRepair compares the current host source root/branch/repository and performs existing native read-only Git observation of root/HEAD/index/scoped working tree against the saved candidate; changed source or crossed host refuses without append or counter change. Zero Git/source mutation, staging, work, checks, commit or publication. Defer writes nothing; describe and repeated collection read storage. A separate ordinary Advance owns the next Repair and normal allowance. Repeated collection retains the original direction and target.
+Describe or continue the same active GoalTask repair-trend stop or exhausted finite repair window. ContinueRepair preserves its existing scoped behavior. RenewRepairWindow requires a distinct independently admitted Human direction for the exact exhausted candidate and opens the next configured finite window without resetting cumulative counts, validation or history. Defer writes nothing. Before a new Repair checkpoint, the current host root, branch, repository, HEAD, index and owned candidate are checked. Separate ordinary Advance issues the repair and subsequent checks; repeated exact admission collects the original direction.
 
 ##### TYPE
 
@@ -15725,7 +16447,7 @@ GoalTaskRepairContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Same active GoalTask repair-trend Human stop with remaining allowance, or one exact exhausted-ten target with its own independently admitted scoped Human exception. Complete opaque native target and independently admitted exact Human direction. The scoped exception preserves the original ten-batch policy, input and full history; only its one actual completed native Repair may increment cumulative counts from ten to eleven. It cannot renew itself or authorize another automatic repair. Before appending one Repair checkpoint, ContinueRepair compares the current host source root/branch/repository and performs existing native read-only Git observation of root/HEAD/index/scoped working tree against the saved candidate; changed source or crossed host refuses without append or counter change. Zero Git/source mutation, staging, work, checks, commit or publication. Defer writes nothing; describe and repeated collection read storage. A separate ordinary Advance owns the next Repair and normal allowance. Repeated collection retains the original direction and target.
+Describe or continue the same active GoalTask repair-trend stop or exhausted finite repair window. ContinueRepair preserves its existing scoped behavior. RenewRepairWindow requires a distinct independently admitted Human direction for the exact exhausted candidate and opens the next configured finite window without resetting cumulative counts, validation or history. Defer writes nothing. Before a new Repair checkpoint, the current host root, branch, repository, HEAD, index and owned candidate are checked. Separate ordinary Advance issues the repair and subsequent checks; repeated exact admission collects the original direction.
 
 ##### TYPE
 
@@ -15805,6 +16527,34 @@ GoalTaskValidationContinuationInput
 ###### TYPE
 
 GoalTaskValidationContinuationDescriptionResult
+
+#### describeGoalTaskRelatedDelivery
+
+##### DESCRIPTION
+
+Report the outcome of one GoalTask and of each related repository that it names. The report reads the retained DelegateTask destination Sessions of the same store. It runs, adopts, commits and publishes nothing, and it lists unfinished, stopped and unobserved repositories separately.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRelatedDeliveryInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRelatedDeliveryInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRelatedDeliveryReport
 
 #### describeGoalTaskMalformedIssuedWorkRecovery
 
@@ -16178,6 +16928,49 @@ GoalTaskWorkResult
 
 
 # VALUE
+
+## CommitExistingInput
+
+- input-kind :: COMMAND
+
+### DESCRIPTION
+
+Selected already existing changes, the exact commit message and the selected checks. The start operation, never this value, decides whether an AI review is required.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+| objective | string | 1 |
+| message | string | 1 |
+| ownedPaths | string | + |
+| checks | string | * |
+| skippedChecks | string | * |
+| conditions | string | + |
+| sourceReferences | WorkflowArtifactReference | + |
+| kind | string | 1 |
+
+## StartReviewedCommitInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
+
+## StartDirectCommitInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
 
 ## StandaloneReviewFixInput
 

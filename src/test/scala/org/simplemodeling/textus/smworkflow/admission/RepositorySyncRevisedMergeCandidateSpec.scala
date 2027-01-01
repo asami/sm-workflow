@@ -3,7 +3,6 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.generic.auto.*
 import io.circe.syntax.*
 import org.goldenport.cncf.processexecution.*
-import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.ContextReference
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -18,8 +17,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification of a revised candidate after an ended FixCheck.
   * @since   Dec. 14, 2026
-  *  version Dec. 14, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -31,7 +29,7 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       Given("an actual-shaped retained FixCheck timeout target and a separately staged amendment")
       val nooutput = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), nooutput, nooutput, Vector.empty, 1, "fixture-compile")
-      val compile = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))),
+      val compile = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)),
         SbtOperation.Compile, process))
       val compilecheck = checks(0)
       val compiled = take(C.productAttemptPayloadC(intent, compilecheck, compile))
@@ -99,6 +97,45 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       R.pathDiscoveryRequiresOriginalIndex(validated) shouldBe true
     }
 
+    "continue a staged version amendment after a FixCheck preparation refusal and a submodule refresh" in {
+      Given("a pending merge observed before its already selected gitlink was checked out")
+      val stale = actual.copy(observed = actual.observed.copy(dirty = actual.observed.dirty :+
+        G.DirtyPath('M', 'M', "ai/directive", None)))
+      val refreshed = stale.copy(observed = stale.observed.copy(dirty = stale.observed.dirty.init :+
+        G.DirtyPath('M', ' ', "ai/directive", None)))
+      val saved = candidate.copy(after = Some(stale.observed))
+      val lint = checks(2)
+      val capture = ProcessExecutionCapture(Vector.empty, 0, false)
+      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), capture, capture, Vector.empty, 1, "fixture-compile")
+      val compile = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)),
+        SbtOperation.Compile, process))
+      val compiled = take(C.productAttemptPayloadC(intent, checks.head, compile))
+      val receipts = compiled.validation.toVector.flatMap(_.receipts) :+ C.Receipt("test", "exited", Some(0), "", "")
+      val prepared = saved.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = receipts)))
+      val key = N.candidateKey(sourceNamespace, "validation-intent-4")
+      val refusal = M.PreparationRefusal(lint.workspaceIdentity, lint.kind, "Complete pending diff exceeded stdout capacity")
+      val recovered = target.copy(frontierRevision = "26",
+        frontierCause = "native-repository:session:" + N.candidateKey(sourceNamespace, "validation-preparation-rejected-4"),
+        candidatePayload = N.codec.encode(saved), intentPayload = N.codec.encode(prepared), intentKey = key,
+        intentReference = ContextReference("session:native-" + key, "1"), checkIndex = 4, check = lint,
+        successfulPrefix = receipts, actual = refreshed, preparationRefusal = Some(refusal))
+
+      When("the exact gitlink is checked out and the separately authorized version change is staged")
+      val path = "project.yaml"
+      val amended = refreshed.copy(observed = refreshed.observed.copy(dirty = refreshed.observed.dirty :+
+        G.DirtyPath('M', ' ', path, None)))
+      val revised = recovered.copy(actual = stale, revised = Some(R.RevisedCandidate(amended, "f" * 40, Vector(path))))
+
+      Then("the current resolved tree can be qualified without erasing the old candidate or inventing an execution")
+      M.preparationMessage(Some(refusal)) should include (refusal.diagnostic)
+      M.validTarget(recovered) shouldBe true
+      M.validTarget(revised) shouldBe true
+      M.admitsAnswer(revised, R.revisedChoice, ended = true, accepted = false) shouldBe true
+      M.admitsAnswer(revised, R.revisedChoice, ended = true, accepted = true) shouldBe false
+      R.successfulSeed(revised) shouldBe empty
+      M.validTarget(recovered.copy(actual = stale)) shouldBe false
+    }
+
     "require the scoped nonzero FixCheck context, a repaired tree and authority for a known failure" in {
       Given("a staged repair after the native deterministic lint stop")
       val path = "src/main/scala/Repair.scala"
@@ -106,7 +143,7 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       val selected = checks.updated(2, lint)
       val capture = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), capture, capture, Vector.empty, 1, "fixture-compile")
-      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))),
+      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)),
         SbtOperation.Compile, process))
       val compiled = take(C.productAttemptPayloadC(intent, selected(0), observed))
       val receipts = compiled.validation.toVector.flatMap(_.receipts) :+ C.Receipt("test", "exited", Some(0), "", "")

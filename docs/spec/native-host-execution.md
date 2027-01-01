@@ -1030,6 +1030,16 @@ and the [sm-workflow selection contract](label-driven-test-selection.md).
 Bind a focused check to the affected suites or cases and retain the selected
 CNCF metadata with the actual workflow result.
 
+Verify that the configured runner excludes an explicit-only suite from broad
+`test`, `testOnly` and `testQuick` and still runs it by its exact approved
+selector. A class annotation alone cannot prove either behavior. When ordinary
+named TestOnly requires a discoverable suite, scope the build's test filters
+to the broad task or check express opt-in inside the fixture before host setup.
+Use an inert fixture to verify selection when the real route has a one-run
+allowance. Prepare resources or start host effects only after establishing the
+exact selected route and its inputs. A completed named TestOnly with zero
+executed tests stays unverified. The runtime owns any subsequent repair.
+
 Runtime owns selection, preparation, execution and evidence. Apply new selections
 through supported planning/adoption; preserve active Sessions, captured checks,
 accepted results, history and counts. Documentation does not prove deployed support.
@@ -1848,24 +1858,23 @@ The workstation distribution provides five semantic roles: `sm_workflow_analysis
 `sm_workflow_design`, `sm_workflow_implementation`, `sm_workflow_repair` and
 `sm_workflow_review`. The workstation retains `sm_workflow_chat_waiter` for
 legacy installations and already assigned waits. The current skills wait in the
-requester using Codex chat tools. Initial semantic definitions select `gpt-6.1-sol` / `medium` and
+requester using Codex chat tools. Initial semantic definitions select `gpt-6.2-sol` / `medium` and
 omit inherited skill-discovery instructions. Analysis/design/review stay
 read-only by their semantic contract; implementation/repair own only the paths
 explicitly issued. Role instructions do not create filesystem permissions.
 The parent admits matching actual profile/identity and genuine independence;
 never relabel an inherited or different execution as the selected role.
 
-The workstation's `scripts/sm-workflow-tools.py` packages seven sm-* skills,
-twenty-two contracts, four scripts (finite caller, passive authority caller,
-offline caller-format migration and logical dispatch adapter), six agent files
-and a standalone installer (42 files). It installs only
+The workstation's `scripts/sm-workflow-tools.py` packages nine sm-* skills,
+thirty contracts, four scripts (finite caller, passive authority caller,
+offline caller-format migration and logical dispatch adapter), two dispatch
+mappings, six agent files and a standalone installer (52 files). It installs only
 those selected files, shared skill links and regular deployed sm agent files.
 Dry-run is the default; occupied discovery paths or differing contents stop
 before writes unless file replacement was explicitly selected. See the
 workstation's `docs/design/sm-workflow-agent-distribution.md` for installation.
-The product's normal `skillBundle` and component JAR contain seven skills,
-twenty-two contracts, four scripts, five semantic agent definitions and portable
-`install-sm-workflow.py` (41 files); the workstation waiter is not a product role.
+The product's normal `skillBundle` and component JAR contain the same
+files and `sm-workflow-metals-bridge.py` (53 files).
 Product installation follows
 `docs/spec/native-client-installation.md`; the selected installer works without
 a development-workstation checkout. File installation and actual newly loaded
@@ -2485,6 +2494,37 @@ once, preserving the model, reasoning effort, scope, continuation and
 completion contract. Workers that might still be running, unclear or crossed
 observations, and changed source or WorkOrders cannot qualify.
 
+For a claimed `PREPARED` WorkOrder whose worker ended before substantive
+work, `retry_interrupted_launch` also accepts these stop schemas.
+
+| Stop schema | Issued work and required observation |
+| --- | --- |
+| `sm-workflow.interrupted-design-handoff.v1` | An `ImplementStep` worker was interrupted after reading only the misdirected design handoff. The saved owned unstaged status and current Git subject must agree. |
+| `sm-workflow.review-handoff-nonstart.v1` | A `ReviewStep`, `ReviewPhase`, or DelegateTask `Review` worker ended after one failed read of an absolute mistaken handoff path under the admitted task directory. The staged HEAD and tree must match the issued review. DelegateTask also binds its owner, result type, workspace, and candidate from the retained work detail. |
+| `sm-workflow.repair-handoff-nonstart.v1` | A `RepairStep` worker ended after reading the exact handoff and retained Request, with both commands recorded in full. The active staged candidate must match the Step review that requested repair and the issued repair candidate when present. |
+
+Supply the original `state`, a fresh available work detail as `request`, and
+`stop`. Retain the exact expected and actual launch arguments, actual tool
+return, Session, continuation, revision, and claim status in the stop
+record. The caller must verify that no native submission occurred. For a
+review, retain the complete original child transcript and the child identity
+and terminal turn in `record.agentObservation`. The sole failed read must
+show an exact, untruncated file-not-found result. Its absolute working
+directory may be inherited. The adapter checks Git in the WorkOrder's
+admitted repository.
+
+For these transcript-based stops, `page.hasMore` must be false, and the
+single turn's `nextItemCursor` must be absent or null. Together these
+conditions establish that the supplied transcript includes all recorded items.
+
+For a child thread marked `notLoaded`, also supply
+`record.agentObservation.parentCompletion` with the observed parent
+`threadId` and the actual `event` from its transcript. The event type is
+`subAgentActivity`, its kind is `completed`, and `agentThreadId` and
+`agentPath` identify the child and the original executor. The parent thread
+must match the issued origin. The child transcript must still show the
+complete terminal turn and only the specified failed read.
+
 `retry_launch_name_collision` handles a claimed `ImplementStep` that remains
 `PREPARED` after the tool rejects its exact launch because the canonical task
 name is occupied. Pass `state`, the current full `request`, and `stop`. The
@@ -2544,8 +2584,21 @@ source revision, strategy reference and attempt identity. The Resource still
 names the original claim revision. The runtime verifies that both captures
 belong to the same execution and that the corrected design covers the current
 Plan. It appends the accepted result once and retains the earlier rejection.
-Ordinary Advance then issues any pending work. Unknown execution, attribution
-failure and Step design results are ineligible for this correction path.
+Ordinary Advance then issues any pending work.
+
+A completed Step design rejected solely because its caller reported the
+display placeholder `"unknown"` as `observed.entitlement` has a separate
+correction on the same report operation. When entitlement was actually
+unobserved, capture the same terminal return using the original `STARTED`
+state and a new private evidence directory, omitting `observed.entitlement`
+or supplying JSON null. Use the rejected result's current revision as
+`pendingRevision` and leave the claim revision in the capture unchanged.
+Every other observation field and the exact returned design bytes must
+match. The runtime verifies the caller, execution, current Step, Plan and
+candidate, retains the earlier refusal, and admits the design once.
+Ordinary Advance then continues the same Session. An incomplete execution,
+a different attribution mismatch, or a conflicting observed entitlement
+cannot use this correction.
 
 The selection, claim and report use the same effective origin as ordinary
 GoalPhase work, with explicit origins and participant authorization still
@@ -2553,10 +2606,11 @@ effective. Ordinary Advance can replace a conclusively unsent historical
 missing-origin attempt after the origin becomes available.
 
 New Phase and difficult or unclassified Step designs use the Astra family.
-New routine Step designs use Sol. Until the Textus AI caller interface exposes
+New routine Step designs use Terra. Until the Textus AI caller interface exposes
 the family directly for designs, the strategy resolver reads the existing
-effective `textus.ai.model-families.astra` and `.sol` settings, with packaged
-defaults `gpt-6.3-astra` and `gpt-6.2-sol`. New launch choices require a
+effective `textus.ai.model-families.astra` and `.terra` settings, with packaged
+defaults `gpt-6.3-astra` and `gpt-6.1-terra`. A retained Sol request keeps its
+`.sol` setting and packaged default `gpt-6.2-sol`. New launch choices require a
 versioned model from the requested family. An issued claim keeps the
 concrete model and reasoning effort captured at selection.
 

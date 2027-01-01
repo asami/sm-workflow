@@ -1,6 +1,7 @@
 /**
  * @since   Oct. 26, 2026
- * @version Oct. 27, 2026
+ *  version Oct. 27, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -66,6 +67,57 @@ final class StandaloneReviewFixSpec extends AnyWordSpec with GivenWhenThen with 
       root.resolve("upstream.git").toString), goalPaths = goal.candidatePaths)
 
   "Standalone original-review repair" should {
+    "normalize only the public workspace observation null omissions" in {
+      def target(source: Json) = Json.obj("operatingProfile" -> Json.obj("fixWorkspace" -> Json.obj(
+        "branch" -> "main".asJson, "indexTree" -> "tree".asJson, "source" -> source)))
+      val original = Json.obj("head" -> "head".asJson, "trackingTip" -> Json.Null, "counts" -> Json.Null,
+        "mergeBase" -> Json.Null, "dirty" -> Json.arr(Json.obj("path" -> "a.scala".asJson, "renamedFrom" -> Json.Null)))
+      val omitted = Json.obj("head" -> "head".asJson,
+        "dirty" -> Json.arr(Json.obj("path" -> "a.scala".asJson)))
+      val selected = NativeReviewScope._standalone_target(target(original))
+      NativeReviewScope._standalone_target(target(omitted)) shouldBe selected
+      NativeReviewScope._standalone_target(target(original.mapObject(_.add("trackingTip", "other".asJson)))) should not be selected
+      NativeReviewScope._standalone_target(target(original.mapObject(_.add("extra", Json.Null)))) should not be selected
+      val changed = original.mapObject(_.add("dirty", Json.arr(Json.obj("path" -> "a.scala".asJson, "renamedFrom" -> "b.scala".asJson))))
+      NativeReviewScope._standalone_target(target(changed)) should not be selected
+    }
+    "bind an exhausted standalone repair renewal to independent standalone Human evidence" in {
+      import GoalTaskRepairContinuation.given
+      val original = GoalTaskRepairContinuationFixture.payload
+      val standalone = original.copy(state = GoalTaskRepairContinuationFixture.exhausted(original.state).copy(
+        input = original.state.input.copy(task = None)))
+      val target = GoalTaskRepairContinuation.Target("standalone-component", "standalone-session",
+        standalone.state.participant, 8L, Json.obj("fixture" -> true.asJson), standalone)
+      val reference = V.WorkflowArtifactReference("standalone-human", "1")
+      val description = V.GoalTaskRepairContinuationDescriptionResult(target.sessionId, target.componentInstance,
+        "decision-required", "fixture exhausted stop", target.asJson.noSpaces,
+        Vector("RenewRepairWindow", "Defer"), "resumeStandaloneFixRepair")
+      val answer = V.GoalTaskRepairContinuationInput(target.sessionId, target.asJson.noSpaces,
+        "RenewRepairWindow", "Resume the exact finite standalone repair window", target.participant, reference)
+      val execution = V.WorkflowExecutionEvidence(Vector(reference), Some(target.participant), None, None)
+      GoalTaskRepairContinuation.targetC(description.target).toOption shouldBe Some(target)
+      val binding = take(GoalTaskRepairContinuation.standaloneBindingC(target.componentInstance, target,
+        answer.choice, answer.rationale, answer.participant, ContextReference(reference.identity, reference.revision)))
+      GoalTaskRepairContinuation.selectStandaloneBinding(binding) shouldBe Right(binding)
+      GoalTaskRepairContinuation.selectBinding(binding).isLeft shouldBe true
+      org.simplemodeling.textus.smworkflow.preparation.NativeReviewPreparation.standaloneFixRepairContinuationC(
+        description, answer, reference, execution, target.participant, "fixture-host", java.time.Instant.EPOCH).isSuccess shouldBe true
+      org.simplemodeling.textus.smworkflow.preparation.NativeReviewPreparation.standaloneFixRepairContinuationC(
+        description.copy(choices = Vector("RenewRepairWindow")), answer, reference, execution,
+        target.participant, "fixture-host", java.time.Instant.EPOCH).isSuccess shouldBe false
+    }
+    "retain a typed workspace boundary without changing historical captures" in {
+      val selection = GoalPhaseOperatingProfiles.Selection("standard", "1", "default")
+      val old = GoalPhaseOperatingProfiles.Capture(selection, None, None, None, None, None)
+      val boundary = GoalPhaseOperatingProfiles.FixWorkspace("main", "a" * 40,
+        Json.obj("dirty" -> Json.arr(), "dirtyContents" -> Json.arr()))
+      val current = old.copy(fixWorkspace = Some(boundary))
+      old.asJson.as[GoalPhaseOperatingProfiles.Capture].toOption shouldBe Some(old)
+      current.asJson.as[GoalPhaseOperatingProfiles.Capture].toOption shouldBe Some(current)
+      GoalPhaseOperatingProfiles.captureValid(current) shouldBe true
+      GoalPhaseOperatingProfiles.captureValid(current.copy(fixWorkspace = Some(boundary.copy(indexTree = "invalid")))) shouldBe false
+    }
+
     "retain original finding identities and issue repair without requiring a failed check or another lifecycle" in {
       val state = originalRepair
       state.stage shouldBe "Repair"
@@ -214,6 +266,70 @@ final class StandaloneReviewFixSpec extends AnyWordSpec with GivenWhenThen with 
         issued.issuedWorkContext.get.executionRequirement.getRecord("disposition").nonEmpty shouldBe true
         redisplayed.issuedWorkContext shouldBe issued.issuedWorkContext
         ThreeWorkflowLauncherAssembly.publishedMcpOperations should contain("StandaloneFixService.startStandaloneReviewFix")
+      }
+    }
+
+
+  }
+}
+
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
+final class StandaloneReviewFixDispatchAdmissionSpec extends AnyWordSpec with ThreeWorkflowManagedRepositoryFixture {
+  private def take[A](result: Consequence[A]): A = result match {
+    case Consequence.Success(value) => value
+    case other => fail("Review-fix fixture admission failed: " + other)
+  }
+  override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json =
+    TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",
+      root.resolve("upstream.git").toString), goalPaths = goal.candidatePaths)
+
+  "Standalone FIX logical dispatch" should {
+    "bind logical review FIX issuance and submission to its retained role and dirty source" in {
+      val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/review-fix").toAbsolutePath), "logical-").toRealPath()
+      val path = "src/test/scala/ProductCheck.scala"
+      val host = ThreeWorkflowNormalHostFixture.definition(root)
+      val input = V.StandaloneReviewFixInput("sm-workflow", "logical-review-fix", "Repair the original finding",
+        NonEmptyVector.of(path), NonEmptyVector.of("test"), NonEmptyVector.of("logical dispatch captured"),
+        NonEmptyVector.of(V.WorkflowArtifactReference("adopted-request", "1")), false, "documentation", "off", 10,
+        V.WorkflowArtifactReference("original-review", "7"), "Retain the original review",
+        NonEmptyVector.of(V.StandaloneReviewFixFinding("finding-1", "Repair selected regression", NonEmptyVector.of(path), Vector.empty)))
+      val prepared = take(NativeStandaloneReviewFixStartInput.prepareC(Map("input" -> "adopted.json", "selection-id" -> "logical-review-selection",
+        "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "logical-review-start",
+        "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))
+      _with_runtime_(root, "ReviewFixLogical", Some(host.copy(goal = host.goal.copy(candidatePaths = Vector(path)))),
+        hostParameters = BoundedWorkExecutionAdmissionFixture.logicalParameters) { (owner, component, actor, prepare) =>
+        prepare(call => call.setupC(_setup_commands_(root, "ReviewFixLogical").size).flatMap { _ =>
+          val row = prepared.getVector("datastore").get.head.asInstanceOf[Record].getVector("records").get.head.asInstanceOf[Record]
+          call.createC("goal_selection", row.getString("id").get, row.removeKeys(Set("id")))
+        })
+        def request(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+          Request.of(component = component.name, service = "StandaloneFixService", operation = operation, properties = properties), actor)
+        val started = read_value[V.StandaloneFixView](take(request("startStandaloneReviewFix", List(Property("input", input, None),
+          Property("selectionId", "logical-review-selection", None), Property("participant", "participant", None),
+          Property("idempotencyKey", "logical-review-start", None)))))
+        Files.createDirectories(root.resolve("repository").resolve(path).getParent)
+        Files.writeString(root.resolve("repository").resolve(path), "// fixture-owned unstaged repair\n")
+        val issued = read_value[V.StandaloneFixView](take(request("advanceStandaloneFix", List(Property("sessionId", started.sessionId, None)))))
+        val json = io.circe.parser.parse(take(issued.work.get.toJsonStringC)).toOption.get
+        val work = GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get.as[S.Work].fold(e => fail(e.message), identity)
+        val capture = work.operatingProfile.getOrElse(fail("logical capture absent"))
+        val decision = capture.dispatchDecision.getOrElse(fail("logical decision absent"))
+        capture.fixWorkspace.get.source.hcursor.get[Vector[Json]]("dirtyContents").toOption.get should not be empty
+        val reference = V.WorkflowArtifactReference("logical-review-result", "1")
+        val result = V.StandaloneFixWorkResult("completed", "Retain unresolved original finding", Vector.empty,
+          NonEmptyVector.of(V.StandaloneFixCondition("logical dispatch captured", true, "Issued work captured the logical dispatch")), Vector.empty,
+          None, None, Vector(V.StandaloneReviewFixDisposition("finding-1", "unresolved", "semantic", "Review remains necessary", Vector.empty, Vector.empty)))
+        def submit(role: String) = request("submitStandaloneFixWorkResult", List(Property("sessionId", issued.sessionId, None),
+          Property("issuedWorkContext", issued.issuedWorkContext.get, None), Property("result", result, None),
+          Property("resultReference", reference, None), Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference),
+            Some("fixture-fix-worker"), None, Some(V.WorkflowExecutionObservation("DELEGATED", "bounded-spec-caller", "fixture-fix-worker", role))), None)))
+        submit("unselected-role") match {
+          case Consequence.Failure(reason) => reason.displayMessage should include ("execution observation is outside the retained logical candidate chain")
+          case other => fail("Expected retained logical candidate chain refusal: " + other)
+        }
+        read_value[V.StandaloneFixView](take(submit(decision.role))).kind shouldBe "Submitted"
       }
     }
   }

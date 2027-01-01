@@ -28,7 +28,7 @@ import org.simplemodeling.textus.smworkflow.value as Public
   * external command, installed task or real AI/provider execution evidence.
   * @since   Oct. 17, 2026
   *  version Oct. 25, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -217,14 +217,67 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
       selections.map { case (ordinal, _, applicable) => ordinal -> applicable } shouldBe Vector(1 -> false, 2 -> false)
     }
 
-    "allow only a verified cold own output adjustment while preserving dependency order" in {
-      val compiler = Vector("own", "main", "library")
-      ScalaMetalsProcess.compareClasspaths(compiler, compiler, Vector(0), Vector(0), false) shouldBe Some("exact-ordered-classpath")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "own", "library"), Vector(0), Vector(1), true) shouldBe Some("cold-physical-own-output-repositioned")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, true) shouldBe Some("compiler-only-cold-physical-own-output")
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, false) shouldBe None
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("library", "main"), Vector(0), Vector.empty, true) shouldBe None
-      ScalaMetalsProcess.compareClasspaths(compiler, Vector("own", "main", "own", "library"), Vector(0), Vector(0, 2), true) shouldBe None
+    "allow only the compiler target's own output to differ in the BSP classpath" in {
+      import org.goldenport.cncf.processexecution.{SbtCompilerConfiguration, SbtCompilerEvidence, SbtCompilerFileIdentity}
+      val own = "/work/target/test-classes"
+      val dependencies = Vector("/work/target/classes", "/work/lib/library.jar")
+      val compiler = SbtCompilerConfiguration("test", "file:///work/", "project", "/work", "Test",
+        "3.3.8", Vector.empty, (own +: dependencies).map(SbtCompilerFileIdentity(_, "a" * 64)),
+        Vector.empty, own)
+      def matches(paths: Vector[String]): Boolean = _take(SbtCompilerEvidence.matchesBspClasspathC(compiler, paths))
+      matches(own +: dependencies) shouldBe true
+      matches(dependencies :+ "file:///work/target/test-classes") shouldBe true
+      matches(dependencies) shouldBe true
+      matches(dependencies.reverse) shouldBe false
+      matches((own +: dependencies) :+ own) shouldBe false
+      matches(dependencies :+ "/work/target/other-classes") shouldBe false
+    }
+
+    "retain the exact prepared build inputs independently of Metals application" in {
+      import ScalaMetalsProcess.{Attempt, DiscoveryEvidence, Preparation, codec, preparedBuild}
+      val inputs = Vector("project/metals.sbt" -> ("a" * 64), "project/project/metals.sbt" -> ("b" * 64))
+      val discovery = DiscoveryEvidence("7:test-only", "request", "TestOnly", "a" * 40, "workspace",
+        "b" * 64, "Unique", "target identified", "src/test/scala/MainSpec.scala",
+        "file:///work/src/test/scala/MainSpec.scala", "c" * 64, Vector.empty, Vector("Exited(0)"),
+        bound = true, sourceCandidateMembership = Some(true), receiptBinding = Some("verified"))
+      val receipt = Preparation("Prepared", "created", inputs, Some("Exited(0)"), inputs,
+        Vector("project/project"), Vector.empty, None)
+      val prepared = Attempt("session", "8", "step", "a" * 40, "7:test-only", Some("unavailable"),
+        Some("created"), None, None, diagnosticOrdinal = Some(1), discovery = Some(discovery), preparation = Some(receipt))
+      codec.decode(codec.encode(prepared)) shouldBe Right(prepared)
+      preparedBuild(prepared) shouldBe true
+      preparedBuild(prepared.copy(outcome = Some("unknown"))) shouldBe false
+      val crossed = prepared.copy(preparation = Some(receipt.copy(inputs = inputs.updated(0, inputs.head._1 -> ("c" * 64)))))
+      codec.decode(codec.encode(crossed)).isLeft shouldBe true
+      val partial = prepared.copy(outcome = Some("unknown"), preparation = Some(receipt.copy(disposition = "Failed",
+        created = inputs.take(1), inputs = Vector.empty,
+        unconfirmedPaths = Vector("project/project/.cncf-metals-setup-1234.tmp"),
+        conclusion = Some("write could not be fully observed"))))
+      codec.decode(codec.encode(partial)) shouldBe Right(partial)
+      preparedBuild(partial) shouldBe false
+    }
+
+    "retry through ordinary repair only after an attributable pre-edit discovery stop" in {
+      import ScalaMetalsProcess.{Attempt, DiagnosticTool, DiscoveryEvidence, knownDiscoveryStopBeforeEdit}
+      val missingScope = Attempt("session", "8", "step", "a" * 40, "7:test-only", Some("unavailable"),
+        Some("bsp-workspace-bind-not-started: missing failing configuration"), None, None,
+        diagnosticOrdinal = Some(1))
+      knownDiscoveryStopBeforeEdit(missingScope) shouldBe true
+      val discovery = DiscoveryEvidence("7:test-only", "request", "TestOnly", "a" * 40, "workspace",
+        "b" * 64, "Failed", "bsp-tool-failed", "src/test/scala/MainSpec.scala",
+        "file:///work/src/test/scala/MainSpec.scala", "c" * 64, Vector.empty, Vector("Exited(1)"),
+        bound = false, sourceCandidateMembership = Some(true), receiptBinding = Some("unavailable"))
+      val stopped = missingScope.copy(outcome = Some("failed"), discovery = Some(discovery))
+      knownDiscoveryStopBeforeEdit(stopped) shouldBe true
+      knownDiscoveryStopBeforeEdit(stopped.copy(outcome = Some("unknown"))) shouldBe false
+      val nonstart = missingScope.copy(discovery = Some(discovery.copy(terminations = Vector.empty,
+        confirmedNonStart = Some(true))))
+      val retainedNonstart = ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(nonstart)).toOption.get
+      knownDiscoveryStopBeforeEdit(retainedNonstart) shouldBe true
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(terminations = Vector.empty)))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(terminations = Vector("TerminationUnconfirmed"))))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(discovery = Some(discovery.copy(sourceCandidateMembership = Some(false))))) shouldBe false
+      knownDiscoveryStopBeforeEdit(stopped.copy(tool = Some(DiagnosticTool("metals", "b" * 64, "metals", None)))) shouldBe false
     }
   }
 
@@ -890,7 +943,7 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     super._prepare_sbt_build_(root, scenario)
-    if (root.getFileName.toString.startsWith("metals-regression-")) {
+    if (Vector("metals-regression-", "shared-definition-").exists(root.getFileName.toString.startsWith)) {
       val build = root.resolve("repository/build.sbt")
       Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8"))
     }
@@ -909,6 +962,150 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
       s"preserve exact bytes and single application for $mode" in {
         Given(s"an isolated native Phase with a real Compile and a bounded $mode proposal")
         _scenario(mode)
+      }
+    }
+
+    "send one shared cause as a definition, a representative use and reported lines, then compile again" in {
+      _shared_definition()
+    }
+  }
+
+  /** The adopted implementation renames a definition that two other files use. */
+  private def _shared_definition(): Unit = {
+    val parent = Files.createDirectories(Path.of("target/sm-workflow/work/p34-bounded-repair").toAbsolutePath)
+    val root = Files.createTempDirectory(parent, "shared-definition-").toRealPath()
+    val checkout = root.resolve("repository")
+    val paths = Vector("Library", "FirstUse", "SecondUse").map(name => s"src/main/scala/$name.scala")
+    val marker = "UNRELATED_SOURCE_OUTSIDE_THE_REPAIR_CONTEXT"
+    val padding = "// " + marker + "\n" + "// unrelated line\n" * 40
+    val sources = Vector(padding + "object Library {\n  def renamed(value: Int): Int = value\n}\n",
+      padding + "object FirstUse {\n  val result: Int = Library.original(1)\n}\n",
+      padding + "object SecondUse {\n  val result: Int = Library.original(1)\n}\n")
+    val input = Public.GoalPhaseStartInput("shared-definition-repair", "sm-workflow")
+    val check = N.Check("compile", 1, T.Kind.Compile)
+    val normal = ThreeWorkflowNormalHostFixture.definition(root)
+    val host = normal.copy(goal = normal.goal.copy(input = input, candidatePaths = paths,
+      stepValidation = normal.goal.stepValidation.copy(checks = Vector(check)),
+      phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
+    val plan = O.Plan(input.phaseIdentity, "1", input.phaseIdentity, input.repositoryIdentity,
+      Vector(O.Step("step-1", "Rename the library operation and its uses", paths, Vector.empty, Vector(check.identity))),
+      Vector(check.identity), repairLimit = 4)
+    var packets = Vector.empty[(String, Json)]
+    val runner = new AiRunner {
+      def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+        Consequence.operationInvalid("Unexpected fixture generate")
+      def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+        Consequence.operationInvalid("Unexpected fixture chat")
+      def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+        val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+        val prompt = take(req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+          .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get())
+        def _last_json_(text: String): Json =
+          text.linesIterator.toVector.lastOption.flatMap(line => io.circe.parser.parse(line).toOption).getOrElse(Json.Null)
+        // The captured dispatch policy wraps the packet in its scope envelope.
+        val outer = _last_json_(prompt)
+        val packet = outer.hcursor.get[Vector[String]]("content").toOption.flatMap(_.lastOption).fold(outer)(_last_json_)
+        packets :+= prompt -> packet
+        val ranges = packet.hcursor.get[Vector[Json]]("sourceRanges").getOrElse(Vector.empty)
+        val files = ranges.flatMap { row =>
+          val range = row.hcursor
+          val text = range.get[String]("text").toOption.get
+          Option.when(text.contains("Library.original"))(Record.dataAuto("path" -> range.get[String]("path").toOption.get,
+            "blob" -> range.get[String]("blob").toOption.get, "firstLine" -> range.get[Int]("firstLine").toOption.get,
+            "lastLine" -> range.get[Int]("lastLine").toOption.get, "expected" -> text,
+            "replacement" -> text.replace("Library.original", "Library.renamed")))
+        }
+        val issues = packet.hcursor.get[Vector[Json]]("assignedIssues").getOrElse(Vector.empty)
+          .flatMap(_.hcursor.get[String]("identity").toOption).map(identity => Record.dataAuto("issueIdentity" -> identity,
+            "disposition" -> "FIXED", "rationale" -> "Both uses follow the renamed definition"))
+        val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+          "ai.task.id" -> wire.get[String]("id").toOption.get) ++
+          wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _) ++
+          wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
+        // Independent review stays with its caller.
+        if (!packet.hcursor.downField("failedCheck").succeeded)
+          Consequence.success(AiRecordResponse(Record.empty, None, metadata ++ Map(
+            "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
+        else Consequence.success(AiRecordResponse(Record.dataAuto("outcome" -> "completed",
+          "summary" -> "Updated both uses of the renamed definition", "files" -> files, "issues" -> issues),
+          Some("gpt-6-astra"), metadata ++ Map("ai.task.disposition" -> "api-completed",
+            "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+            "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8",
+            "ai.usage.output_tokens" -> "13", "openai.response_id" -> ("chatcmpl-SharedDefinition" + packets.size))))
+      }
+    }
+    Given("a native Phase whose Step leaves two uses of a renamed definition")
+    _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root) +
+        (GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision)) { (owner, component, actor, prepare) =>
+      val provider = ComponentId("org.example.SharedDefinitionFixture")
+      val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+        val created = new AiRunnerSocketSet {}
+        component.withPort(Component.Port.input(created).orElse(component.port))
+        created
+      }
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+        SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
+          capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+      prepare(call => for {
+        _ <- call.setupC(_setup_commands_(root, "Goal").size)
+        selection = _goal_selection_(input, "shared-definition-selection", "shared-definition-start")
+        _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(input),
+          selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
+          take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+        _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
+            selection.participantIdentity, plan)))))
+      } yield ())
+      def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+        Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+      val session = read_value[Public.GoalPhaseStartResult](take(_call_("startGoalPhase",
+        NativeWorkflowOperationInputFixture.goal(input)))).sessionId
+      def _advance_(): Public.GoalPhaseAdvanceResult = read_value[Public.GoalPhaseAdvanceResult](take(
+        _call_("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))))
+      GoalPhaseStrategyCallerFixture.adopt(root, "phase", _advance_())(_call_)
+      GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
+      packets = Vector.empty
+      val issued = _advance_()
+      issued.work.map(_.kind) shouldBe Some("ImplementStep")
+      // The captured dispatch policy admits only its own implementation role.
+      val role = DevelopmentOperationalView.json(issued.work.get.operatingProfile.get).hcursor
+        .downField("dispatch").get[String]("role").fold(error => fail(error.message), identity)
+      val disposition = issued.issuedWorkContext.get.executionRequirement.getRecord("disposition").get
+      val origin = disposition.getString("originContextIdentity").get
+      val placement = disposition.getString("placement").get
+      val executor = if (placement == "DELEGATED") "shared-definition-implementer" else origin
+      val reference = Public.WorkflowArtifactReference("shared-definition-implementation", "1")
+      paths.zip(sources).foreach { (path, text) =>
+        Files.createDirectories(checkout.resolve(path).getParent)
+        Files.writeString(checkout.resolve(path), text, UTF_8)
+      }
+      val result = Public.GoalPhaseWorkResult("completed", "Specification-owned incomplete rename", Vector.empty,
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+      read_value[Public.GoalPhaseWorkSubmissionResult](take(_call_("submitGoalPhaseWorkResult", List(
+        Property("sessionId", session, None), Property("result", result.toRecord(), None),
+        Property("resultReference", reference.toRecord(), None),
+        Property("executionEvidence", Public.WorkflowExecutionEvidence(Vector(reference), Some(executor), None,
+          Some(Public.WorkflowExecutionObservation(placement, origin, executor, role))), None))))).accepted shouldBe true
+
+      When("ordinary Advance compiles, repairs and compiles the Step again")
+      var last = _advance_()
+      var count = 1
+      while (!last.work.map(_.kind).contains("ReviewStep") && count < 8) { last = _advance_(); count += 1 }
+
+      Then("one shared request corrects both uses before the independent review")
+      withClue(s"Last result: ${last.kind} ${last.message}; prompts=${packets.map(_._1)}: ") {
+        last.work.map(_.kind) shouldBe Some("ReviewStep")
+      }
+      val shared = packets.filter(_._2.hcursor.downField("failedCheck").downField("compilerCause").succeeded)
+      shared.size shouldBe 1
+      val cause = shared.head._2.hcursor.downField("failedCheck").downField("compilerCause")
+      cause.downField("definition").get[String]("path").toOption shouldBe Some(paths.head)
+      cause.downField("sameCause").as[Vector[Json]].map(_.size) shouldBe Right(1)
+      shared.head._1 should not include marker
+      shared.head._2.hcursor.get[Vector[Json]]("sourceRanges").toOption.get.map(_.hcursor.get[String]("path").toOption.get).toSet shouldBe paths.toSet
+      Files.readString(checkout.resolve(paths.head), UTF_8) shouldBe sources.head
+      paths.tail.zip(sources.tail).foreach { (path, text) =>
+        Files.readString(checkout.resolve(path), UTF_8) shouldBe text.replace("original", "renamed")
       }
     }
   }

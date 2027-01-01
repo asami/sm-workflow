@@ -17,6 +17,7 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 import GoalPhaseNativeCandidateBoundary as B
+import GoalPhaseProtectedHistoryReview as H
 import GoalPhaseDependencyValidation.given
 
 /** Native selected-Step or whole-Phase inspection. Mechanical effect intents keep the logical
@@ -25,7 +26,8 @@ import GoalPhaseDependencyValidation.given
   * An intent without its actual recorded result is retained, never replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -45,27 +47,33 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     hygiene: Option[CommitHygiene.Record] = None,
     primaryPublicationRepair: Option[GoalPhasePrerequisitePrimaryRepair.CaptureReuse] = None,
     initialSourceEffects: Option[ContextReference] = None,
-    committedWork: Option[GoalPhaseCommittedStepWork.Work] = None)
+    committedWork: Option[GoalPhaseCommittedStepWork.Work] = None,
+    qualifiedStepBase: Option[H.QualifiedStepBase] = None)
   final case class StepEvidence(step: String, candidate: O.Snapshot, changedPaths: Vector[String], diff: String,
     commit: O.Commit, eofCorrections: Vector[String], partialCompletion: Option[O.StepCommitChain] = None,
-    qualifiedCheckpoint: Option[O.CandidateContinuation] = None)
+    qualifiedCheckpoint: Option[O.CandidateContinuation] = None,
+    qualifiedStepBase: Option[H.QualifiedStepBase] = None)
   object StepEvidence {
     given Encoder[StepEvidence] = deriveEncoder[StepEvidence].mapJson(_.mapObject(_.filter {
-      case ("partialCompletion" | "qualifiedCheckpoint", value) => !value.isNull
+      case ("partialCompletion" | "qualifiedCheckpoint" | "qualifiedStepBase", value) => !value.isNull
       case _ => true
     }))
     private val _decoder: Decoder[StepEvidence] = deriveDecoder
     given Decoder[StepEvidence] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
-      if (!Vector("partialCompletion", "qualifiedCheckpoint").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
+      if (!Vector("partialCompletion", "qualifiedCheckpoint", "qualifiedStepBase").exists(name =>
+            cursor.downField(name).focus.exists(_.isNull)) &&
           value.partialCompletion.forall(c => O.validStepCommitChain(c) && c.completion == value.commit) &&
           value.qualifiedCheckpoint.forall(p => value.partialCompletion.isEmpty && p.lineage != null &&
-            p.lineage.lastOption.exists(a => O.qualifiedCheckpointValid(O.Snapshot(a.identity, a.tree), p, value.commit)))) Right(value)
-      else Left(DecodingFailure("Step evidence partial chain is malformed or crossed", cursor.history))))
+            p.lineage.lastOption.exists(a => O.qualifiedCheckpointValid(O.Snapshot(a.identity, a.tree), p, value.commit))) &&
+          value.qualifiedStepBase.forall(base => base.valid && value.qualifiedCheckpoint.isEmpty &&
+            O.validSnapshot(value.candidate) && value.candidate.head != base.snapshot.head &&
+            value.candidate.tree != base.snapshot.tree && value.changedPaths.nonEmpty && value.diff.trim.nonEmpty)) Right(value)
+      else Left(DecodingFailure("Step evidence closure chain or qualified base is malformed or crossed", cursor.history))))
   }
   object Payload {
     given Encoder[Payload] = deriveEncoder[Payload].mapJson(_.mapObject(_.filter {
       case ("continuation" | "stepEvidence" | "dependencyAdmission" | "dependency" | "dependencyOrigin" |
-          "dependencySourceDirection" | "dependencySourceGuard" | "dependencySourceCapture" | "dependencySourceScope" | "hygiene" | "primaryPublicationRepair" | "initialSourceEffects" | "committedWork", value) => !value.isNull
+          "dependencySourceDirection" | "dependencySourceGuard" | "dependencySourceCapture" | "dependencySourceScope" | "hygiene" | "primaryPublicationRepair" | "initialSourceEffects" | "committedWork" | "qualifiedStepBase", value) => !value.isNull
       case ("dependencyStaged" | "dependencySourceStages", value) => !value.asArray.exists(_.isEmpty)
       case _ => true
     }))
@@ -79,9 +87,10 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       val valid = cursor.value.asObject.exists(_.keys.forall(Set("sourceRevision", "step", "selectedPaths",
         "stagedPaths", "candidate", "changedPaths", "diff", "continuation", "stepEvidence", "dependencyAdmission",
         "dependencyStaged", "dependency", "dependencyOrigin", "dependencySourceDirection", "dependencySourceGuard",
-        "dependencySourceStages", "dependencySourceCapture", "dependencySourceScope", "hygiene", "primaryPublicationRepair", "initialSourceEffects", "committedWork"))) && !Vector("continuation", "stepEvidence", "dependencyAdmission", "dependency", "dependencyOrigin",
-          "dependencySourceDirection", "dependencySourceGuard", "dependencySourceCapture", "dependencySourceScope", "hygiene", "primaryPublicationRepair", "initialSourceEffects", "committedWork").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
+        "dependencySourceStages", "dependencySourceCapture", "dependencySourceScope", "hygiene", "primaryPublicationRepair", "initialSourceEffects", "committedWork", "qualifiedStepBase"))) && !Vector("continuation", "stepEvidence", "dependencyAdmission", "dependency", "dependencyOrigin",
+          "dependencySourceDirection", "dependencySourceGuard", "dependencySourceCapture", "dependencySourceScope", "hygiene", "primaryPublicationRepair", "initialSourceEffects", "committedWork", "qualifiedStepBase").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
         value.committedWork != null && value.committedWork.forall(GoalPhaseCommittedStepWork.bound(value, _)) &&
+        _protected_step_shape_valid(value) &&
         value.hygiene != null && value.hygiene.forall(CommitHygiene.valid) &&
         cursor.downField("hygiene").focus.forall(_candidate_hygiene_valid) &&
         sourceCaptureValid(value) &&
@@ -112,6 +121,31 @@ private[smworkflow] object GoalPhaseNativeCandidate {
   }
   def workPaths(payload: Payload): Vector[String] = payload.committedWork.fold(payload.changedPaths)(_.paths)
   def workDiff(payload: Payload): Option[String] = payload.committedWork.fold(payload.diff)(work => Some(work.diff))
+
+  /** Structural resolution for receipts already bound to their native owner. */
+  private[admission] def parentC(anchor: O.Snapshot, payload: Payload): Consequence[O.Snapshot] =
+    payload.qualifiedStepBase match {
+      case None => B.parentC(anchor, payload.continuation)
+      case Some(_) if _protected_step_shape_valid(payload) => Consequence.success(payload.continuation.get.parent)
+      case Some(_) => F.invalid("Candidate crosses its protected Step checkpoint proof")
+    }
+
+  private def _protected_step_shape_valid(payload: Payload): Boolean =
+    payload.qualifiedStepBase.forall(base => base.valid && payload.committedWork.isEmpty && payload.stepEvidence.isEmpty &&
+      payload.selectedPaths.nonEmpty && payload.continuation.exists(proof =>
+        O.protectedStepContinuationValid(base.snapshot, proof) &&
+        payload.candidate.forall(snapshot => O.validSnapshot(snapshot) && snapshot.head == proof.parent.head &&
+          snapshot.tree != proof.parent.tree && snapshot.tree != base.snapshot.tree && payload.changedPaths.nonEmpty &&
+          payload.diff.exists(_.trim.nonEmpty))))
+
+  private[admission] def requireQualifiedFixturesC(payload: Payload, dirty: Vector[G.DirtyPath]): Consequence[Unit] =
+    _require_qualified_fixtures_c(payload.qualifiedStepBase.toVector ++
+      payload.stepEvidence.toVector.flatten.flatMap(_.qualifiedStepBase), dirty)
+
+  private def _require_qualified_fixtures_c(bases: Vector[H.QualifiedStepBase],
+    dirty: Vector[G.DirtyPath]): Consequence[Unit] =
+    if (bases.forall(_.fixturesUnchanged(dirty))) Consequence.unit
+    else F.invalid("Protected Step requires unchanged qualified fixture paths")
   /** Public nesting delegates to the Direction owner; persisted Payload decoding
     * remains the unchanged strict domain reader. */
   private[admission] def decodePublicPayload(value: Json): Either[String, Payload] = for {
@@ -246,8 +280,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
 
   private[admission] val codec = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "GoalPhaseNativeCandidateReceipt"
-    private def _qualified(value: Payload): Boolean = value.committedWork.nonEmpty ||
-      value.stepEvidence.exists(_.exists(_.qualifiedCheckpoint.nonEmpty))
+    private def _qualified(value: Payload): Boolean = value.committedWork.nonEmpty || value.qualifiedStepBase.nonEmpty ||
+      value.stepEvidence.exists(_.exists(step => step.qualifiedCheckpoint.nonEmpty || step.qualifiedStepBase.nonEmpty))
     def encode(value: Payload): Json = Json.obj("schemaVersion" -> Json.fromString(
       if (_qualified(value)) "sm-workflow.goal-phase-native-candidate.v6"
       else if (value.initialSourceEffects.nonEmpty) "sm-workflow.goal-phase-native-candidate.v5"
@@ -269,8 +303,9 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         (), "ordered candidate scope version differs")
       _ <- Either.cond(!Set("sm-workflow.goal-phase-native-candidate.v4", "sm-workflow.goal-phase-native-candidate.v5", "sm-workflow.goal-phase-native-candidate.v6")(schema) || encode(payload) == wire,
         (), "Primary repair candidate envelope is noncanonical")
-      _ <- if (schema.endsWith(".v6")) decode(encode(payload.copy(committedWork = None,
-        stepEvidence = payload.stepEvidence.map(_.map(_.copy(qualifiedCheckpoint = None)))))).map(_ => ()) else Right(())
+      _ <- if (schema.endsWith(".v6")) decode(encode(payload.copy(committedWork = None, qualifiedStepBase = None,
+        stepEvidence = payload.stepEvidence.map(_.map(_.copy(qualifiedCheckpoint = None, qualifiedStepBase = None))))))
+        .map(_ => ()) else Right(())
     } yield payload
   }
   final case class Saved(record: InstanceRecord, payload: Payload)
@@ -304,13 +339,13 @@ private[smworkflow] object GoalPhaseNativeCandidate {
   def resumeCurrentStagingC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, acknowledgement: String => Consequence[Unit],
     documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
-    completedCandidates: Vector[Payload]): Consequence[Option[Saved]] =
+    completedCandidates: Vector[Payload], protectedStep: Option[H.StepSource] = None): Consequence[Option[Saved]] =
     _stage_prefix_size(session.current) match {
       case Some(prefix) if controller.stage == O.Stage.InspectCandidate && !controller.releaseRepairActive &&
           session.current.suspension.isEmpty => for {
         adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
         store = new Store(adapter, session, from, controller, d, core, acknowledgement, documentPolicy,
-          recordingPaths, completedCandidates)
+          recordingPaths, completedCandidates, protectedStep = protectedStep)
         inspected <- store.loadC("inspection")
         saved <- inspected match {
           case Some(value) if value.payload.selectedPaths.nonEmpty &&
@@ -326,7 +361,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     }
 
   private def _resume_current_staging_c(store: Store, inspected: Saved, prefix: Int): Consequence[Saved] = for {
-    parent <- B.parentC(store.base, inspected.payload.continuation)
+    parent <- store.candidateParentC(inspected.payload)
     paths = inspected.payload.selectedPaths
     observed <- store.inspectPinnedC(parent)
     indexed <- _current_indexed_c(observed.dirty, paths, prefix)
@@ -383,6 +418,76 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     } yield () }}
   } yield ()
 
+  /** A dirty worktree whose index already differs from the retained candidate
+    * can still contain the old bytes. Require the actual comparison in that
+    * mixed case; status alone is not evidence of a new source edit. */
+  private[admission] def repairFormatChanged(indexChanged: Boolean, worktreeChanged: Boolean,
+    currentEqualsPrevious: Option[Boolean]): Boolean =
+    if (!worktreeChanged) indexChanged
+    else if (!indexChanged) true
+    else !currentEqualsPrevious.contains(true)
+
+  private def _fresh_format_paths_c(store: Store, parent: O.Snapshot, observed: G.Observed,
+    paths: Vector[String], previous: Option[O.Snapshot]): Consequence[Vector[String]] = {
+    if (paths.isEmpty) Consequence.success(Vector.empty)
+    else previous match {
+      case None => Consequence.success(paths)
+      case Some(snapshot) => for {
+        index <- G.indexTreeC(store.core)
+        before <- GitObjectId.parseC(snapshot.tree)
+        after <- GitObjectId.parseC(index)
+        changes <- if (snapshot.tree == index) Consequence.success(Vector.empty[org.goldenport.cncf.processexecution.GitTreeChange])
+          else E.executeGitC(store.core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+        _ <- if (changes.map(_.path.value).distinct.size == changes.size) Consequence.unit
+          else F.invalid("Formatting baseline has ambiguous indexed source changes")
+        bypath = changes.map(c => c.path.value -> c).toMap
+        dirty = observed.dirty.map(d => d.path -> d).toMap
+        workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository"))
+        selected <- paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+          values <- prior
+          status <- dirty.get(path).map(Consequence.success).getOrElse(F.invalid("Formatting source is not in the actual dirty inventory"))
+          change = bypath.get(path)
+          worktree = status.worktree != ' '
+          same <- if (!worktree || change.isEmpty) Consequence.success(None)
+            else change.get.oldBlob match {
+              case None => Consequence.success(Some(false))
+              case Some(blob) if Set("100644", "100755")(change.get.oldMode) => for {
+                priorBytes <- E.executeGitC(store.core, GitOperation.BlobContent(blob)).flatMap(_.valueC)
+                file <- WorkspaceFilePath.parseC(path)
+                actual <- WorkflowFileExecution.readBytesC(store.core, FileTarget(workspace), file, FileRepresentation.Identity)
+                currentBytes <- actual.bytes.map(Consequence.success).getOrElse(F.invalid("Current repair source bytes are unavailable"))
+              } yield Some(currentBytes == priorBytes.bytes)
+              case _ => F.invalid("Formatting baseline is not a regular retained source file")
+            }
+        } yield if (repairFormatChanged(change.nonEmpty, worktree, same)) values :+ path else values }
+        current <- store.inspectPinnedC(parent)
+        finalIndex <- G.indexTreeC(store.core)
+        _ <- if (current == observed && finalIndex == index) Consequence.unit
+          else F.invalid("Formatting source changed while comparing its retained candidate")
+      } yield selected
+    }
+  }
+
+  /** Old source-history rows that contain an actual post-write hash can prove
+    * later edits without reinterpreting their successful normalization. */
+  private def _changed_reused_paths_c(core: ActionCall.Core, paths: Vector[String],
+    entries: Vector[GoalPhaseSourceHistoryRecovery.CompletedPrefix]): Consequence[Vector[String]] = for {
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+    selected <- paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+      values <- prior
+      hashes = entries.filter(_.result.path == path).flatMap(_.result.change.map(_.after)).distinct
+      _ <- if (hashes.size <= 1) Consequence.unit else F.invalid("Reused source has conflicting retained post-write hashes")
+      changed <- hashes.headOption match {
+        case None => Consequence.success(false)
+        case Some(expected) => for {
+          file <- WorkspaceFilePath.parseC(path)
+          bytes <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), file, FileRepresentation.Identity)
+          actual <- bytes.bytes.map(Consequence.success).getOrElse(F.invalid("Reused source bytes are unavailable"))
+        } yield GoalPhaseNativeScalaCleanup.hashBytes(actual.toArray) != expected
+      }
+    } yield if (changed) values :+ path else values }
+  } yield selected
+
   def ownershipC(session: F.Session, d: F.Declaration, core: ActionCall.Core, controller: O.State): Consequence[Unit] = for {
     actual <- G.observeC(core)
     owned = if (controller.releaseRepairActive) controller.plan.phaseOwnedPaths
@@ -416,12 +521,13 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     completedCandidates: Vector[Payload] = Vector.empty,
     retainedOnly: Boolean = false,
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
-    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None): Consequence[Option[Saved]] = for {
+    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    protectedStep: Option[H.StepSource] = None): Consequence[Option[Saved]] = for {
     _ <- documentPolicy.fold(Consequence.unit)(_.validateC(controller.plan, d.candidatePaths))
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingPaths, controller.plan, d.candidatePaths)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     store = new Store(adapter, session, from, controller, d, core, _ => Consequence.unit, documentPolicy, recordingPaths, completedCandidates,
-      retainedOnly = retainedOnly, primaryRepair = primaryRepair, repairWindow = repairWindow)
+      retainedOnly = retainedOnly, primaryRepair = primaryRepair, repairWindow = repairWindow, protectedStep = protectedStep)
     saved <- store.loadC("candidate").flatMap(_.fold(Consequence.success(Option.empty[Saved]))(
       value => store.completedC(value).map(Some(_))))
   } yield saved
@@ -469,7 +575,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
   def recoveryInspectionC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy],
     recordingPaths: Vector[String], completedCandidates: Vector[Payload],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Saved] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[H.StepSource] = None): Consequence[Saved] = for {
     _ <- if ((GoalPhaseSourceHistoryRecovery.releaseInspection(controller) && primaryRepair.isEmpty) ||
         (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size &&
         controller.plan.steps(controller.cursor).ownedPaths.forall(path =>
@@ -480,7 +587,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingPaths, controller.plan, d.candidatePaths)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     store = new Store(adapter, session, from, controller, d, core, _ => Consequence.unit,
-      documentPolicy, recordingPaths, completedCandidates, primaryRepair = primaryRepair)
+      documentPolicy, recordingPaths, completedCandidates, primaryRepair = primaryRepair, protectedStep = protectedStep)
     inspection <- store.loadC("inspection").flatMap(_.map(Consequence.success)
       .getOrElse(F.invalid("source history recovery has no exact saved original inspection")))
     candidate <- store.loadC("candidate")
@@ -520,7 +627,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     dependencySourceScope: Option[GoalPhaseDependencySourceRevision.ScopeSuccessor] = None,
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
     reconstructionPrefixReuse: Option[GoalPhaseDevelopmentReconstruction.PrefixReuse] = None,
-    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+    repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    protectedStep: Option[H.StepSource] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
     whole <- Consequence.success(controller.cursor == controller.plan.steps.size)
     inspection = if (whole) "PhaseInspection" else "InspectCandidate"
     _ <- if (controller.stage.toString == inspection &&
@@ -537,7 +645,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       sourceHistoryRecovery, dependencyAdmission = dependencyAdmission, dependencyChain = dependencyChain,
       sourceHistoryNormalization = sourceHistoryNormalization, dependencySourceDirection = dependencySourceDirection,
       dependencySourceScope = dependencySourceScope, primaryRepair = primaryRepair,
-      reconstructionPrefixReuse = reconstructionPrefixReuse, repairWindow = repairWindow)
+      reconstructionPrefixReuse = reconstructionPrefixReuse, repairWindow = repairWindow, protectedStep = protectedStep)
     complete <- store.loadC("candidate")
     reconstructed = _reconstructed_staging(store.dependencySourceDirection, store.from)
     selected <- complete match {
@@ -593,15 +701,17 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     _ <- if (observed == reconstruction.observation) Consequence.unit
       else F.invalid("primary source changed after completed staging reconstruction")
     actual <- store.inspectC
-    continuation <- B.continuationC(store.core, store.base, actual)
-    parent <- B.parentC(store.base, continuation)
+    source <- store.continuationC(actual)
+    (qualifiedbase, continuation) = source
+    previous = Payload(store.from.revision.value.toString, store.scopeIdentity,
+      primary.paths, primary.paths, None, Vector.empty, None, continuation,
+      dependencySourceDirection = Some(direction), dependencySourceScope = store.dependencySourceScope,
+      qualifiedStepBase = qualifiedbase)
+    parent <- store.candidateParentC(previous)
     _ <- if (parent == O.Snapshot(observed.head, observed.tree)) Consequence.unit
       else F.invalid("reconstructed primary candidate changed its observed parent")
     _ <- GoalPhaseDependencySourceRevision.beforeInspectionC(store.core, direction,
       store.controller.generation, store.dependencySourceScope)
-    previous = Payload(store.from.revision.value.toString, store.scopeIdentity,
-      primary.paths, primary.paths, None, Vector.empty, None, continuation,
-      dependencySourceDirection = Some(direction), dependencySourceScope = store.dependencySourceScope)
     linked <- store.saveC("reconstructed-primary-staging", store.from, previous)
     captured <- GoalPhaseDependencySourceRevision.captureC(store.core, store.controller, linked,
       store.loadC, store.saveC, store.acknowledgeC, store.dependencyChain)
@@ -641,7 +751,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     actual <- GoalPhaseDependencySourceRevision.currentPrimaryC(store.core, store.d, origin.lineage)
     _ <- if (actual == origin.currentPrimary) Consequence.unit
       else F.invalid("current primary drifted after initial source capture")
-    parent <- B.parentC(store.base, payload.continuation)
+    parent <- store.candidateParentC(payload)
     result <- _observe_c(store, captured, parent, Some(origin.currentPrimary.repository.indexTree),
       Some(origin.currentPrimary.repository))
   } yield result
@@ -676,17 +786,18 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       else if (!store.whole) _preflight_staging_c(store, paths)
       else Consequence.unit
     reused <- store.reusePrefixC
-    continuation <- B.continuationC(store.core, store.base, actual)
-    parent <- B.parentC(store.base, continuation)
-    _ <- store.inspectPinnedC(parent)
+    source <- store.continuationC(actual)
+    (qualifiedbase, continuation) = source
     historypaths = if (store.whole && !store.controller.releaseRepairActive) Vector.empty[String] else actual.dirty.filter(p =>
       p.index != 'D' && p.worktree != 'D' && paths.exists(_covers(_, p.path)) &&
         store.pathsOwned(Vector(p.path))).map(_.path).distinct
-    history <- GoalPhaseNativeSourceHistory.prepareC(store.core, historypaths.filterNot(reused.contains))
     fresh = Payload(store.from.revision.value.toString, store.scopeIdentity,
       paths, Vector.empty, None, Vector.empty, None, continuation,
       dependencyAdmission = store.dependencyAdmission, dependencySourceDirection = store.dependencySourceDirection,
-      dependencySourceScope = store.dependencySourceScope)
+      dependencySourceScope = store.dependencySourceScope, qualifiedStepBase = qualifiedbase)
+    parent <- store.candidateParentC(fresh)
+    _ <- store.inspectPinnedC(parent)
+    history <- GoalPhaseNativeSourceHistory.prepareC(store.core, historypaths.filterNot(reused.contains))
     initial = store.primaryRepair.fold(fresh) { saved =>
       val previous = saved.fact.failure.candidate
       if (!historical) fresh.copy(primaryPublicationRepair = Some(saved.reuse))
@@ -697,9 +808,12 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         dependencySourceScope = previous.dependencySourceScope, primaryPublicationRepair = Some(saved.reuse))
     }
     _ <- store.reusedCaptureC(initial)
+    toolcleanup = !store.whole && store.primaryRepair.isEmpty && reused.isEmpty
+    _ <- if (toolcleanup) GoalPhaseNativeScalaCleanup.readyC(store.core, store.d.target.root,
+        store.from.identity.value + ":ordered-candidate:" + store.from.revision.value, historypaths)
+      else Consequence.unit
     selected <- store.saveC("inspection", store.from, initial)
     _ <- if (store.whole) store.acknowledgeC("goal-whole-phase-candidate-inspected") else Consequence.unit
-    toolcleanup = !store.whole && store.primaryRepair.isEmpty && reused.isEmpty
     trackcleanup = toolcleanup && store.from.causation.value == DeterministicRepair.applyResultCause &&
       GoalPhaseNativeScalaCleanup.configured(store.core)
     preflight = () => store.inspectPinnedC(parent).map(_ => ())
@@ -711,8 +825,29 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       else Consequence.success(cleaned)
     normalized <- GoalPhaseNativeSourceHistory.advanceC(store.session, store.d, store.core, store.from,
       organized, store.controller, store.scopeIdentity, store.inspectionStage, history, store.acknowledgeC, trackcleanup)
-    formatted <- if (toolcleanup) GoalPhaseNativeScalaCleanup.formatC(store.session, store.d, store.core, store.from,
-      normalized, store.scopeIdentity, historypaths, preflight, history) else Consequence.success(normalized)
+    formattingPaths <- if (store.whole) Consequence.success(Vector.empty[String])
+      else if (store.primaryRepair.isEmpty && reused.isEmpty) Consequence.success(historypaths)
+      else for {
+        current <- store.inspectPinnedC(parent)
+        previous = store.primaryRepair.flatMap(_.fact.failure.candidate.candidate).orElse(store.controller.candidate)
+        fresh = current.dirty.filter(p => p.index != 'D' && p.worktree != 'D' &&
+          paths.exists(_covers(_, p.path)) && store.pathsOwned(Vector(p.path)) &&
+          (!reused.contains(p.path) || previous.nonEmpty) &&
+          GoalPhaseNativeScalaCleanup.boundedFormatterPath(p.path)).map(_.path).distinct
+        changed <- _fresh_format_paths_c(store, parent, current, fresh, previous)
+        reusedEntries = store.reconstructionPrefixReuse.toVector.flatMap(_.target.completedPrefix) ++
+          store.sourceHistoryRecovery.toVector.flatMap(_.completedPrefix)
+        changedReused <- if (previous.nonEmpty) Consequence.success(Vector.empty[String])
+          else _changed_reused_paths_c(store.core, current.dirty.filter(d => d.index != 'D' && d.worktree != 'D')
+            .map(_.path).filter(reused.contains), reusedEntries)
+        stable <- store.inspectPinnedC(parent)
+        _ <- if (stable == current) Consequence.unit else F.invalid("Reused source changed while comparing retained history")
+      } yield (changed ++ changedReused.filter(path => paths.exists(_covers(_, path)) &&
+        store.pathsOwned(Vector(path)) && GoalPhaseNativeScalaCleanup.boundedFormatterPath(path))).distinct
+    formatHistory <- if (reused.nonEmpty && formattingPaths.exists(reused.contains))
+      GoalPhaseNativeSourceHistory.prepareC(store.core, formattingPaths) else Consequence.success(history)
+    formatted <- if (formattingPaths.nonEmpty) GoalPhaseNativeScalaCleanup.formatC(store.session, store.d, store.core, store.from,
+      normalized, store.scopeIdentity, formattingPaths, preflight, formatHistory) else Consequence.success(normalized)
     staged <- _stage_primary_c(store, selected.copy(record = formatted), parent)
     candidate <- _capture_after_staging_c(store, staged, parent, historical)
   } yield candidate
@@ -734,7 +869,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         store.dependencySourceDirection == target.inspection.dependencySourceDirection &&
         store.dependencySourceScope == target.inspection.dependencySourceScope) Consequence.unit
       else F.invalid("First primary stage recovery crosses its admitted native inspection or ownership")
-    parent <- B.parentC(store.base, target.inspection.continuation)
+    parent <- store.candidateParentC(target.inspection)
     prepared = GoalPhaseCandidateRecovery.preparedPayload(target)
     actual <- GoalPhaseStagePrelaunchRecovery.observeC(store.core, target.root, target.branch, parent,
       prepared.selectedPaths, prepared.stagedPaths)
@@ -850,6 +985,9 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         store.from.causation.value == "ordered-whole-phase-candidate-recovery:" + target.sourceRevision &&
         store.session.current == store.from) Consequence.unit
       else F.invalid("whole-Phase remaining observation crosses its exact independent direction or controller")
+    prefix <- acceptedCandidatesC(store.controller, target.completedCandidates)
+    _ <- if (target.acceptedStepBases == GoalPhaseWholePhaseCandidateRecovery.recoveryStepBases(store.controller, prefix))
+      Consequence.unit else F.invalid("whole-Phase remaining observation crosses its admitted Step bases")
     existing <- store.loadC("observation-intent")
     saved <- existing match {
       case Some(value) => Consequence.success(value)
@@ -907,7 +1045,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     result <- existing match {
       case Some(value) => Consequence.success(value)
       case None => for {
-        parent <- B.parentC(store.base, target.inspection.continuation)
+        parent <- store.candidateParentC(target.inspection)
         payload = continuation.map(GoalPhaseCandidateObservationContinuation.preparedPayload)
           .getOrElse(GoalPhaseCandidateRecovery.preparedPayload(target)).copy(sourceRevision = store.from.revision.value.toString)
         intent <- store.saveC("observation-intent", store.from, payload)
@@ -973,12 +1111,15 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       global <- E.executeGitC(store.core, GitOperation.PendingPaths(actualparent)).flatMap(_.valueC)
       _ <- if (store.indexPathsOwned(global.map(_.value))) Consequence.unit
         else F.invalid("candidate index crosses actual selected ownership")
-      diffbase <- GitObjectId.parseC(if (store.whole && !store.scopedPhase && staged.payload.continuation.isEmpty)
-        store.controller.base.head else parent.head)
+      diffbase <- GitObjectId.parseC(staged.payload.qualifiedStepBase.map(_.snapshot.head).getOrElse(
+        if (store.whole && !store.scopedPhase && staged.payload.continuation.isEmpty)
+          store.controller.base.head else parent.head))
       nativepaths <- E.executeGitC(store.core, GitOperation.PendingPaths(diffbase)).flatMap(_.valueC)
       pendingpaths = nativepaths.map(_.value)
       _ <- if (store.pathsOwned(pendingpaths)) Consequence.unit
         else F.invalid("candidate diff crosses selected Step ownership")
+      _ <- if (staged.payload.qualifiedStepBase.forall(_ => global.nonEmpty && pendingpaths.nonEmpty))
+        Consequence.unit else F.invalid("Protected Step checkpoint requires both a pending index delta and a combined Step diff")
       nativediff <- E.executeGitC(store.core, GitOperation.PendingDiff(diffbase)).flatMap(_.valueC)
       evidence <- store.phaseEvidenceC(staged.payload.continuation.nonEmpty)
       paths = (evidence.toVector.flatten.flatMap(e => e.changedPaths ++ e.eofCorrections) ++ pendingpaths).distinct
@@ -1019,6 +1160,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       return F.invalid("candidate lost its required actual source-revision capture")
     if (!whole && payload.stepEvidence.nonEmpty)
       return F.invalid("candidate extension crosses its selected Step or whole-Phase scope")
+    if (!_protected_step_shape_valid(payload) || whole && payload.qualifiedStepBase.nonEmpty)
+      return F.invalid("candidate extension crosses its protected Step scope")
     if (whole && payload.continuation.nonEmpty && payload.stepEvidence.isEmpty)
       return F.invalid("whole-Phase descendant requires its retained actual Step evidence")
     payload.candidate match {
@@ -1045,6 +1188,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
           else F.invalid("management candidate differs from its actually selected and staged source paths")
         state <- controller.acceptC(O.PhaseManagementCandidateObserved(snapshot, payload.selectedPaths))
       } yield state
+      case Some(snapshot) if payload.qualifiedStepBase.nonEmpty =>
+        controller.protectedCandidateObservedC(snapshot, payload.qualifiedStepBase.get.snapshot, payload.continuation.get)
       case Some(snapshot) if !whole && payload.continuation.nonEmpty =>
         controller.acceptC(O.CandidateContinuationObserved(snapshot, payload.continuation.get))
       case Some(snapshot) if payload.continuation.isEmpty => controller.acceptC(O.CandidateObserved(snapshot))
@@ -1075,38 +1220,86 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       _ <- retainedEvidenceC(payload, controller, completedCandidates, managementPaths)
     } yield Some(new DeferralPredecessors(controller))
 
+  private def _closed_candidate_valid(payload: Payload, closed: O.ClosedStep, legacyintermediate: Boolean): Boolean =
+    payload.step == closed.step && (closed.qualifiedCheckpoint match {
+        case None =>
+          val parent = closed.partialCompletion.fold(closed.commit.parent)(_.originalParent.head)
+          payload.committedWork.isEmpty && payload.candidate.exists(value =>
+            (value.head == parent || (legacyintermediate && value.head == closed.commit.parent)) &&
+            value.tree != null && value.tree.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})"))
+        case Some(proof) =>
+          payload.candidate.contains(proof.parent) &&
+            payload.committedWork.exists(work => GoalPhaseCommittedStepWork.bound(payload, work) && work.continuation == proof &&
+              O.qualifiedCheckpointValid(work.acceptedTip, proof, closed.commit))
+      })
+
+  /** Historical partial targets may name the intermediate commit in their candidate.
+    * Native reconstruction separately binds the original checked candidate.
+    */
+  private[admission] def acceptedCandidateShapeValid(payload: Payload, closed: O.ClosedStep,
+    ownedPaths: Vector[String], legacyPartialParent: Boolean): Boolean =
+    _closed_candidate_valid(payload, closed, legacyPartialParent) && payload.selectedPaths == payload.stagedPaths &&
+      payload.stepEvidence.isEmpty && payload.changedPaths.distinct == payload.changedPaths &&
+      payload.diff.nonEmpty &&
+      (closed.qualifiedCheckpoint.isEmpty || (workPaths(payload).nonEmpty && workDiff(payload).exists(_.trim.nonEmpty))) &&
+      B.pathsOwned((payload.selectedPaths ++ workPaths(payload)).distinct, ownedPaths)
+
+  private[admission] def acceptedCandidateParentValid(payload: Payload, accepted: O.AcceptedStep): Boolean =
+    payload.qualifiedStepBase.forall(_.snapshot == accepted.effectiveAnchor) &&
+      parentC(accepted.effectiveAnchor, payload).toOption.contains(accepted.admittedParent) &&
+      payload.committedWork.forall(_.acceptedTip == accepted.effectiveAnchor)
+
+  private[admission] def acceptedCandidateValid(payload: Payload, accepted: O.AcceptedStep): Boolean =
+    _closed_candidate_valid(payload, accepted.closed, false) && acceptedCandidateParentValid(payload, accepted) &&
+      accepted.checkedTree.exists(tree => payload.candidate.exists(_.tree == tree))
+
+  private[admission] def acceptedCandidatesC(controller: O.State, candidates: Vector[Payload]): Consequence[Vector[O.AcceptedStep]] =
+    for {
+      prefix <- O.acceptedPrefixC(controller)
+      _ <- if (candidates.size == prefix.size &&
+          prefix.map(_.closed.step) == controller.plan.steps.take(prefix.size).map(_.identity) &&
+          candidates.zip(prefix).forall { (candidate, accepted) =>
+            acceptedCandidateValid(candidate, accepted)
+          }) Consequence.unit
+        else F.invalid("whole-Phase evidence lacks the exact ordered accepted Step candidates and closure bases")
+    } yield prefix
+
+  private[admission] def scopedPhaseEvidence(controller: O.State, completedCandidates: Vector[Payload]): Boolean =
+    controller.cursor == controller.plan.steps.size &&
+      (controller.releaseRepairActive || controller.acceptedStepBases.nonEmpty ||
+        completedCandidates.exists(_.continuation.nonEmpty) || controller.completed.exists(_.partialCompletion.nonEmpty))
+
   /** Retained receipt structure is checked independently of current Git authority. */
   private[admission] def retainedEvidenceC(payload: Payload, controller: O.State,
     completedCandidates: Vector[Payload], managementPaths: Vector[String]): Consequence[Unit] = payload.stepEvidence match {
     case None if controller.cursor == controller.plan.steps.size && payload.candidate.nonEmpty &&
-        (payload.continuation.nonEmpty || controller.completed.exists(_.partialCompletion.nonEmpty)) =>
-      F.invalid("partial-chain whole-Phase history requires its retained Step evidence")
+        (payload.continuation.nonEmpty || controller.completed.exists(_.partialCompletion.nonEmpty) ||
+          completedCandidates.exists(_.qualifiedStepBase.nonEmpty)) =>
+      F.invalid("whole-Phase continuation requires its retained Step evidence")
     case None => Consequence.unit // Legacy ordinary receipts retain their original full-diff interpretation.
     case Some(values) if controller.cursor == controller.plan.steps.size &&
-        (payload.continuation.nonEmpty || controller.releaseRepairActive || completedCandidates.exists(_.continuation.nonEmpty) ||
-          controller.completed.exists(_.partialCompletion.nonEmpty)) && values.size == controller.completed.size &&
-        completedCandidates.size == values.size && values.zipWithIndex.forall { (value, index) =>
-          val actual = completedCandidates(index)
-          val closed = controller.completed(index)
-          value.step == closed.step && value.commit == closed.commit && value.partialCompletion == closed.partialCompletion &&
-            value.qualifiedCheckpoint == closed.qualifiedCheckpoint && {
-              val predecessor = O.acceptedStepPredecessor(controller, index)
-              O.acceptedPredecessorValid(closed, predecessor) ||
-                (O.validStepAcceptance(closed) && closed.partialCompletion.isEmpty && closed.qualifiedCheckpoint.isEmpty &&
-                  actual.continuation.exists(proof => O.continuationValid(predecessor, proof) &&
-                    actual.candidate.exists(_.head == proof.parent.head) && closed.commit.parent == proof.parent.head))
-            } && actual.step == closed.step &&
-            actual.candidate.contains(value.candidate) && workPaths(actual) == value.changedPaths && workDiff(actual).contains(value.diff) &&
-            B.pathsOwned(value.eofCorrections, controller.plan.steps(index).ownedPaths) &&
-            (value.eofCorrections.isEmpty == (value.candidate.tree == closed.commit.tree))
-        } =>
-      val accepted = values.flatMap(value => value.changedPaths ++ value.eofCorrections).distinct
-      if (payload.changedPaths.take(accepted.size) == accepted &&
+        (payload.continuation.nonEmpty || scopedPhaseEvidence(controller, completedCandidates)) &&
+        values.size == controller.completed.size => for {
+      prefix <- acceptedCandidatesC(controller, completedCandidates)
+      _ <- if (values.zipWithIndex.forall { (value, index) =>
+            val actual = completedCandidates(index)
+            val closed = prefix(index).closed
+            value.step == closed.step && value.commit == closed.commit && value.partialCompletion == closed.partialCompletion &&
+              value.qualifiedCheckpoint == closed.qualifiedCheckpoint &&
+              value.qualifiedStepBase == actual.qualifiedStepBase &&
+              actual.candidate.contains(value.candidate) && workPaths(actual) == value.changedPaths && workDiff(actual).contains(value.diff) &&
+              B.pathsOwned(value.eofCorrections, controller.plan.steps(index).ownedPaths) &&
+              (value.eofCorrections.isEmpty == (value.candidate.tree == closed.commit.tree))
+          }) Consequence.unit
+        else F.invalid("whole-Phase retained Step evidence differs from actual successful replay")
+      accepted = values.flatMap(value => value.changedPaths ++ value.eofCorrections).distinct
+      _ <- if (payload.changedPaths.take(accepted.size) == accepted &&
           payload.changedPaths.drop(accepted.size).forall(path =>
             (if (controller.releaseRepairActive) controller.plan.phasePathsOwned(Vector(path))
               else managementPaths.contains(path)) && payload.stagedPaths.exists(_covers(_, path))) &&
           values.forall(value => payload.diff.exists(_.contains(value.diff)))) Consequence.unit
-      else F.invalid("whole-Phase evidence changes exact successful Step facts or includes imported work")
+        else F.invalid("whole-Phase evidence changes exact successful Step facts or includes imported work")
+    } yield ()
     case _ => F.invalid("whole-Phase retained Step evidence differs from actual successful replay")
   }
 
@@ -1123,7 +1316,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     val dependencySourceScope: Option[GoalPhaseDependencySourceRevision.ScopeSuccessor] = None,
     val primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
     val reconstructionPrefixReuse: Option[GoalPhaseDevelopmentReconstruction.PrefixReuse] = None,
-    val repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None) {
+    val repairWindow: Option[GoalPhaseRepairProgress.WindowContinuation] = None,
+    protectedStep: Option[H.StepSource] = None) {
     val plan = controller.plan
     val whole = controller.cursor == plan.steps.size
     val scopeIdentity = if (whole) "phase:" + plan.phase else plan.steps(controller.cursor).identity
@@ -1131,6 +1325,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     val inspectionStage = if (whole) "PhaseInspection" else "InspectCandidate"
     val validationStage = if (whole) "PhaseValidation" else "Validation"
     val base = controller.tipSnapshot
+    private val _qualified_bases = if (whole) completedCandidates.flatMap(_.qualifiedStepBase)
+      else protectedStep.toVector.map(_.qualified)
     val managementPaths = (documentPolicy.toVector.flatMap(_.paths) ++ recordingPaths).distinct
     val stagingPaths = if (whole && !controller.releaseRepairActive) managementPaths else ownedPaths
     val initialSourceOrigin = dependencySourceDirection.filter(direction => !whole &&
@@ -1173,8 +1369,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             path.index != 'D' && path.worktree != 'D')) Consequence.unit
         else F.invalid("Release source history crosses the original unstaged candidate or affected file")
     } yield ()
-    val scopedPhase = whole && (controller.releaseRepairActive || completedCandidates.exists(_.continuation.nonEmpty) ||
-      controller.completed.exists(_.partialCompletion.nonEmpty))
+    val scopedPhase = scopedPhaseEvidence(controller, completedCandidates)
     def reusePrefixC: Consequence[Vector[String]] = for {
       prefix <- _reuse_prefix_c
       affected <- sourceHistoryNormalization match {
@@ -1224,12 +1419,11 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     def phaseEvidenceC(descendant: Boolean = false): Consequence[Option[Vector[StepEvidence]]] =
       if (!whole || (!scopedPhase && !descendant)) Consequence.success(None)
       else for {
-        _ <- if (completedCandidates.size == controller.completed.size &&
-            completedCandidates.map(_.step) == controller.completed.map(_.step)) Consequence.unit
-          else F.invalid("whole-Phase evidence has no exact successful ordered Step candidates")
-        evidence <- completedCandidates.zip(controller.completed).foldLeft(Consequence.success(Vector.empty[StepEvidence])) {
-          case (prior, (payload, closed)) => for {
+        prefix <- acceptedCandidatesC(controller, completedCandidates)
+        evidence <- completedCandidates.zip(prefix).foldLeft(Consequence.success(Vector.empty[StepEvidence])) {
+          case (prior, (payload, accepted)) => for {
             values <- prior
+            closed = accepted.closed
             snapshot <- payload.candidate.map(Consequence.success).getOrElse(F.invalid("successful Step lost its actual candidate"))
             before <- GitObjectId.parseC(snapshot.tree)
             after <- GitObjectId.parseC(closed.commit.tree)
@@ -1238,7 +1432,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             _ <- if (B.pathsOwned(corrections, plan.steps(values.size).ownedPaths) && workDiff(payload).nonEmpty)
               Consequence.unit else F.invalid("successful Step correction crosses retained ownership")
           } yield values :+ StepEvidence(closed.step, snapshot, workPaths(payload), workDiff(payload).get, closed.commit, corrections,
-            closed.partialCompletion, closed.qualifiedCheckpoint)
+            closed.partialCompletion, closed.qualifiedCheckpoint, payload.qualifiedStepBase)
         }
       } yield Some(evidence)
     private def _evidence_c(payload: Payload): Consequence[Unit] =
@@ -1254,10 +1448,36 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       }
     private def _reference(key: String) = WorkflowMechanicalTransition.Reference(from.identity.value +
       ":ordered-candidate:" + from.revision.value + ":" + key, "1")
+    def candidateParentC(payload: Payload): Consequence[O.Snapshot] =
+      parentC(base, payload).flatMap { parent =>
+        val bound = payload.qualifiedStepBase match {
+          case Some(qualified) => protectedStep.exists(scope =>
+            scope.qualified == qualified && scope.pathsAllowed(payload.changedPaths))
+          case None => protectedStep.forall(_.qualified.snapshot == parent)
+        }
+        if (bound)
+          Consequence.success(parent)
+        else F.invalid("Candidate parent or checkpoint base differs from the retained protected history compatibility successor")
+      }
+
+    def continuationC(actual: G.Observed): Consequence[(Option[H.QualifiedStepBase], Option[O.CandidateContinuation])] =
+      protectedStep match {
+        case Some(scope) => scope.continuationC(core, actual).flatMap {
+          case Some(proof) => Consequence.success(Some(scope.qualified) -> Some(proof))
+          case None => B.continuationC(core, base, actual).map(None -> _)
+        }
+        case None => B.continuationC(core, base, actual).map(None -> _)
+      }
+
     def loadSourceC(source: String, key: String): Consequence[Option[Saved]] =
       adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(from.identity.value +
-        ":ordered-candidate:" + source + ":" + key, "1"))(using core.executionContext).map(
-        _.map(value => Saved(value.receipt.next, value.receipt.payload.value)))
+        ":ordered-candidate:" + source + ":" + key, "1"))(using core.executionContext).flatMap {
+        case None => Consequence.success(None)
+        case Some(value) =>
+          val payload = value.receipt.payload.value
+          val binding = if (payload.qualifiedStepBase.nonEmpty) candidateParentC(payload).map(_ => ()) else Consequence.unit
+          binding.map(_ => Some(Saved(value.receipt.next, payload)))
+      }
     def loadC(key: String): Consequence[Option[Saved]] = adapter.loadRetainedC(_reference(key))(using core.executionContext).flatMap {
       case None => Consequence.success(None)
       case Some(value) =>
@@ -1272,7 +1492,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             p.stagedPaths == p.selectedPaths.take(p.stagedPaths.size) && p.stagedPaths.size <= p.selectedPaths.size &&
             p.changedPaths.distinct == p.changedPaths &&
             (!whole || !controller.releaseRepairActive || pathsOwned(p.selectedPaths)) && pathsOwned(p.changedPaths))
-          B.parentC(base, p.continuation).flatMap(_ =>
+          candidateParentC(p).flatMap(_ =>
             if (primaryRepair.nonEmpty) reusedCaptureC(p) else Consequence.unit)
             .flatMap(_ => _evidence_c(p)).map(_ => Some(Saved(value.receipt.next, p)))
         else F.invalid("retained candidate crosses the actual source, Step or host path policy")
@@ -1280,6 +1500,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     def saveC(key: String, current: InstanceRecord, payload: Payload): Consequence[Saved] = for {
       _ <- if (current.currentProgression.contains(ProgressionReference("phase." + inspectionStage))) Consequence.unit
         else F.invalid("candidate preparation has no native unsuspended inspection frontier")
+      _ <- if (protectedStep.isEmpty && payload.qualifiedStepBase.isEmpty) Consequence.unit
+        else candidateParentC(payload).map(_ => ())
       saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _reference(key), current, current.revision,
         F.history(current, "phase." + (if (payload.candidate.nonEmpty) validationStage else inspectionStage),
           "ordered-candidate:" + key), TypedValue(codec.typeIdentity, payload)),
@@ -1287,7 +1509,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     } yield Saved(saved.receipt.next, saved.receipt.payload.value)
     def completedC(value: Saved): Consequence[Saved] =
       if (value.record.currentProgression.contains(ProgressionReference("phase." + validationStage)) &&
-          value.payload.candidate.exists(snapshot => B.parentC(base, value.payload.continuation).toOption.exists(_.head == snapshot.head)) && value.payload.diff.nonEmpty &&
+          value.payload.candidate.exists(snapshot => candidateParentC(value.payload).toOption.exists(_.head == snapshot.head)) && value.payload.diff.nonEmpty &&
           value.payload.stagedPaths == value.payload.selectedPaths && pathsOwned(value.payload.changedPaths))
         _retained_reconstructed_staging_c(value).flatMap(_ => _retained_initial_effects_c(value)).flatMap(_ =>
         (if (value.payload.primaryPublicationRepair.nonEmpty) reusedCaptureC(value.payload).flatMap { _ =>
@@ -1340,6 +1562,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
           scopedDirty(actual.dirty, false) && (!whole || _phase_dirty_owned(plan, actual.dirty))) Consequence.unit
         else F.invalid("actual candidate crosses its original base, branch or selected Step ownership")
+      _ <- _require_qualified_fixtures_c(_qualified_bases, actual.dirty)
       _ <- primaryRepair.fold(Consequence.unit) { saved =>
         val excluded = saved.fact.failure.excludedDirty
         if (GoalPhasePrerequisitePrimaryRepair.excludedUnchanged(actual.dirty, excluded))

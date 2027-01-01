@@ -172,6 +172,35 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     }
   } yield admitted
 
+  private[admission] def examinedUnregisteredApplicable(state: V.State, policy: V.Policy): Boolean =
+    policy.skipUnregistered && policy.dependencyInputs.isEmpty && V.applies(state, policy) &&
+      state.impact.exists(retained => state.inputs.exists { inputs =>
+        val skipped = V.applicableProgram(policy, inputs).skipped
+        val explicitlyRequired = policy.impact.flatMap(_.postReviewValidation)
+          .exists(binding => binding.obligations.exists(inputs.unknownPaths.contains))
+        !explicitlyRequired && skipped.nonEmpty && retained.skippedInputs.contains(skipped) &&
+          inputs.binaryPaths.isEmpty && !inputs.submoduleChanges &&
+          inputs.unknownPaths.forall(path => inputs.ordinaryUnknownPaths.exists(_.contains(path)) && skipped.contains(path)) &&
+          V.setupReason(policy, inputs).isEmpty
+      })
+
+  private[admission] def admitExaminedUnregisteredC(store: N.Store, source: N.Stage,
+    from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord,
+    validation: V.Policy, namespace: String, reference: ContextReference): Consequence[N.Stage] = for {
+    _ <- if (store.declaration.runtimeCleanSync) Consequence.unit
+      else N.invalid("examined unregistered inputs require the native clean synchronization policy")
+    policy <- validation.assessment.map(Consequence.success)
+      .getOrElse(N.invalid("examined merge admission requires its selected assessment policy"))
+    assessment <- captureC(store, source, policy)
+    payload = source.payload.copy(stage = "MergeAdmitted", assessment = Some(assessment.copy(branch = "admit",
+      reason = "Retained independent review examined every changed path and both parent diffs. " +
+        (if (source.payload.validation.exists(_.selected.nonEmpty))
+          "Applicable successful product checks are retained; unregistered inputs remain recorded as skipped."
+        else "No registered product check was applicable; skipped inputs remain recorded."),
+      triageReference = Some(reference))))
+    saved <- store.saveC(N.candidateKey(namespace, "merge-admitted"), "native-merge-admitted", from, payload)
+  } yield saved
+
   def admitTriagedC(store: N.Store, source: N.Stage, from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord,
     policy: Policy, namespace: String, reference: ContextReference): Consequence[N.Stage] = for {
     assessment <- captureC(store, source, policy)

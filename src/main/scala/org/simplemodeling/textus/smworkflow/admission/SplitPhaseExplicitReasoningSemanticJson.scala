@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.auto.*
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.{WorkflowResultJsonV1, WorkflowWorkOrderJsonV1}
@@ -24,6 +25,9 @@ private[smworkflow] object SplitPhaseExplicitReasoningSemanticJson {
   private given Encoder[R.Decision] = Encoder.encodeString.contramap(_.toString)
   private given Decoder[R.Decision] = Decoder.decodeString.emap(value =>
     R.Decision.values.find(_.toString == value).toRight("Unknown reasoning decision"))
+
+  private given unknownItemEncoder: Encoder[R.UnknownItem] = deriveEncoder[R.UnknownItem]
+  private given unknownItemDecoder: Decoder[R.UnknownItem] = deriveDecoder[R.UnknownItem]
 
   final class Codec[A] private[SplitPhaseExplicitReasoningSemanticJson] (
     val schema: String, val typeIdentity: String, serializable: A => Boolean

@@ -14,7 +14,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Native completion owns admission; the independent issuer owns provenance and provisioning.
   * @since   Oct. 14, 2026
   *  version Oct. 23, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeHumanDecisionPreparation {
@@ -111,6 +112,10 @@ object NativeHumanDecisionPreparation {
           _ <- if (choice.exists(value => if (recovery) Set("AuthorizeNewAttempt", "Defer")(value)
               else value != "AuthorizeNewAttempt")) Consequence.unit
             else Consequence.stateConflict("Goal Human direction differs from its recovery question")
+          _ <- if (!choice.contains(GoalPhaseOrderedHumanDecision.authorizeSelectedRepairChoice) ||
+              (question.hcursor.downField("source").downField("selectedRepairOffer").focus.nonEmpty &&
+                direction.hcursor.get[String]("rationale").toOption.exists(_exact))) Consequence.unit
+            else Consequence.stateConflict("Selected repair direction requires its exact offer and nonempty rationale")
           _ <- question.hcursor.downField("source").downField("developmentReconstruction").focus match {
             case Some(value) => X.codec.decode(value).fold(Consequence.stateConflict(_), Consequence.success).flatMap { payload =>
               if (choice.exists(X.choicesFor(payload).contains)) Consequence.unit

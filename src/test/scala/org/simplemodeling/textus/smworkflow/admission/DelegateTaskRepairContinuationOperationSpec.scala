@@ -9,9 +9,10 @@ import BoundedWorkRuntime.given
 import DelegateTaskRepairContinuation as R
 
 /** The facts here belong to this specification, not any real delegation.
-  * @since Nov. 12, 2026
+  * @since   Nov. 12, 2026
   *  version Nov. 20, 2026
-  * @version Dec.  3, 2026
+  *  version Nov. 23, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -23,6 +24,40 @@ abstract class DelegateTaskRepairContinuationCodecSpec extends AnyWordSpec with 
   private val _target = R.Target("component", "session", _payload.state.participant, 8L, Json.obj("fixture" -> true.asJson), _payload)
 
   "DelegateTask repair continuation" should {
+    "offer a distinct candidate-bound review renewal and preserve cumulative second-window ancestry" in {
+      val state = _payload.state
+      val review = StandaloneFixExecution.Result("repair", "blocking review", Vector("finding"), Vector.empty, Vector.empty)
+      val receipts = state.selected.map(check => RepositorySyncNativeMergeValidation.Receipt(check.identity,
+        "exited", Some(0), "", "", Some(WorkflowSbtValidation.Facts(check.kind,
+          WorkflowSbtValidation.Outcome.Succeeded, None, None))))
+      val stopped = _payload.copy(state = state.copy(stage = "Human", automaticCount = 10, ordinaryCount = 10,
+        generation = 13, receipts = receipts, findings = review.findings, priorReview = Some(review),
+        priorReviewCandidate = state.candidate, reviewReference = Some(ContextReference("review", "1")),
+        input = state.input.copy(repairLimit = 10),
+        repairControl = state.repairControl.copy(selectedLimit = 10, observations = Vector.empty)))
+      val first = _target.copy(business = stopped, source = Some(R.Source.WindowExhausted))
+      R.decodeTarget(first.asJson) shouldBe Right(first)
+      R.choicesFor(first) shouldBe Vector(R.renewWindowChoice, "Defer")
+      val direction = R.Direction(first.asJson, R.renewWindowChoice, "Renew this exact reviewed candidate",
+        first.participant, ContextReference("first-renewal", "1"))
+      val next = first.copy(frontierRevision = 30L, business = stopped.copy(state = stopped.state.copy(
+        automaticCount = 20, ordinaryCount = 20, generation = 23), delegateRepairContinuation = Some(direction)),
+        source = first.source)
+      R.decodeTarget(next.asJson) shouldBe Right(next)
+      R.choicesFor(next) shouldBe Vector(R.renewWindowChoice, "Defer")
+      val current = next.business.state
+      val control = current.repairControl.observe(current.input.requestIdentity, "review@1", review.findings)
+      val canonical = next.copy(source = Some(R.Source.RepairWindow), business = next.business.copy(state =
+        current.copy(repairControl = control, message = control.stop.getOrElse(review.summary))))
+      R.decodeTarget(canonical.asJson) shouldBe Right(canonical)
+      R.choicesFor(canonical) shouldBe Vector("ContinueRepairs", "Defer")
+      R.decodeTarget(canonical.copy(business = canonical.business.copy(delegateRepairContinuation = None)).asJson).isLeft shouldBe true
+      R.decodeTarget(next.copy(business = next.business.copy(delegateRepairContinuation = Some(
+        direction.copy(participant = "foreign")))).asJson).isLeft shouldBe true
+      val crossed = first.copy(business = stopped.copy(state = stopped.state.copy(priorReviewCandidate =
+        stopped.state.candidate.map(_.copy(tree = "c" * 40)))), source = first.source)
+      R.decodeTarget(crossed.asJson).isLeft shouldBe true
+    }
     "renew a second short window while retaining the first direction and refusing an unmatched allowance" in {
       import StandaloneFixExecution as S
       def take[A](value: org.goldenport.Consequence[A]): A = value.fold(e => fail(e.toString), identity)
@@ -221,11 +256,7 @@ abstract class DelegateTaskRepairContinuationCodecSpec extends AnyWordSpec with 
   }
 }
 
-/** Public operations over one specification-owned managed destination Session.
-  * @since Nov. 12, 2026
-  *  version Nov. 23, 2026
-  * @version Dec.  3, 2026
-  */
+/** Public operations over one specification-owned managed destination Session. */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepairContinuationCodecSpec
@@ -458,7 +489,7 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
     val target = _take(R.targetC(described.target))
     target.business shouldBe retained.get
     if (exhausted) {
-      described.choices shouldBe Vector("ContinueOneRepair", "Defer")
+      described.choices shouldBe Vector("ContinueOneRepair", R.renewWindowChoice, "Defer")
       target.source shouldBe Some(R.Source.ExhaustedBudget)
       target.business.state.automaticCount shouldBe configuredLimit
       target.business.state.ordinaryCount shouldBe configuredLimit
@@ -671,7 +702,7 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
           val successorTarget = _take(R.targetC(successor.target))
           Then("the old-format checkpoint is described with both receipts and a distinct one-repair choice")
           successor.outcome shouldBe "decision-required"
-          successor.choices shouldBe Vector("ContinueOneTestOnlyRepair", "Defer")
+          successor.choices shouldBe Vector("ContinueOneTestOnlyRepair", R.renewWindowChoice, "Defer")
           successorTarget.source shouldBe Some(R.Source.SuccessorTestOnly)
           successorTarget.business.state.automaticCount shouldBe configuredLimit + 1
           successorTarget.business.state.ordinaryCount shouldBe configuredLimit + 1

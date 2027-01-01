@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-25 (Asia/Tokyo)
-Scheduled: after [Phase 25.6 AI processing stabilization](phase-25.6.md) and before [Phase 22](phase-22.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 25.6 AI processing stabilization](phase-25.6.md) and before [Phase 14](phase-14.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: Phase 25.4 strategic judgement and typed Task Specification
 Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 
@@ -51,6 +51,46 @@ routine templates may be adequately served by Terra or programmatic rules.
 No fixed model assignment. Keep exact model identity, execution route and
 entitlement separate.
 
+#### Select model and effort from measured results
+
+Use the [P256-15 comparisons](phase-25.6.md#p256-15--compare-model-and-reasoning-effort-by-work-type)
+for each work kind, purpose and effective execution class. Link the current
+choice, proposed model and effort, eligible alternatives, sample counts,
+quality, end-to-end cost and decision rationale to the relevant template
+version. Keep routine and difficult repairs, focused re-review, integration
+review and strategy design distinct. Record separate decisions for changes
+in effort, model and provider.
+
+For repairs, use P256-15 results by diagnostic family to choose the template,
+evidence supplied, model and effort. Compare verified fixes, claim precision,
+misses, false blockers, regressions and all-attempt cost per accepted case.
+Attribute filtering gains to the completion check. Require independent
+behavioral evidence before crediting a model or prompt with better repairs.
+Keep held-out cases and expected answers out of prompt tuning. Retain the
+baseline when a cheaper option loses required detections or introduces
+regressions. Feed observed failure patterns into P255-06 and evaluate the
+revised strategy on separate cases.
+
+Use Sonnet low for simple-work, Sonnet medium for simple-thinking and
+standard-work, Sonnet high for advanced-thinking and Opus medium for
+deep-thinking as the initial Claude baseline. Use Astra medium as the OpenAI
+deep-thinking baseline where eligible. Opus high and max require explicit
+selection, including on retries and fallback.
+
+Prefer a change only when comparable evidence shows savings per accepted task
+at preserved quality. Include rework and fallback in the decision and report
+time, allowance and monetary trade-offs separately. Keep the current setting
+when samples are sparse, outcomes conflict or required metrics are missing.
+Recheck proposed changes on fresh representative cases under P255-05 and
+restore the prior policy if quality regresses or savings disappear.
+
+sm-workflow supplies the purpose, effective class and capability requirements.
+Apply qualified preferences through the versioned Textus AI Core work-routing
+table. Verify the effective selection with Home overrides and the actual
+API request or CLI invocation, including file WorkOrders. Preserve explicit
+user choices, route eligibility and budget boundaries. [Phase 27](phase-27.md)
+owns dynamic allocation based on remaining capacity.
+
 ### P255-04 — Strategic investment and allowance-aware generation
 
 Use Phase 25.3 verified daily allowance admission and Phase 25.4 free-first
@@ -95,6 +135,12 @@ Record scoped qualification and independent review before closure.
 
 ### P255-06 — Diagnostic-driven repair strategy templates
 
+Use P283-05 case histories to distinguish a wrong diagnosis, an unapplied
+edit, a persistent error and a regression. Change the matching rule or
+prompt only for the observed failure mode. Compare the revised template
+with its predecessor on fresh cases at fixed model and effort using the
+P256-15 measures. Send the evidence to P255-03 for selection.
+
 Make recurring compiler and lint diagnostics an initial practical target
 for hierarchical instruction reuse. Match structured compiler diagnostic
 codes and lint rule IDs where available, with tool/language version,
@@ -112,8 +158,11 @@ preserves type safety and does not introduce unchecked casts merely to
 silence the compiler. Specialize by Project and Phase through strategic
 inference and cache using P255-02; bind exact current diagnostics, candidate
 and relevant source at Task time. Reuse existing Phase 28 deterministic
-fixes first; Terra-class execution is the main AI repair candidate after
-those fixes. Preserve existing scope, repair limits, rollback, validation,
+fixes and applicable Metals Quick Fixes first. For a matched residual error
+with a bounded local change, have sm-workflow specify the repair and ask
+an eligible local LLM to generate the edit. Use the common task routing
+policy for subsequent candidates, including Terra where eligible.
+Preserve existing scope, repair limits, rollback, validation,
 Admission and Take Over. Unknown or conflicting patterns use existing
 assessment/fallback rather than an unsafe template.
 
@@ -127,6 +176,35 @@ at the owning boundary. Qualify representative Scala compiler and lint
 fixtures, including version variation, false matches, multiple diagnostics,
 cache reuse/invalidation and successful revalidation. Do not claim measured
 savings before qualification.
+
+#### Select evidence by compiler error before dispatch
+
+sm-workflow matches the diagnostic to a cause using the failing expression,
+resolved types and declarations in scope. Each versioned pattern defines
+required facts, optional evidence to retrieve on demand and material to omit.
+Bind these to the current candidate once for local LLM, OpenAI API, Claude
+Code CLI and Codex. Adapt excerpts, references and size limits to each route.
+Preserve the same issue, evidence requirements and verification criteria.
+Keep unrelated review findings in their own work items.
+
+- CE-01 includes the actual and expected types, expression and enclosing
+  signature. Fetch conversion definitions only when relevant.
+- CE-02 includes the unresolved use, visible imports and candidate symbols.
+  Fetch dependency details when the symbol cannot be located.
+- CE-06 includes the receiver expression, its inferred type and same-name
+  declarations throughout the enclosing scope, including later declarations.
+  For `java.util` on a `String`, verify that a local `val java` shadows
+  the package. If confirmed, direct the generator to rename that binding and
+  its bound uses, preserving package references and split semantics. Check
+  extension imports or API versions when the receiver evidence warrants it.
+
+Supply the matched cause, supporting locations, concrete repair instructions,
+editable ranges and behavior to preserve. Omit unrelated logs and repeated
+strategy text. When evidence is missing or ambiguous, retrieve only the
+missing facts from the same candidate or use existing assessment. Recompile
+the affected target and check the original diagnostic and focused behavior.
+Compare ordinary requests with pattern-specific requests per diagnostic and
+provider, counting all calls, time, tokens and accepted repairs.
 
 ### P255-06 implementation design — initial repair strategy catalog
 
@@ -148,7 +226,7 @@ evidence. All rows inherit the common lifecycle below.
 | CE-03 missing given/implicit (E172) | Required typeclass, companion, imports, existing instances and semantics | Unique qualified import; Terra selects existing semantically appropriate instance | Universal Eq/CanEqual, circular or fabricated instances | Compile and instance semantics; Sol for placement across modules, Astra candidate for equality policy |
 | CE-04 ambiguous overload | Resolved candidates, receiver, arguments and intended signature | Qualified unambiguous selection; Terra uses safe annotation or named argument | Cast-based selection, arbitrary arguments | Verify selected symbol and behavior; Sol if intent spans files, Astra candidate for API design |
 | CE-05 non-exhaustive match (E029) | Sealed hierarchy/enum, missing cases, return type and transition contract | Add only specified behavior; Terra explicitly handles missing cases | Catch-all hiding missing states, placeholders, arbitrary throws | Missing-case tests and exhaustivity; Sol for unspecified transitions, human decision if contract absent |
-| CE-06 missing member (E008) | Receiver type, extension symbols, imports and actual artifact | Qualified extension import; Terra distinguishes API/version/receiver mismatch | Invented methods, unauthorized artifact update | Compile against actual classpath; Sol for API implementation or cross-module changes |
+| CE-06 missing member (E008) | Receiver type, scoped bindings, extension symbols, imports and actual artifact | Check shadowing before selecting a scoped rename, extension import or API investigation | Blind rename, invented methods, unauthorized artifact update | Compile against actual classpath; Sol for API implementation or cross-module changes |
 | EQ-01 strict equality | Both operand types, value/identity/reference/content intent, Eq/CanEqual and project policy | Phase 28.2 qualified rule first; Terra preserves intended comparison using approved API | Universal equality, casts, stringification, disabling strict equality | Equal/unequal and negative type fixtures; Sol for cross-file semantics, Astra candidate for domain equality policy |
 | EQ-02 membership/index lookup | Resolved Vector receiver, method symbol, argument type, Eq semantics and Core API | Phase 28.2 qualified containsEq/indexOfEq migration; Terra only for residual cases with established intent | Text-only replacement, widening, unapproved ID comparison | Empty, hit/miss, duplicate first index, wrong-type rejection; decline unsupported overloads; Sol for missing API |
 | EQ-03 AnalysisUnavailable | Current candidate, build target, classpath, semantic analysis freshness | Refresh qualified analysis; Terra diagnoses missing evidence, then reclassify | Treating unavailable analysis as PASS or proven bad comparison | Verify analysis availability; Sol for build/analysis infrastructure, Astra candidate for architecture |

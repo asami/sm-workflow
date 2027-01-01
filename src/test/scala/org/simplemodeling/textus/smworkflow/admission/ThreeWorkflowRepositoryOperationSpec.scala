@@ -44,8 +44,7 @@ import SplitPhaseTypedStartFixture as StorageFixture
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
   *  version Nov. 28, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
@@ -1222,7 +1221,6 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             Then("the required check is denied without an SBT launch while the pending merge and real File/index results remain saved")
             denied.kind shouldBe "Wait"
             denied.condition shouldBe Some("ValidationPreparationRejected")
-            denied.message shouldBe RepositorySyncMergeCheckContinuation.preparationMessage
             denied.convergence shouldBe None
             denied.review shouldBe None
             Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
@@ -1244,6 +1242,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 savedIntent should not be empty
                 savedCheck should not be empty
                 savedRefusal should not be empty
+                denied.message should include (savedRefusal.get.payload.validationPreparation.get.diagnostic)
                 savedPending.get.payload.stage shouldBe "PendingMergePrepared"
                 savedPending.get.payload.method shouldBe Some("resolved-conflict")
                 savedPending.get.payload.mergeHead should not be empty
@@ -1287,7 +1286,6 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             Then("Wait retains the same intent and history without an SBT launch, convergence or File rewrite")
             wait.kind shouldBe "Wait"
             wait.condition shouldBe Some("ValidationPreparationRejected")
-            wait.message shouldBe RepositorySyncMergeCheckContinuation.preparationMessage
             wait.convergence shouldBe None
             wait.review shouldBe None
             Files.readString(leaf) shouldBe replacement
@@ -1312,6 +1310,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 savedCheck.get.payload shouldBe checkintent.get.payload
                 savedCheck.get.record.history shouldBe checkintent.get.record.history
                 savedRefusal.get.payload shouldBe checkrefusal.get.payload
+                wait.message should include (savedRefusal.get.payload.validationPreparation.get.diagnostic)
                 savedRefusal.get.record.history shouldBe checkrefusal.get.record.history
                 state.copy(definition = current.get.definition) shouldBe current.get
                 native shouldBe observed.get

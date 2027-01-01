@@ -200,25 +200,48 @@ changes neither that history nor any earlier successful or uncertain result.
       commit. Pass them again on the committed source and preserve the
       original failed results.
 - [ ] P22-24: [Heavy specification qualification](phase-22.md#p22-24--heavy-specification-qualification).
+      Correct the remaining outdated specification, then complete all fifteen
+      suites on one candidate, including the packaged Scalafix cases.
+      Attribute each failure to the product or to the test. Observations from
+      the interrupted run do not count as passing results.
       Rerun `DeterministicRepairSpec` with its unverified corrections,
       including the `ScalaMetalsRepair` regression case. Attribute and resolve
       its three open cases, the four installed delegate cases and the one
       semantic result projection case without weakening any check.
-- [ ] P22-25: [Continue repair diagnosis without a Human decision](phase-22.md#p22-25--continue-repair-diagnosis-without-a-human-decision).
-  - [ ] P22-25.a: Reproduce a two-document repair with an out-of-inventory
+- [ ] P22-25: [Carried P17-07 qualification](phase-22.md#p22-25--carried-p17-07-qualification).
+      Supply the missing routing, settlement and five-caller comparison
+      evidence for issue-10, 13, 14, 22 and 23 on one candidate. The move from
+      Phase 17 is not evidence.
+- [ ] P22-26: [Unconfirmed Phase 17 cases](phase-22.md#p22-26--unconfirmed-phase-17-cases).
+      Confirm the five moved cases, starting with the installed skills, the
+      installed command and MCP. They count as unconfirmed until then.
+- [ ] P22-27: [P17-07 requirements planned separately](phase-22.md#p22-27--p17-07-requirements-planned-separately).
+      Verify launch fidelity, work start acknowledgement and reviewer result
+      delivery. No implementation or result is claimed until then.
+- [ ] P22-28: [Synchronization completed by a person after its accepted review](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review).
+      Close the same RepositorySync Session on the result that every ref already
+      shows, without another merge, commit, push or check. Refuse any other tip
+      with the difference and its owner. The held-out case of Phase 37 passes
+      with its original expectation.
+- [ ] P22-29: [Installed repair path of Phase 36](phase-22.md#p22-29--installed-repair-path-of-phase-36).
+      Run every entry point, one real Metals and Scalafix chain, the refused
+      suggestion with timeouts and both interruptions on an installed build.
+      Classify the 29 exits. Carries forward P36-04-AC-01 to 04 and P36-10-AC-04.
+- [ ] P22-30: [Continue repair diagnosis without a Human decision](phase-22.md#p22-30--continue-repair-diagnosis-without-a-human-decision).
+  - [ ] P22-30.a: Reproduce a two-document repair with an out-of-inventory
         failing test and a 403 diagnostic read. Preserve the refusal, candidate
         and failed check. No Human frontier, write or test replay occurs.
-  - [ ] P22-25.b: Round-trip the typed diagnosis continuation through native
+  - [ ] P22-30.b: Round-trip the typed diagnosis continuation through native
         and delegated repair prompts, schemas and submission. Reject stale or
         mismatched evidence before transition. Preserve legacy valid results.
-  - [ ] P22-25.c: Resolve the cause from permitted retained evidence and
+  - [ ] P22-30.c: Resolve the cause from permitted retained evidence and
         resume the same repair. Verify unchanged issue IDs, repair count,
         required validation and independent review. Reading a source alone
         never grants edits.
-  - [ ] P22-25.d: With no usable evidence, surface a bounded diagnostic
+  - [ ] P22-30.d: With no usable evidence, surface a bounded diagnostic
         blocker. Repeat and restart without duplicate requests, repeated
         denial or repair charges. Resume once when relevant evidence arrives.
-  - [ ] P22-25.e: Prove necessary edits use P22-21. Verify genuine changes
+  - [ ] P22-30.e: Prove necessary edits use P22-21. Verify genuine changes
         to authority or acceptance and exhausted limits still follow the
         existing decision paths. Preserve an already pending Human choice
         and confirm ResumeAssignedWork neither expands scope nor skips checks.

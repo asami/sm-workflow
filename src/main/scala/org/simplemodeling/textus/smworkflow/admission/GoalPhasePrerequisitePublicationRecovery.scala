@@ -33,7 +33,8 @@ import GoalPhasePrerequisitePublicationUnknownRecovery as W
   * effect chain and the ordinary prerequisite owner owns publication.
   * @since   Nov.  1, 2026
   *  version Nov.  6, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePrerequisitePublicationRecovery {
@@ -409,6 +410,50 @@ private[smworkflow] object GoalPhasePrerequisitePublicationRecovery {
   /** The complete controller is opaque comparison evidence, never reconstructed
     * from caller data. Native history reconstructs the actual State. */
   private[admission] def controller(value: O.State): Json = _controller(value)
+  /** Compact comparison metadata only. The owner records remain the source of
+    * executable evidence; this value is never used to reconstruct state. */
+  private[admission] def findingProjection(value: O.State): Option[Json] =
+    Option.when(value.ownerFindingEvidence.nonEmpty)(Json.fromValues(value.ownerFindingEvidence.map {
+      case item: O.ValidationFindingEvidence =>
+        val encoded = item.asJson
+        val shaped = if (item.blockerIndices.isEmpty) encoded.mapObject(_.remove("blockerIndices")) else encoded
+        Json.obj("kind" -> Json.fromString("validation"), "value" -> shaped)
+      case item: O.ReviewFindingEvidence =>
+        val encoded = item.asJson
+        val shaped = if (item.occurrences.isEmpty) encoded.mapObject(_.remove("occurrences")) else encoded
+        Json.obj("kind" -> Json.fromString("review"), "value" -> shaped)
+    }))
+
+  private[admission] def validFindingProjection(value: Json): Boolean =
+    value.asArray.exists(items => items.nonEmpty && items.distinct.size == items.size && items.forall { item =>
+      val c = item.hcursor
+      item.asObject.exists(_.keys.toSet == Set("kind", "value")) && (c.get[String]("kind").toOption match {
+        case Some("validation") => c.downField("value").focus.exists { raw =>
+          raw.asObject.exists { obj =>
+            val old = Set("reference", "planRevision", "sourceRevision", "candidate", "selected", "failedCheck", "blockerCount", "compilerSidecars", "attempt", "attemptReference", "checkDependency", "dependencyExecutions", "requiredCriteria")
+            obj.keys.toSet == old || obj.keys.toSet == old + "blockerIndices"
+          } && raw.hcursor.downField("blockerIndices").focus.forall(!_.isNull) &&
+            raw.as[O.ValidationFindingEvidence].toOption.exists(x => x.reference.nonEmpty && x.planRevision.nonEmpty &&
+              x.sourceRevision.nonEmpty && x.failedCheck.nonEmpty && x.blockerCount >= 0 && x.selected.contains(x.failedCheck) &&
+              x.attempt.forall(_ >= 0) && x.attemptReference.forall(_.nonEmpty) && x.checkDependency.forall(_.nonEmpty) &&
+              x.dependencyExecutions.forall(e => e.check == x.failedCheck && e.attempt >= 0 && e.workspace.nonEmpty && e.operation.nonEmpty) && x.requiredCriteria.distinct == x.requiredCriteria &&
+              x.requiredCriteria.forall(_.nonEmpty) && x.blockerIndices.forall(xs =>
+                xs.size == x.blockerCount && xs.distinct == xs && xs.forall(_ >= 0)))
+        }
+        case Some("review") => c.downField("value").focus.exists { raw =>
+          raw.asObject.exists { obj =>
+            val old = Set("reference", "instanceIdentity", "issuedRevision", "observationIdentities", "resultOutcome", "key", "snapshot", "checksReceipt")
+            obj.keys.toSet == old || obj.keys.toSet == old + "occurrences"
+          } && raw.hcursor.downField("occurrences").focus.forall(!_.isNull) &&
+            raw.as[O.ReviewFindingEvidence].toOption.exists(x => x.reference.nonEmpty && x.resultOutcome.nonEmpty && x.checksReceipt.nonEmpty &&
+              x.observationIdentities.forall(xs => xs.distinct.size == xs.size && xs.forall(_.nonEmpty)) &&
+              x.occurrences.forall(xs => xs.map(_.ordinal) == (1 to xs.size).toVector &&
+                xs.forall(_.issueIdentity.forall(_.nonEmpty))))
+        }
+        case _ => false
+      })
+    })
+
   private def _controller(value: O.State): Json = Json.obj(
     "plan" -> value.plan.asJson, "stage" -> value.stage.toString.asJson, "cursor" -> value.cursor.asJson,
     "generation" -> value.generation.asJson, "repairs" -> value.repairs.asJson, "base" -> value.base.asJson,
@@ -422,7 +467,8 @@ private[smworkflow] object GoalPhasePrerequisitePublicationRecovery {
     "candidateParent" -> value.candidateParent.asJson, "stepAdmission" -> value.stepAdmission.asJson,
     "releaseCommit" -> value.releaseCommit.asJson, "repairControl" -> value.repairControl.asJson,
     "policyRepairPending" -> value.policyRepairPending.asJson, "repairObservations" -> value.repairObservations.asJson,
-    "stepReviewRequired" -> value.stepReviewRequired.asJson)
+    "stepReviewRequired" -> value.stepReviewRequired.asJson).mapObject(fields =>
+      findingProjection(value).fold(fields)(projection => fields.add("findingInputs", projection)))
 
   def publicationPolicy(value: LocalPublicationRuntime.Policy): String = _sorted(Json.obj(
     "storeName" -> value.storeName.asJson, "collection" -> value.collection.print.asJson,
@@ -643,6 +689,14 @@ private[smworkflow] object GoalPhasePrerequisitePublicationRecovery {
     retained <- adapter.loadRetainedC(_reference(source.from, key))(using core.executionContext)
   } yield retained.map(value => Saved(value.receipt.next, value.receipt.payload.value))
 
+  /** Only an authenticated immutable predecessor may request the old projection shape. */
+  private[admission] def historicalController(value: O.State, saved: Json): Json = {
+    val current = _controller(value)
+    if (saved.hcursor.downField("findingInputs").focus.isEmpty)
+      current.mapObject(_.remove("findingInputs"))
+    else current
+  }
+
   private def _historical_c(source: Source, d: F.Declaration, core: ActionCall.Core, direction: Saved): Consequence[Unit] = for {
     _ <- _eligible_c(source)
     _ <- _adjacent_c(source, source.from, direction, "direction")
@@ -654,7 +708,7 @@ private[smworkflow] object GoalPhasePrerequisitePublicationRecovery {
     policy <- d.localPublication.map(Consequence.success).getOrElse(F.invalid("Retained prerequisite publication policy is absent"))
     _ <- if (targetValid(target) && target.componentInstance == core.component.get.core.instanceId.canonicalKey &&
         target.participant == source.session.participantIdentity && target.sessionId == source.from.identity.value &&
-        target.frontierRevision == source.from.revision.value.toString && target.controller == _controller(source.controller) &&
+        target.frontierRevision == source.from.revision.value.toString && target.controller == historicalController(source.controller, target.controller) &&
         target.plan == source.controller.plan && target.base == source.controller.base && target.generation == source.controller.generation &&
         target.completed == source.controller.completed && target.repairProgress == GoalPhaseRepairProgress.snapshot(source.controller) &&
         target.candidateRecordRevision == source.candidate.record.revision.value.toString && target.candidate == source.candidate.payload &&

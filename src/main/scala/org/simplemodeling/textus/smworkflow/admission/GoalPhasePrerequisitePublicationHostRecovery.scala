@@ -26,7 +26,8 @@ import GoalPhaseDependencyValidation.given
 /** An independently directed, finite successor of a retained packaging capacity
   * failure. A correction observation is an attestation, never retry authority.
   * @since   Nov.  7, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
@@ -314,7 +315,11 @@ private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
       _clause("lineage")(lineageValid(value.lineage)),
       _clause("controller-projection")(_json(value.controller).exists { raw =>
       val c = raw.hcursor
-      raw.asObject.exists(_.keys.toSet == _controller_fields) &&
+      raw.asObject.exists { fields =>
+        val keys = fields.keys.toSet
+        (keys == _controller_fields || keys == (_controller_fields + "findingInputs")) &&
+          fields("findingInputs").forall(GoalPhasePrerequisitePublicationRecovery.validFindingProjection)
+      } &&
         c.get[String]("stage").contains("Validation") && c.get[O.Plan]("plan").contains(value.plan) &&
         c.get[O.Snapshot]("base").contains(value.base) && c.get[Long]("generation").contains(value.generation) &&
         c.get[Vector[O.ClosedStep]]("completed").contains(value.completed) && c.get[Int]("cursor").contains(value.completed.size) &&
@@ -433,7 +438,7 @@ private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
   }
   def targetForC(source: Source, failed: LocalPublication.Result, d: F.Declaration,
     core: ActionCall.Core, retained: Option[Target] = None): Consequence[Target] =
-    _target_for_c(source, failed, d, core, retained, None)
+    _target_for_c(source, failed, d, core, retained, None, false)
   /** Historical origin construction keeps original requests and latest reads,
     * but deliberately does not equate the selected old source to repaired bytes.
     * The ordinary same-source targetForC/currentC contract is unchanged. */
@@ -441,9 +446,10 @@ private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
     d: F.Declaration, core: ActionCall.Core, retained: Option[Target] = None): Consequence[Target] =
     if (source.publishedAdoptions.nonEmpty || selected == null || selected.dependency.isEmpty)
       F.invalid("Published source origin requires one original successful dependency")
-    else _target_for_c(source, failed, d, core, retained, Some(selected))
+    else _target_for_c(source, failed, d, core, retained, Some(selected), false)
   private def _target_for_c(source: Source, failed: LocalPublication.Result, d: F.Declaration,
-    core: ActionCall.Core, retained: Option[Target], selected: Option[LocalPublication.Target]): Consequence[Target] = for {
+    core: ActionCall.Core, retained: Option[Target], selected: Option[LocalPublication.Target],
+    authenticatedHistorical: Boolean): Consequence[Target] = for {
     _ <- _eligible_c(source)
     policy <- d.localPublication.map(Consequence.success).getOrElse(F.invalid("Host recovery publication policy is absent"))
     n = source.native
@@ -466,9 +472,12 @@ private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
         actual <- value.map(Consequence.success).getOrElse(F.invalid(
           "Dependency has no genuine completed publication [clause=dependency-prefix.current-collection]"))
       } yield values :+ actual })
+    savedController <- if (!authenticatedHistorical) Consequence.success(None: Option[Json])
+      else retained.flatMap(t => _json(t.controller)).map(v => Consequence.success(Some(v)))
+        .getOrElse(F.invalid("Authenticated historical host controller is absent or malformed"))
     target = Target(targetversion,
       core.component.get.core.instanceId.canonicalKey, n.session.participantIdentity, n.from.identity.value,
-      n.from.revision.value.toString, _sorted(B.controller(n.controller)), n.controller.plan, n.controller.base,
+      n.from.revision.value.toString, _sorted(savedController.map(B.historicalController(n.controller, _)).getOrElse(B.controller(n.controller))), n.controller.plan, n.controller.base,
       n.controller.generation, n.controller.completed, GoalPhaseRepairProgress.snapshot(n.controller),
       n.candidate.record.revision.value.toString, n.candidate.payload, source.requestingResult, targets,
       B.publicationPolicy(policy), process, failed, prefix, source.directions.map(_.reference), source.lineage,
@@ -640,18 +649,26 @@ private[smworkflow] object GoalPhasePrerequisitePublicationHostRecovery {
     saved <- adapter.loadRetainedC(_reference(source.native.from))(using core.executionContext)
       .flatMap(_.map(v => Consequence.success(Saved(v.receipt.next, v.receipt.payload.value)))
         .getOrElse(F.invalid("Host recovery history omitted its exact immutable Direction")))
-    target <- targetForC(source, saved.direction.target.failed, d, core, Some(saved.direction.target))
     actual <- GoalPhaseNativeHistory.prefixC(source.native.session.current, saved.record.revision)
     before = source.native.from
-    _ <- if (saved.direction.choice == authorize && saved.record == actual && saved.direction.target == target &&
+    _ <- if (saved.direction.choice == authorize && saved.record == actual &&
         saved.record.identity == before.identity && saved.record.definition == before.definition &&
         saved.record.revision == before.revision.next && saved.record.history.dropRight(1) == before.history &&
         saved.record.currentProgression == before.currentProgression && saved.record.suspension.isEmpty &&
         saved.record.causation.value == causationPrefix + before.revision.value) Consequence.unit
       else F.invalid("Host recovery history crosses its actual adjacent native predecessor")
+    target <- _target_for_c(source, saved.direction.target.failed, d, core, Some(saved.direction.target), None, true)
+    _ <- if (saved.direction.target == target) Consequence.unit
+      else F.invalid("Host recovery retained target differs from its authenticated source")
   } yield saved
-  def applicable(saved: Saved, source: Source): Boolean = saved != null && matches(saved.direction.target, source) &&
-    source.directions.lastOption.contains(saved) && source.native.from.revision.value >= saved.record.revision.value
+  def applicable(saved: Saved, source: Source): Boolean = saved != null && source != null &&
+    source.directions.lastOption.contains(saved) && source.native.from.revision.value >= saved.record.revision.value && {
+      val target = saved.direction.target
+      _json(target.controller).exists { savedController =>
+        val historical = _sorted(B.historicalController(source.native.controller, savedController))
+        matches(target.copy(controller = _sorted(B.controller(source.native.controller))), source) && target.controller == historical
+      }
+    }
   def permitC(saved: Saved, source: Source, d: F.Declaration, core: ActionCall.Core): Consequence[Permit] = for {
     _ <- if (applicable(saved, source)) Consequence.unit else F.invalid("Host recovery grant crosses its current native candidate or controller")
     _ <- currentC(saved.direction.target, d, core)

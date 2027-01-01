@@ -129,9 +129,25 @@ for missing execution, `{"kind":"review-scope"}` for independent review of the
 remaining issued scope, or `{"kind":"human-decision","question":"..."}` for
 an actual question. Existing typed Plan and dependency decisions keep their
 own routes. The first two variants cannot report acceptance or authorize a
-repair, invent a program or change the Plan. Only one bounded follow-up is
-allowed for the same reviewed candidate. The next review receives the complete
-issued diff and outstanding issue context, even if only a test was missing.
+repair, invent a program or change the Plan. Each action has a bounded use on
+the same reviewed candidate. The next review receives the complete issued diff
+and outstanding issue context, even if only a test was missing.
+
+If a conclusively completed included-provider review asks for an action already
+consumed on that candidate, ordinary Advance can issue one replacement review
+using its retained independent caller assignment. The provider reply and
+consumed action remain in history. The replacement uses the same check receipts
+and requires a real independent result. A claimed WorkOrder or unresolved
+provider effect cannot be superseded through this continuation.
+
+The issued review lists the relevant issue IDs and highlights the `REVIEW`
+issues that need a disposition. A verdict must use only these IDs and must
+cover every required ID. `RECURRING` requires a unique ordinal for an actual
+finding in that verdict. When a retained completed provider verdict fails
+issue coverage, ordinary Advance records the specific refusal and uses the
+same independent replacement route when its WorkOrder and caller qualify.
+It retains the original verdict as execution history and requires a new
+independent review of the same checked candidate.
 
 TestOnly selection uses the host's CNCF grants, managed workspace at the exact
 repository root, the `sm-workflow-repository-validation-N` workspace convention,
@@ -227,6 +243,15 @@ range under the original participant and candidate binding. Missing, crossed,
 truncated and oversized ranges are unavailable. For a legacy client requiring
 the original public fields, the explicit `legacy-review-body` view retains the
 old representation. These views neither validate nor decide the work.
+
+Before review, the same excerpt view accepts the exact issued GoalPhase
+Step `RepairStep` reference for a terminal failed Compile. Select the failed
+check identity in the repair's `check_failure.validation`, then request
+`stdout` or `stderr`. The read uses the failed candidate and validation
+source retained with that repair. An optional `validationReceipt` must
+match that source. Requests for another check or missing output are
+unavailable. Reading a historical repair neither changes the Session nor
+launches Compile.
 
 ### Reselect an ended supplemental TestOnly
 

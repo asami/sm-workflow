@@ -1028,6 +1028,31 @@ final class GoalPhaseDependencySourceRevisionSpec extends AnyWordSpec with Match
       capture.stagedPaths shouldBe empty
     }
 
+    "carry the exact runtime-succession approval of a committed predecessor into canonical coverage" in {
+      val (original, direction, scope, _) = _committed_fixture_()
+      val prior = take(R.targetC(R.targetRecord(direction.target)))
+      val runtime = prior.runtime.get
+      val approval = runtime.approvals.head
+      val coverage = prior.proposal.coverage.find(_.approval == approval.decision).get
+      val current = prior.copy(binding = prior.binding.copy(revision = prior.binding.revision + 1))
+      val standing = prior.predecessor.approvals ++ prior.ancestors.flatMap(_.capture.admission.approvals)
+      R.runtimeSuccessorValid(original, direction, scope.approvals) shouldBe true
+      standing.exists(_.decision == approval.decision) shouldBe false
+      val resolved = GoalPhaseCanonicalDependencySourceSuccession.priorCoveredApprovals(current, prior).get
+      resolved.map(_.decision) shouldBe prior.proposal.coverage.map(_.approval)
+      resolved should contain (approval)
+
+      val changed = approval.copy(proposal = approval.proposal.copy(acceptance = Vector("Different obligation")))
+      val wrongCheck = prior.copy(proposal = prior.proposal.copy(coverage = prior.proposal.coverage.map(c =>
+        if (c == coverage) c.copy(checks = Vector("foreign-check")) else c)))
+      Vector(prior.copy(runtime = None),
+        prior.copy(runtime = Some(runtime.copy(approvals = Vector(changed)))),
+        prior.copy(runtime = Some(runtime.copy(approvals = runtime.approvals :+ changed))),
+        wrongCheck).foreach { crossed =>
+        GoalPhaseCanonicalDependencySourceSuccession.priorCoveredApprovals(current, crossed) shouldBe None
+      }
+    }
+
     "refuse missing null unknown and crossed committed-base target scope capture and entry fields" in {
       Given("a complete V4 target with one explicitly absent selected entry")
       val (_, next, scope, capture) = _committed_fixture_()

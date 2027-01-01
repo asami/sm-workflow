@@ -300,6 +300,8 @@ private[smworkflow] object GoalPhaseRepairInventoryContinuation {
     _ <- installation.evidence.admitC(core, reference, binding)
     payload = Payload(actual, Some(reference), source.session.participantIdentity, input.rationale)
     state <- source.controller.adoptPhaseRepairInventoryC(actual.captured.plan, reference.identity)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(source.controller.plan), state.plan,
+      source.controller.candidateBase.head)
     _ <- source.deferred match {
       case None => for {
         adapter <- source.session.storage.bindDecisionSupersessionC(H.completionOperation, H.inputCodec, codec)
@@ -315,6 +317,8 @@ private[smworkflow] object GoalPhaseRepairInventoryContinuation {
     target <- targetForC(source, d, core, proposal)
     _ <- _check(source.human.isEmpty && source.frontier == source.session.current, "automatic inventory source is stale or already questioned")
     state <- source.controller.adoptPhaseRepairInventoryC(target.captured.plan, source.result.resultReference.identity)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(source.controller.plan), state.plan,
+      source.controller.candidateBase.head)
     saved <- _mechanical_c(source, d, core, Payload(target, None, source.session.participantIdentity, proposal.reason), state)
   } yield saved
 

@@ -6,8 +6,7 @@ import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 /** Bounded LSP projection over a host-owned transport; never starts a process.
   * @since   Nov. 22, 2026
   *  version Nov. 24, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsRepair {
@@ -111,12 +110,14 @@ private[smworkflow] object ScalaMetalsRepair {
   private def _missing_import(material: CompilerMaterial): Option[(Diagnostic, String)] = for {
     selected <- compilerDiagnosticSelection(material)
     (range, name) = selected
+    // The caret can select punctuation, so the name is checked before it becomes part of a pattern.
+    if name.matches("[A-Z][A-Za-z0-9_]*")
     lines = material.diagnostic.message.linesIterator.toVector
     message <- lines.collectFirst {
       case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + java.util.regex.Pattern.quote(name) + "(?: - did you mean .+)? *") =>
         line.replaceFirst("^\\[error\\] +\\| *", "").trim
     }
-    if name.matches("[A-Z][A-Za-z0-9_]*") && material.diagnostic.producer == "scala-compiler" &&
+    if material.diagnostic.producer == "scala-compiler" &&
       material.diagnostic.code == "compiler-error" && material.document.revision == material.candidate &&
       lines.headOption.exists(_.startsWith("[error] -- [E006] Not Found Error:")) &&
       material.document.text.split("\n", -1).lift(range.start.line).exists(!_.trim.startsWith("import "))
@@ -124,6 +125,16 @@ private[smworkflow] object ScalaMetalsRepair {
 
   def productionDiagnostic(material: CompilerMaterial): Option[Diagnostic] =
     _invalid_import(material).map(_._1).orElse(_missing_import(material).map(_._1))
+
+  /** A Java type is not taken for a name that the Scala library also has. The compiler cannot tell which of the two
+    * was meant, and a suggestion that names only the Java type does not either. */
+  private def _java_only(insertion: String, name: String): Boolean =
+    insertion.matches("import (?:_root_\\.)?javax?\\..*") && _scala_packages.exists(owner =>
+      classOf[Option[?]].getClassLoader.getResource(owner + "/" + name + ".class") != null)
+  /** The public packages of the library that have a type with the simple name of a type of the Java platform. */
+  private val _scala_packages = Vector("annotation", "beans", "collection", "collection/concurrent", "collection/immutable",
+    "collection/mutable", "concurrent", "concurrent/duration", "io", "jdk", "math", "quoted", "ref", "reflect", "sys/process",
+    "util", "util/control", "util/matching").map("scala/" + _)
 
   private final class MissingImportRule(name: String, selected: Diagnostic) extends Rule {
     def accepts(document: Document, diagnostic: Diagnostic, action: Action): Boolean = action.edits match {
@@ -138,6 +149,7 @@ private[smworkflow] object ScalaMetalsRepair {
             column == existing.length && edit.replacement.startsWith("\n") && _import_prefix(Vector(existing))
           boundary && _import_prefix(lines.take(line)) && DeterministicRepair.codeAtLine(lines, line) &&
             insertion.matches(namePattern) && edit.replacement.matches("\\n*" + namePattern + "\\n*") &&
+            !_java_only(insertion, name) &&
             !lines.exists(_.trim.matches(namePattern))
         }
       case _ => false

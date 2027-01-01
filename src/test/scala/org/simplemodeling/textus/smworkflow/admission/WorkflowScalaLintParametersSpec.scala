@@ -13,7 +13,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Resolved source/profile and history-inheritance specifications.
   * @since   Nov. 19, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -79,19 +79,19 @@ final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers wi
       When("the repair policies are read")
       val metals = _take(WorkflowProjectDeclaration.metalsTextC(None))
       val disabledmetals = _take(WorkflowProjectDeclaration.metalsTextC(disabled))
-      Then("omitting configuration keeps both eligible and false disables each one")
+      Then("Metals and Scalafix run unless disabled, and scalafmt runs only when enabled")
       metals.enabled shouldBe true
       disabledmetals.enabled shouldBe false
       _take(WorkflowProjectDeclaration.scalafixEnabledTextC(None)) shouldBe true
       _take(WorkflowProjectDeclaration.scalafixEnabledTextC(disabled)) shouldBe false
       WorkflowProjectDeclaration.scalafixEnabledTextC(Some("validation: {scalafix: {enabled: invalid}}")).isSuccess shouldBe false
-      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(None)) shouldBe true
-      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {}}"))) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(None)) shouldBe false
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {}}"))) shouldBe false
       _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: true}}"))) shouldBe true
       _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: false}}"))) shouldBe false
       WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: invalid}}" )).isSuccess shouldBe false
       WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: false, extra: true}}" )).isSuccess shouldBe false
-      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: null}"))) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: null}"))) shouldBe false
     }
 
     "retain nonempty generic defaults and noFinalize without project configuration" in {
@@ -101,7 +101,8 @@ final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers wi
       Then("baseline safety applies independently of team selection")
       effective.rules.take(2) shouldBe Vector("DisableSyntax", "NoOptionGet")
       effective.rules should contain allOf ("NoTryGet", "NoDiscardedFailureResult", "NoInferredAny",
-        "NoMutableEqualityKey", "NoEmbeddedCredentials", "NoStructuralIndentation")
+        "NoMutableEqualityKey", "NoEmbeddedCredentials")
+      effective.rules should not contain "NoStructuralIndentation"
       effective.rules.distinct shouldBe effective.rules
       effective.config.getBoolean("DisableSyntax.noFinalize") shouldBe true
       effective.selection.source shouldBe "none"

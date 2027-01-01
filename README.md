@@ -193,6 +193,8 @@ Public skills distributed with this component use only the `sm-*` namespace:
 | `sm-repository-sync` | `RepositorySyncWorkflow` |
 | `sm-test-fix` | `StandaloneFixWorkflow` |
 | `sm-review-fix` | `StandaloneFixWorkflow` (original findings) |
+| `sm-review-commit` | `StandaloneFixWorkflow` (review, then commit existing changes) |
+| `sm-commit` | `StandaloneFixWorkflow` (commit existing changes without AI review) |
 | `sm-goal-task` | `GoalTaskWorkflow` |
 | `sm-delegate-task` | `DelegateTaskWorkflow` |
 

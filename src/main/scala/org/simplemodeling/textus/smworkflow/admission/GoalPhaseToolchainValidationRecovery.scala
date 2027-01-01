@@ -28,6 +28,92 @@ private[admission] object GoalPhaseToolchainValidationRecovery {
   private val _cozy_recovery = "publish-or-select-the-exact-project-owned-Cozy-generator-coordinate"
   private val _cozy_class = "org/simplemodeling/SimpleModeler/generator/scala/model/ScalaModel$DocumentationMode"
 
+  val metalsCause = "ordered-metals-preparation-validation:"
+
+  /** Setup changes the shared primary sbt build. Every prior check in this
+    * bounded route must have consumed that build, or still lack a receipt.
+    */
+  private[admission] def metalsPreparationScope(payload: V.Payload): Boolean =
+    payload.metadata.isEmpty && payload.qualification.isEmpty && payload.dependency.isEmpty &&
+      payload.dependencySource.isEmpty && payload.sourceConsumption.isEmpty && payload.lintRepairs.isEmpty &&
+      payload.admissionReuse.isEmpty && payload.fixCheckResumption.isEmpty &&
+      payload.selected.lift(payload.receipts.size - 1).exists(V.compilerEvidenceEligible) &&
+      payload.selected.take(payload.receipts.size).forall(check =>
+        check.native.isEmpty && check.dependency.isEmpty && !check.carLint)
+
+  private final case class MetalsSelection(validation: Long, candidate: Long, setup: Long, check: String)
+    derives Codec.AsObject
+
+  private val _metals_codec = new WorkflowResultJsonV1.PayloadCodec[MetalsSelection] {
+    val typeIdentity = "GoalPhaseMetalsPreparationValidationRetry"
+    def encode(value: MetalsSelection): Json = value.asJson
+    def decode(value: Json): Either[String, MetalsSelection] = value.as[MetalsSelection].left.map(_.message)
+  }
+
+  private def _metals_selection_c(from: InstanceRecord, state: O.State, candidate: GoalPhaseNativeCandidate.Saved,
+    failed: V.Saved, setup: ScalaMetalsProcess.Saved): Consequence[(MetalsSelection, O.State)] = for {
+    check <- ScalaMetalsProcess.fallbackCheck(failed.payload).map(Consequence.success)
+      .getOrElse(F.invalid("Metals setup has no actual failed compiler check"))
+    attempt = setup.value
+    _ <- if (from == setup.record && from.suspension.isEmpty && from.identity == candidate.record.identity &&
+        from.identity == failed.record.identity && failed.record.revision.value < from.revision.value &&
+        attempt.session == from.identity.value && attempt.step == failed.payload.step &&
+        attempt.candidate == failed.payload.candidate.tree && candidate.payload.candidate.contains(failed.payload.candidate) &&
+        attempt.validationReference == failed.record.revision.value.toString + ":" + check &&
+        attempt.discovery.exists(d => d.validationRequest == GoalPhaseCompilePackage.validationSource(
+          from.identity.value, failed.payload).identity) &&
+        metalsPreparationScope(failed.payload) && ScalaMetalsProcess.preparedBuild(attempt))
+      Consequence.unit else F.invalid("Metals preparation retry crosses its saved primary compiler check or candidate")
+    inputs <- attempt.discovery.zip(attempt.preparation).map { (discovery, preparation) =>
+      Consequence.success(O.PreparedValidationInputs(discovery.workspace, preparation.inputs, failed.payload.selected))
+    }.getOrElse(F.invalid("Metals preparation has no saved primary build input observation"))
+    next <- state.resumeReservedCheckValidationC(failed.payload.candidate, failed.payload.step, check, Some(inputs))
+  } yield MetalsSelection(failed.record.revision.value, candidate.record.revision.value, setup.record.revision.value, check) -> next
+
+  private def _metals_reference(from: InstanceRecord): WorkflowMechanicalTransition.Reference =
+    WorkflowMechanicalTransition.Reference(from.identity.value + ":" + metalsCause + from.revision.value, "1")
+
+  def appendMetalsC(source: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord, state: O.State,
+    candidate: GoalPhaseNativeCandidate.Saved, failed: V.Saved, setup: ScalaMetalsProcess.Saved,
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    dependencies: GoalPhaseNativeWorkContinuation.DependencyChain): Consequence[InstanceRecord] = for {
+    _ <- if (source.current == from) Consequence.unit else F.invalid("Metals preparation has a successor")
+    _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+    resolved <- _metals_selection_c(from, state, candidate, failed, setup)
+    (selection, next) = resolved
+    _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits(state.stage.toString, "toolchain-validation-retry", "Validation"))
+      Consequence.unit else F.invalid("Metals preparation crosses the original repair frontier")
+    originalRevision <- failed.payload.sourceRevision.toLongOption.map(Consequence.success)
+      .getOrElse(F.invalid("Metals preparation has no original validation source"))
+    original <- GoalPhaseNativeHistory.prefixC(source.current, InstanceRevision(originalRevision))
+    _ <- V.preconditionsC(source, d, core, candidate, next, Some(original),
+      documentPolicy, recordingPaths, Some(dependencies))
+    checks <- V.selectedChecksC(d, state.plan, Some(failed.payload.step), stepFixCheckSuppression = state.stepFixCheckSuppression)
+    _ <- if (checks == failed.payload.selected) Consequence.unit
+      else F.invalid("Metals preparation must retain its original registered check selection")
+    adapter <- source.storage.bindMechanicalC(F.advanceOperation, _metals_codec)
+    result <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _metals_reference(from),
+      from, from.revision, F.history(from, "phase.Validation", metalsCause + from.revision.value),
+      TypedValue(_metals_codec.typeIdentity, selection)),
+      ConsequenceT.pure[[X] =>> Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
+  } yield result.receipt.next
+
+  def retainedMetalsC(source: F.Session, core: ActionCall.Core, from: InstanceRecord, state: O.State,
+    candidate: GoalPhaseNativeCandidate.Saved, failed: V.Saved,
+    setup: ScalaMetalsProcess.Saved): Consequence[(InstanceRecord, O.State)] = for {
+    resolved <- _metals_selection_c(from, state, candidate, failed, setup)
+    (selection, next) = resolved
+    adapter <- source.storage.bindMechanicalC(F.advanceOperation, _metals_codec)
+    result <- adapter.loadRetainedC(_metals_reference(from))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Retained Metals validation retry is absent")))
+    _ <- if (result.receipt.current == from && result.receipt.payload.value == selection)
+      Consequence.unit else F.invalid("Metals validation retry crosses the retained preparation")
+    record <- GoalPhaseNativeHistory.completionC(source.current, from,
+      ContextReference(metalsCause + from.revision.value, "1"), O.Stage.Validation.toString)
+    _ <- if (result.receipt.next == record) Consequence.unit
+      else F.invalid("Retained Metals preparation has no matching Validation successor")
+  } yield record -> next
+
   enum Failure(val message: String) {
     case GeneratorLinkage extends Failure("Cozy failed to load a generator class before Scala compilation.")
     case MissingBuildTask extends Failure("SBT rejected the registered task before running the selected check.")

@@ -63,6 +63,20 @@ See [AI Processing Stabilization](phase-25.6.md).
   accepted Step and Phase. Have an independent reviewer assess missed defects
   and false findings. Require savings at preserved quality before recommending
   a route. Carries forward the comparison from P33-05.
+- [ ] P256-15 — Cover all six [model and effort comparisons](phase-25.6.md#p256-15--compare-model-and-reasoning-effort-by-work-type). Link matched cases, controls, sample counts and actual API or CLI settings. Identify unsupported or unobserved pairs and keep them inconclusive.
+- [ ] P256-15 — Verify repair success by recheck and evaluate review misses and false findings independently. Separate preflight skips, actual calls, rejected replies, retries, fallback, rework and incomplete cases.
+- [ ] P256-15 — Reconcile all attempts to the starting choice. Verify paid cost per accepted task includes failed cases, along with separate time, allowance and token totals. Test missing usage, reasoning included in output and zero accepts.
+- [ ] P256-15 — Replay identical saved diffs with and without completion checks, with zero additional model calls. Score both against independent outcomes. With two true and two false claims, suppress one false claim and retain both true ones. Verify precision changes from 2/4 to 2/3, suppression is 1/2 and actual fixes stay at two.
+- [ ] P256-15 — Include a lost correct claim, missed fix, regression and valid/invalid equality pair. Show excluded and unknown counts, missing independent labels and undefined rates for empty groups. Compare model, effort and error family with all-attempt tokens, time and cost per accepted task.
+- [ ] P256-15 — Deliver evidence and a recommendation or explicit uncertainty per purpose and execution class to P255-03. Check that trials honor provider eligibility, spending authority and explicit-only Opus high/max.
+- [ ] P256-16 — Run oversized reviews on Claude Code through the workflow, and account for the
+  oversized reviews, repair exclusions and non-evaluations of Phase 36. Carries forward P36-08-AC-01, 02 and 05.
+- [ ] P256-17 — Compare matched cases with and without evidence selection by quality, tokens, elapsed
+  time and cost per accepted task. Carries forward P36-05-AC-02 to 04 and P36-11-AC-02 and 03.
+- [ ] P256-18 — Decide the first route of failed-test repairs from ordinary results. Carries forward P36-11-AC-05.
+- [ ] P256-19 — Check adopted reviews independently against known defects. Carries forward P36-11-AC-13.
+- [ ] P256-20 — Tune limits, deadlines and the follow-up reserve with varied ordinary cases.
+  Carries forward P36-11-AC-14.
 
 Add later acceptance items when an observed AI processing issue is selected
 for repair in [the Phase plan](phase-25.6.md#follow-up-observations).

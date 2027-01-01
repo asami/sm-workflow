@@ -207,7 +207,7 @@ private[admission] object LaterSourcePublicationSpecificationFixture {
       source = LocalPublication.Source(binding.base.head, binding.base.tree, Vector.empty)))))
   }
   val proposal = F.proposal.copy(source = F.source.copy(binding = ContextReference(binding.identity, "4"), consumption = consumption),
-    publication = publication)
+    evidence = C.SourceEvidence.Local(publication))
   val guard = F.guard.copy(head = binding.base.head, committedTree = binding.base.tree, indexTree = binding.base.tree)
   val origin = F.origin.copy(controller = GoalPhaseCandidateRecovery.controllerSnapshot(repair), originalDirection = Some(olddirection),
     selection = proposal, processPolicy = processPolicy, baseLineage = Vector(
@@ -331,7 +331,7 @@ private[admission] object MixedDependencySourceSpecificationFixture {
     val guard = F.guard.copy(committedInventory = Some(F.guard.committedInventory.get.copy(selected = binding.paths.map(path =>
       R.CommittedEntry(path, Some(R.CommittedObject("100644", "7" * 40)))))))
     val origin = F.origin.copy(approvals = Vector(standing, added, unrelated), originalDirection = None,
-      selection = F.proposal.copy(source = source, publication = publication), baseLineage = Vector(
+      selection = F.proposal.copy(source = source, evidence = C.SourceEvidence.Local(publication)), baseLineage = Vector(
         O.HistoryCommit(binding.base.head, binding.base.tree, Vector(oldbinding.base.head)),
         O.HistoryCommit(oldbinding.base.head, oldbinding.base.tree, Vector.empty)))
     val target = F.target.copy(predecessor = predecessor, ancestors = Vector.empty, proposal = source,
@@ -420,6 +420,53 @@ final class GoalPhaseCanonicalDependencySourceSuccessionSpec extends AnyWordSpec
     }
   }
 
+  "Formal Maven release source evidence" should {
+    "read only a scoped versioned release and reject contradictory artifacts or source" in {
+      import GoalPhaseFormalReleaseEvidence as Release
+      import org.simplemodeling.textus.smworkflow.preparation.NativeDependencySourceRevisionPreparation
+      val binding = F.binding
+      val scope = Release.context("specification-component", F.target.sessionId, "participant", binding)
+      val coordinate = Release.MavenCoordinate("org.example", "dependency", "0.5.10")
+      val destination = "https://releases.example.invalid/maven/"
+      val artifacts = Vector("jar", "pom").map(extension => Release.PublishedArtifact(extension,
+        destination + coordinate.path(extension), "1" * 64, "1" * 64))
+      val receipt = Release.Receipt(Release.schema, scope, Release.Release(binding.dependency.repository,
+        binding.dependency.identity, binding.base.head, binding.base.tree, "release-owner",
+        Some("/separate/publisher"), "Maven packaging, transfer and public readback",
+        ContextReference("source-provenance", "1"), ContextReference("terminal-publication", "1"),
+        "published", ContextReference("public-readback", "1"), coordinate, destination, artifacts))
+      val reference = ContextReference("scope-bound-release", "1")
+      val observed = Release.Observation(reference, "native-issuer", "2026-12-28T00:00:00Z", receipt)
+      observed.asJson.as[Release.Observation] shouldBe Right(observed)
+      Release.matches(observed, scope, binding) shouldBe true
+      Release.matches(observed, scope.copy(sessionId = "crossed"), binding) shouldBe false
+      Release.matches(observed, scope.copy(participant = "crossed"), binding) shouldBe false
+      Release.matches(observed, scope.copy(binding = reference), binding) shouldBe false
+      Release.matches(observed, scope, binding.copy(base = binding.base.copy(tree = "8" * 40))) shouldBe false
+      Release.matches(observed, scope, binding.copy(dependency = binding.dependency.copy(repository = "other"))) shouldBe false
+      Vector(
+        receipt.release.copy(publicationOutcome = "packaged"),
+        receipt.release.copy(coordinate = coordinate.copy(version = "0.5.10-SNAPSHOT")),
+        receipt.release.copy(artifacts = artifacts.take(1)),
+        receipt.release.copy(artifacts = artifacts.updated(0, artifacts.head.copy(publicReadbackSha256 = "2" * 64))),
+        receipt.release.copy(destination = "https://other.example.invalid/maven/")).foreach { crossed =>
+        receipt.copy(release = crossed).asJson.as[Release.Receipt].isLeft shouldBe true
+      }
+      val proposal = C.Proposal(C.formalReleaseProposalSchema, F.source, C.SourceEvidence.Formal(reference),
+        F.proposal.adoptedDelivery, None)
+      proposal.asJson.as[C.Proposal] shouldBe Right(proposal)
+      proposal.asJson.hcursor.keys.get.toSet shouldBe Set("schemaVersion", "source", "formalReleaseEvidence", "adoptedDelivery")
+      proposal.asJson.mapObject(_.add("publication", F.publication.asJson)).as[C.Proposal].isLeft shouldBe true
+      C.proposalValid(proposal.copy(workerLifecycle = Some(C.WorkerLifecycle(true, true)))) shouldBe false
+      C.targetValid(F.target.copy(canonicalOrigin = Some(F.origin.copy(selection = proposal, formalRelease = Some(observed))))) shouldBe false
+      val prepared = take(NativeDependencySourceRevisionPreparation.prepareFormalReleaseC(receipt, reference,
+        "native-issuer", java.time.Instant.parse(observed.observedAt)))
+      val stored = take(NativeExternalEvidence.decodeStorageC(prepared.record.getString(NativeExternalEvidence.storageField).get))
+      stored.participant shouldBe scope.participant
+      stored.binding.as[Release.Receipt] shouldBe Right(receipt)
+    }
+  }
+
   "P611-HISTORY-EVALUATION-01 Immutable canonical source histories" should {
     "retain all source relations across repeated multi-generation shared ancestry" in {
       Given("specification-only canonical selections with shared original and previous Directions across eighteen generations")
@@ -485,7 +532,7 @@ final class GoalPhaseCanonicalDependencySourceSuccessionSpec extends AnyWordSpec
     "require proposal v2, target v12 and capture v13 while keeping actual publication literal" in {
       Given("an authenticated-shaped canonical target and an earlier actual publication with separate descendant applicability")
       val observation = CommittedNoninputApplicabilitySpecificationFixture.observation
-      val proposal = F.proposal.copy(schemaVersion = C.applicabilityProposalSchema, publication = observation)
+      val proposal = F.proposal.copy(schemaVersion = C.applicabilityProposalSchema, evidence = C.SourceEvidence.Local(observation))
       val target = F.target.copy(schemaVersion = R.canonicalApplicabilitySchema,
         canonicalOrigin = Some(F.origin.copy(selection = proposal)))
       val direction = F.direction.copy(target = target)
@@ -508,7 +555,7 @@ final class GoalPhaseCanonicalDependencySourceSuccessionSpec extends AnyWordSpec
       Given("a later native source target whose original accepted prefix remains unchanged")
       val original = LaterSourcePublicationSpecificationFixture.target
       val origin = original.canonicalOrigin.get
-      val publication = origin.selection.publication
+      val publication = origin.selection.localPublication.get
       val previous = publication.result.publication.copy(request = publication.result.publication.request.copy(
         source = LocalPublication.Source("a" * 40, "b" * 40, Vector.empty)))
       val fact = CommittedNoninputApplicabilitySpecificationFixture.fact(previous,
@@ -517,7 +564,7 @@ final class GoalPhaseCanonicalDependencySourceSuccessionSpec extends AnyWordSpec
       val observation = publication.copy(result = publication.result.copy(publication = previous, applicability = Some(fact)))
       val target = original.copy(schemaVersion = R.canonicalApplicabilitySuccessorSchema,
         canonicalOrigin = Some(origin.copy(selection = origin.selection.copy(schemaVersion = C.applicabilityProposalSchema,
-          publication = observation))))
+          evidence = C.SourceEvidence.Local(observation)))))
       val direction = LaterSourcePublicationSpecificationFixture.direction.copy(target = target)
       When("the retained new successor capture is constructed without observing historical source again")
       val capture = LaterSourcePublicationSpecificationFixture.capture.copy(schemaVersion = R.canonicalApplicabilitySuccessorCaptureSchema,

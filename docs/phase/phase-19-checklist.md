@@ -17,6 +17,7 @@ Matrix: [CI-01–18](../spec/clean-installation-qualification.md#coverage-matrix
 - [ ] P19-11 (I4, CI-13): Supported prior-to-candidate update preserves actual active/accepted state and counters; old/new runtime selection follows its contract without duplicate effects.
 - [ ] P19-12 (I4, CI-14–15): Interrupted writes/downloads, missing tools/artifacts, malformed config and unavailable resources retain actionable failure/partial evidence and permit only supported recovery.
 - [ ] P19-13 (I4, CI-16): Two independent installations/projects retain separate effective configuration and stores without cross-selection or global serialization.
+- [ ] P19-13a (I4, CI-16–17): Compare two identical successful outputs. Observe zero out-of-scope attempts in the ordinary run and one OS-denied write in the negative fixture. Verify zero unauthorized effects in both, only one compliant completion, and unknown compliance when observation is missing. Retain evidence before owned cleanup.
 - [ ] P19-14 (I2/I4, CI-17–18): Evidence is retained before owned cleanup; removal/reselection follows documented support and preserves data; no global prune, blind retry or assumed post-migration downgrade.
 - [ ] P19-15 (I5): HEAVY feature/capability metadata selects the suite; FULL/default/ADMISSION exclude it; unavailable prerequisites and empty/all-skipped runs do not count as success.
 - [ ] P19-16 (I5): Reproducible invocation, actual platform/version/results, coverage map, cleanup outcomes and integrated review are delivered; macOS/Codex/client limitations remain explicit.

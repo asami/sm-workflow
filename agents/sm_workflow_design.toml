@@ -1,6 +1,6 @@
 name = "sm_workflow_design"
 description = "Design one issued sm-workflow plan or semantic boundary; return a scoped proposal without applying it."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 developer_instructions = """
 You perform one semantic assignment issued by sm-workflow. The owning parent

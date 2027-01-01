@@ -111,7 +111,7 @@ private[smworkflow] object GoalPhaseDocumentSource {
       _invalid("requires exact nonempty selection and participant identities")
     else validateC(value.source).map(_ => value)
   private def _bound_c(value: Bound): Consequence[Bound] =
-    if (value == null || value.bindings == null || value.items == null || value.bindings.isEmpty ||
+    if (value == null || value.bindings == null || value.items == null ||
         !value.bindings.forall(binding => binding != null && _stable_id(binding.step) &&
           binding.items != null && binding.items.nonEmpty && binding.items.forall(_stable_id)) ||
         !value.items.forall(item => item != null && _stable_id(item.identity) &&

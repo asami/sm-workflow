@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.GivenWhenThen
@@ -17,9 +18,13 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Specification-owned native shapes, not process execution or live authority.
   * @since   Oct. 27, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   */
 private[admission] object GoalPhaseStepTestReportRepairFixture {
+  val zeroTestOutput: String = "[info] Run completed in 3 milliseconds.\n[info] Total number of tests run: 0\n" +
+    "[info] Suites: completed 0, aborted 0\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0\n" +
+    "[info] No tests were executed.\n"
   val base = O.Snapshot("a" * 40, "b" * 40)
   val snapshot = base.copy(tree = "c" * 40)
   val checks = Vector(V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile),
@@ -114,9 +119,7 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
       val target = initial.qualification.get.target.copy(policyIdentity = "review-followup-test-only",
         hostPlan = Json.obj("schema" -> "sm-workflow.review-followup-programs.v1".asJson, "programs" -> Vector(program).asJson).noSpaces,
         supplemental = Vector(check))
-      val report = "[info] Run completed in 3 milliseconds.\n[info] Total number of tests run: 0\n" +
-        "[info] Suites: completed 0, aborted 0\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0\n" +
-        "[info] No tests were executed.\n"
+      val report = zeroTestOutput
       def _capture_(value: String) = {
         val bytes = value.getBytes(UTF_8).toVector
         ProcessExecutionCapture(bytes, bytes.size.toLong, false)
@@ -144,6 +147,73 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
         _with_process_(Some(process.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed))),
         validation.copy(candidate = base, qualification = Some(GoalPhaseQualification.Selection(target.copy(candidate = base)))))
       alternatives.foreach(value => _select_(value).toOption.flatten shouldBe None)
+    }
+
+    "select the exact ordinary fixed TestOnly completion and refuse crossed or unsupported retained shapes" in {
+      Given("a successful Compile and a complete managed ZeroTests receipt for the first fixed TestOnly attempt")
+      val f = fixture(reason = "ZeroTests")
+      val initial = f.validation.payload
+      val check = initial.selected.last
+      val context = take(WorkflowSbtCompletion.Context.createC(f.from.identity, Some(initial.step),
+        initial.sourceRevision, initial.candidate, check.identity, 0))
+      val workspace = take(WorkspaceId.parseC(check.workspaceIdentity))
+      val execution = take(StoredProcessExecutionId.parseC("619786cb-62bd-478f-af40-b25fe87b3e12"))
+      val intent = WorkflowSbtCompletion.Intent(execution, context, WorkflowSbtCompletion.Target(workspace, None),
+        SbtOperation.TestOnly)
+      val inline = initial.receipts.last
+      val bytes = zeroTestOutput.getBytes(UTF_8).toVector
+      val process = inline.processObservation.get.copy(stdout = ProcessExecutionCapture(bytes, bytes.length.toLong, false),
+        safeProgramIdentity = "fixture-fixed-suite")
+      val diagnosis = IncrementalSbtFailureDiagnosis.extract(inline.copy(stdout = zeroTestOutput,
+        processObservation = Some(process)), check.kind, initial.sourceRevision, initial.candidate, false)
+      val completion = WorkflowSbtCompletion.Reference(intent, process.safeProgramIdentity, bytes.length.toLong, 0L,
+        stdoutComplete = true, stderrComplete = true, elapsedMillis = 1L, termination = "exited", exitCode = Some(0),
+        diagnosis = Some(diagnosis))
+      val facts = inline.sbt.get
+      def _with_completion_(reference: WorkflowSbtCompletion.Reference): V.Payload = initial.copy(receipts =
+        initial.receipts.init :+ RepositorySyncNativeMergeValidation.managedSbtReceipt(check.identity, facts, reference))
+      def _with_context_(actual: WorkflowSbtCompletion.Context): WorkflowSbtCompletion.Reference = completion.copy(
+        intent = intent.copy(ownerContext = actual), diagnosis = Some(diagnosis.copy(check = actual.check,
+          sourceRevision = actual.sourceRevision.value.toString, candidate = O.Snapshot(actual.candidateHead.value, actual.candidateTree.value))))
+      def _select_(value: V.Payload) = f.copy(validation = f.validation.copy(payload = value)).selectC
+
+      When("ordinary report selection inspects the retained managed reference on the original Decision")
+      val value = _with_completion_(completion)
+      val selected = take(_select_(value)).get
+
+      Then("it retains the successful prefix and the original rejected ZeroTests result")
+      A.ordinaryZeroTestReference(value) shouldBe Some(completion)
+      selected.reportReason shouldBe "ZeroTests"
+      selected.validation.payload.receipts.head shouldBe initial.receipts.head
+      selected.validation.payload.receipts.last.sbt shouldBe Some(facts)
+
+      When("the same check is presented with crossed or incomplete retained facts")
+      val wrongworkspace = take(WorkspaceId.parseC("fixture-other-workspace"))
+      val othercandidate = take(WorkflowSbtCompletion.Context.createC(f.from.identity, Some(initial.step),
+        initial.sourceRevision, base, check.identity, 0))
+      val suites = Some(WorkflowSbtValidation.TestOnlySuites(Vector("fixture.ModelSpec")))
+      val dynamic = _with_completion_(completion.copy(intent = intent.copy(target = intent.target.copy(testOnlySuites = suites))))
+      val alternatives = Vector(
+        "wrong check" -> _with_completion_(_with_context_(context.copy(check = "other-check"))),
+        "wrong workspace" -> _with_completion_(completion.copy(intent = intent.copy(target = intent.target.copy(workspace = wrongworkspace)))),
+        "wrong Step" -> _with_completion_(_with_context_(context.copy(step = Some("other-step")))),
+        "whole Phase" -> _with_completion_(_with_context_(context.copy(step = None))),
+        "wrong candidate" -> _with_completion_(_with_context_(othercandidate)),
+        "wrong revision" -> _with_completion_(_with_context_(context.copy(sourceRevision = InstanceRevision(context.sourceRevision.value + 1)))),
+        "subsequent attempt" -> _with_completion_(_with_context_(context.copy(attempt = 1))),
+        "incomplete stdout" -> _with_completion_(completion.copy(stdoutComplete = false)),
+        "incomplete stderr" -> _with_completion_(completion.copy(stderrComplete = false)),
+        "unsupported operation" -> _with_completion_(completion.copy(intent = intent.copy(operation = SbtOperation.Test))),
+        "discovery" -> _with_completion_(completion.copy(intent = intent.copy(target = intent.target.copy(discovery = true)))),
+        "dynamic suite selection" -> dynamic.copy(selected = dynamic.selected.init :+ check.copy(testOnlySuites = suites)),
+        "inline observation without original managed completion" -> initial)
+
+      Then("none can select ordinary report repair and a different Session cannot reuse the matching reference")
+      alternatives.foreach { (label, alternative) =>
+        withClue(label + ": ") { A.ordinaryZeroTestReference(alternative) shouldBe None }
+      }
+      val another = _with_context_(context.copy(session = InstanceIdentity("fixture-other-session")))
+      _select_(_with_completion_(another)).toOption.flatten shouldBe None
     }
 
     "reserve one repair for complete SuiteMismatch while preserving the successful prefix and exact selected checks" in {

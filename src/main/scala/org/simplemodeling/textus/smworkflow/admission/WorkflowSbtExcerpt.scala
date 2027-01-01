@@ -37,6 +37,22 @@ private[admission] object WorkflowSbtExcerpt {
         err.fold(0L)(_ => stderr.byteCount.toLong), value.fold(0)(_.getBytes(UTF_8).length), legacyHydration = false)
     }
 
+  /** Decode only the Base64 groups that overlap the requested byte interval. */
+  def range(bytes: Vector[Byte], reference: ExternalReference, facts: WorkflowSbtValidation.Facts,
+    stdout: Boolean, offset: Int, count: Int): Option[Vector[Byte]] =
+    _streams(bytes, reference, facts).flatMap { case (out, err) =>
+      val stream = if (stdout) out else err
+      if (stream.truncated || offset < 0 || count < 0 || offset.toLong + count > stream.byteCount) None
+      else if (count == 0) Some(Vector.empty)
+      else {
+        val first = offset / 3
+        val last = (offset.toLong + count + 2L) / 3L
+        val encoded = bytes.slice(stream.start + first * 4, (stream.start + last * 4L).toInt)
+        scala.util.Try(Base64.getDecoder.decode(encoded.toArray)).toOption.map(
+          _.slice(offset % 3, offset % 3 + count).toVector).filter(_.size == count)
+      }
+    }
+
   private def _streams(bytes: Vector[Byte], reference: ExternalReference,
     facts: WorkflowSbtValidation.Facts): Option[(Stream, Stream)] = {
     val owner = WorkflowSbtCapture.artifactHeader(reference.association, facts)

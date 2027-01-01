@@ -24,7 +24,8 @@ import RepositorySyncLegacyCommitFailure as K
   * @since   Oct.  7, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object NativeExternalEvidence {
   val prefix = "sm-workflow.external-evidence."
@@ -39,6 +40,7 @@ private[smworkflow] object NativeExternalEvidence {
     case DelegateAdoption extends Purpose("delegate-task-requester-artifact-adoption")
     case StandaloneReview extends Purpose("standalone-fix-independent-review")
     case StandaloneValidationRecovery extends Purpose("standalone-fix-validation-recovery")
+    case StandaloneFixRepairContinuation extends Purpose("standalone-fix-repair-continuation")
     case DelegateTaskValidationRecovery extends Purpose("delegate-task-validation-recovery")
     case GoalTaskMalformedIssuedWorkRecovery extends Purpose("goal-task-malformed-issued-work-recovery")
     case GoalTaskMalformedIssuedWorkNonexecution extends Purpose("goal-task-malformed-issued-work-nonexecution")
@@ -73,6 +75,7 @@ private[smworkflow] object NativeExternalEvidence {
     case ValidationRecovery extends Purpose(GoalPhaseValidationRecovery.purpose)
     case ClosureRecovery extends Purpose(GoalPhaseClosureRecovery.purpose)
     case RemainingPlanAdoption extends Purpose(GoalPhaseRemainingPlanAdoption.purpose)
+    case DependencyFormalRelease extends Purpose(GoalPhaseFormalReleaseEvidence.purpose)
     case DependencySourceRevision extends Purpose(GoalPhaseDependencySourceRevision.purpose)
     case PrerequisitePublicationRecovery extends Purpose(GoalPhasePrerequisitePublicationRecovery.purpose)
     case PrerequisitePublicationObservation extends Purpose(GoalPhasePrerequisitePublicationUnknownRecovery.observationPurpose)
@@ -243,6 +246,28 @@ private[smworkflow] object NativeExternalEvidence {
         } yield Some(selected)
       }
     } yield boundary
+
+    def formalReleaseC(core: ActionCall.Core, reference: ContextReference):
+        Consequence[GoalPhaseFormalReleaseEvidence.Observation] = {
+      val purpose = Purpose.DependencyFormalRelease
+      val identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
+      for {
+        record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
+          recordIdentity(purpose, identity))
+        row <- record.map(Consequence.success).getOrElse(
+          Consequence.securityPermissionDenied("Trusted formal release evidence was not provisioned at the supplied reference"))
+        raw <- row.getString(storageField).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Trusted formal release evidence has no typed payload"))
+        value <- decodeStorageC(raw)
+        current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
+        admitted <- observeValidatedC(value, current, purpose, identity, value.binding, core.executionContext.clock.instant())
+        receipt <- admitted.evidence.binding.as[GoalPhaseFormalReleaseEvidence.Receipt]
+          .fold(error => Consequence.stateConflict(error.message), Consequence.success)
+        _ <- if (value.reference == reference.identity && value.revision == reference.revision &&
+            value.participant == receipt.scope.participant) Consequence.unit
+          else Consequence.securityPermissionDenied("Formal release evidence crosses its exact reference or declared participant")
+      } yield GoalPhaseFormalReleaseEvidence.Observation(reference, value.issuer, admitted.occurredAt.toString, receipt)
+    }
 
     def purposeTestTerminationC(core: ActionCall.Core, reference: org.goldenport.cncf.workflow.ContextReference,
       target: T.Target): Consequence[Option[T.Observation]] = for {
@@ -415,6 +440,12 @@ private[smworkflow] object NativeExternalEvidence {
           answer.downField("reference").get[String]("identity").contains(value.reference) &&
           answer.downField("reference").get[String]("revision").contains(value.revision)) Consequence.unit
       else Consequence.securityPermissionDenied("DelegateTask continuation Human evidence crosses its participant or reference")
+    } else if (purpose == Purpose.StandaloneFixRepairContinuation) {
+      val answer = selected.hcursor.downField("standaloneFixRepairContinuation").downField("answer")
+      if (answer.get[String]("participant").contains(value.participant) &&
+          answer.downField("reference").get[String]("identity").contains(value.reference) &&
+          answer.downField("reference").get[String]("revision").contains(value.revision)) Consequence.unit
+      else Consequence.securityPermissionDenied("Standalone repair Human evidence crosses its participant or reference")
     } else if (purpose == Purpose.GoalTaskRepairContinuation) {
       val answer = selected.hcursor.downField("goalTaskRepairContinuation").downField("answer")
       if (answer.get[String]("participant").contains(value.participant) &&
@@ -480,6 +511,7 @@ private[smworkflow] object NativeExternalEvidence {
     val selected = purpose match {
       case Purpose.GoalTaskValidationContinuation => GoalTaskValidationContinuation.selectBinding(value)
       case Purpose.GoalTaskRepairContinuation => GoalTaskRepairContinuation.selectBinding(value)
+      case Purpose.StandaloneFixRepairContinuation => GoalTaskRepairContinuation.selectStandaloneBinding(value)
       case Purpose.DelegateTaskRepairContinuation => DelegateTaskRepairContinuation.selectBinding(value)
       case Purpose.DelegateTaskSemanticContinuation => DelegateTaskSemanticContinuation.selectBinding(value)
       case Purpose.DelegateTaskReviewContinuation => DelegateTaskReviewContinuation.selectBinding(value)
@@ -516,6 +548,7 @@ private[smworkflow] object NativeExternalEvidence {
       case Purpose.ValidationRecovery => GoalPhaseValidationRecovery.selectBinding(value)
       case Purpose.ClosureRecovery => GoalPhaseClosureRecovery.selectBinding(value)
       case Purpose.RemainingPlanAdoption => GoalPhaseRemainingPlanAdoption.selectBinding(value)
+      case Purpose.DependencyFormalRelease => GoalPhaseFormalReleaseEvidence.select(value)
       case Purpose.DependencySourceRevision => GoalPhaseDependencySourceRevision.selectBinding(value)
       case Purpose.PrerequisitePublicationRecovery => GoalPhasePrerequisitePublicationRecovery.selectBinding(value)
       case Purpose.PrerequisitePublicationObservation => GoalPhasePrerequisitePublicationUnknownRecovery.selectObservation(value)

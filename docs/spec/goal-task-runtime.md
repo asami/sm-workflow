@@ -72,19 +72,23 @@ result supplies Human provenance or execution authority.
 
 A `GoalTaskInput` adopts repository/request identity, objective, owned paths,
 selected checks, ordered condition identities, source references, review policy,
-code/documentation kind, Scala lint policy, repair limit, `sourceKind` (`journal`
-or `direct-instruction`) and dependency references. The adopted values are frozen
+code/documentation kind, Scala lint policy, repair limit, `sourceKind`,
+dependency references and an optional
+[`requirementAdoption`](#requirement-sources-and-approved-proposals). The adopted values are frozen
 by complete-input selection admission. Later journal edits and suggestions do not
 silently change them. Source prose is a semantic requirement input; it is not
 executed as a command or used as private runtime storage. No Phase number, Plan
-or Phase-management file is required. The first route has one coherent work unit.
+or Phase-management file is required. A Task has one
+coherent work unit unless its optional
+[`composition`](#ordered-work-units-and-related-repositories) names several.
 
 Included review and repair acquire an adopted `file:` source document through
 the authorized, bounded Resource reader. The first successful observation keeps
 the original reference, revision and text as managed evidence for that Session.
 Later provider preparation for the same source reuses the observation. An
 unreadable source or unavailable observation yields `source-reference-unavailable`
-before dispatch. Test and semantic result references still require matching
+before dispatch. A source without a `file:` reference, such as an Issue URL, is
+not read by the included provider, so that work goes to the caller. Test and semantic result references still require matching
 retained execution evidence.
 
 The Task has its own derived `GoalTaskWorkflow` definition and codecs. It uses
@@ -176,6 +180,117 @@ open until their actual phase-scoped observations exist. Existing Phase/standalo
 schemas and optional-field decoding retain old Sessions, counters and attribution;
 no migration, restart or accepted Submit replay is introduced.
 
+
+## Requirement sources and approved proposals
+
+`sourceKind` is `journal`, `direct-instruction`, `specification`, `issue`,
+`review` or `investigation-proposal`. It is `combined` when the listed sources
+have different kinds. `journal` and `direct-instruction` can omit
+`requirementAdoption`. Every other kind requires it.
+
+`requirementAdoption` records where each adopted condition comes from:
+
+| Field | Content |
+| --- | --- |
+| `sources` | Each source with its `kind` and `reference`. The references equal `sourceReferences` in the same order. |
+| `requirements` | One entry for each adopted condition, in the original order, with the listed `sources` that state it. |
+| `proposalApprovals` | One approval for each `investigation-proposal` source, in the order of the sources. |
+
+A source that supports no adopted condition is refused. The field adds no
+condition, path or authority. The selection of the complete input remains the
+only start authority, and it covers this field.
+
+An approval names the `proposal`, a separate `approval` reference, the
+`approvedPaths` and the `approvedConditions`. Every owned path must be inside
+the approved paths of the listed approvals. Every condition that names the
+proposal as a source must be in its approved conditions. When an approval is
+missing or narrower than the request, preparation and Start refuse it before a
+Session exists, and the repository stays unchanged. The product records the
+approval reference but does not authenticate it. The caller authenticates it
+together with the Human selection.
+
+The attribution stays unchanged through implementation, repair, review and
+completion. A later change of a source document changes neither the adopted
+conditions nor the paths. Provider requests and the work requests for a caller
+contain the attribution and state that other source text is not a requirement. A later
+[scope correction](#pending-goaltask-scope-correction) keeps its own Human
+direction and does not rewrite the recorded approval.
+
+`GoalTaskInput` and `StandaloneFixInput` share these rules. A FIX has no
+`sourceKind`, so the runtime cannot detect an investigation proposal when its
+`requirementAdoption` is omitted. The caller must supply it for a proposal. DelegateTask, review-origin FIX and commit requests do not accept
+the field. Live production of investigation proposals belongs to Phase 14.
+
+## Ordered work units and related repositories
+
+`GoalTaskInput.composition` is optional. A request without it behaves as before.
+
+| Field | Content |
+| --- | --- |
+| `units` | None, or 2 to 16 work units. Each unit has an `identity`, an `objective`, `ownedPaths`, `conditions` and optional `dependencies` on other units. |
+| `relatedRepositories` | Up to 16 other repositories. Each entry has the `repositoryIdentity` and the `requestIdentity` of its DelegateTask request. |
+
+Preparation and Start refuse the request before a Session exists in these cases:
+
+- A unit path is outside the owned paths of the Task.
+- An adopted condition belongs to no unit or to more than one unit.
+- A dependency names the unit itself or an unknown unit, or the dependencies form a cycle.
+- A related repository is the repository of the Task itself.
+- Two related repositories have the same delivery request identity.
+
+### Work units
+
+The units run one after another in one Session. The runtime keeps the declared
+order and moves a unit only behind its dependencies. For each unit it issues one
+implementation request, captures the candidate and runs every selected check of
+the Task. The next unit starts only after all these checks pass. A failed check
+leads to the ordinary repair of the current unit.
+
+All units share the history, the repair counts and the repair limit of the Task.
+A new unit does not reset them. A person's decision, an exhausted limit or an
+unknown check result stops the Task at the current unit. The later units stay
+unstarted.
+
+A unit result reports its own conditions and the conditions of the earlier units
+as satisfied, and the later conditions as unsatisfied. The unit paths guide the
+worker. The runtime enforces the owned paths of the whole Task, so a repair can
+correct a use in another path of the same Task.
+
+After the last unit there is one independent review of the whole Task and one
+local commit. Units have no separate review, commit or Session.
+
+### Related repositories
+
+A related repository keeps its own [DelegateTask](task-fix-delivery.md) Session,
+checks, commit, publication and synchronization. The field starts nothing in that
+repository and grants no authority for it.
+
+`GoalTaskService.describeGoalTaskRelatedDelivery` reports the current outcomes. Its
+`input` has the Task `sessionId` and `deliveries`, which pair a named
+`requestIdentity` with its DelegateTask destination `sessionId`. The operation reads
+the managed store of this runtime and writes nothing. It refuses a Session whose
+repository, request or role differs from the named entry.
+
+| `status` | Meaning |
+| --- | --- |
+| `delivered` | The destination finished its required checks, commit and publication. |
+| `committed` | The repository has its commit. For a related repository, a later delivery step is still open. |
+| `no-change` | The Task finished without a change. |
+| `in-progress` | Work continues. |
+| `stopped` | A person's decision, a failed step or a closure stopped the work. |
+| `unconfirmed` | The retained facts do not confirm the commit or the delivery, for example while a commit has started without a recorded result. |
+| `not-observed` | The caller named no Session for this repository, or the store does not contain it. |
+
+`outcome` is `complete` only when the Task is `committed` or `no-change` and every
+related repository is `delivered`. It is `partial` when some repository has a commit
+or a delivery, and `open` otherwise. Every entry names its own commit. There is no
+common commit across repositories, and a finished commit stays when another
+repository stops.
+
+The report does not adopt a delivery. Adoption stays with the requester route.
+
+Executable coverage: `TaskCompositionSpec`, `GoalTaskCompositionWorkflowSpec` and
+`BoundedWorkCompilerRepairOperationSpec`.
 
 ## Same Task continuation after a repair-trend Human stop
 

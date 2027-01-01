@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import io.circe.{Decoder, DecodingFailure, Encoder}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import org.goldenport.Consequence
+import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.value as V
 
 /** Bounded AI claims about one actual repair, never execution or acceptance authority.
@@ -38,6 +39,24 @@ private[smworkflow] object GoalPhaseFixAssessment {
   private val _classes = Set("HYGIENE", "TRIVIAL_COMPILE_FIX", "SIMPLE_LOGIC", "STANDARD_LOGIC", "COMPLEX_LOGIC")
   private val _statuses = Set("PROGRESSING", "STALLED", "REGRESSING", "BLOCKED")
   private val _confidence = Set("HIGH", "MEDIUM", "LOW")
+
+  private[admission] val completedResultSchema: Record = {
+    val text = Record.dataAuto("type" -> "string")
+    val flag = Record.dataAuto("type" -> "boolean")
+    def choices(values: Set[String]): Record =
+      Record.dataAuto("type" -> "string", "enum" -> values.toVector.sorted)
+    def required(fields: (String, Record)*): Record =
+      Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+        "required" -> fields.map(_._1).toVector, "properties" -> Record.dataAuto(fields*))
+    required(
+      "change" -> required(
+        "changeClass" -> choices(_classes),
+        "affectedLogicalUnits" -> Record.dataAuto("type" -> "array", "items" -> text),
+        "crossFileLogic" -> flag, "minorBugFix" -> flag, "rationale" -> text,
+        "requirementChanged" -> flag, "contractChanged" -> flag),
+      "convergence" -> required(
+        "status" -> choices(_statuses - "BLOCKED"), "confidence" -> choices(_confidence), "rationale" -> text))
+  }
 
   def validateC(value: Report): Consequence[Unit] = {
     val valid = value != null && value.change != null && value.convergence != null && {

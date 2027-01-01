@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {

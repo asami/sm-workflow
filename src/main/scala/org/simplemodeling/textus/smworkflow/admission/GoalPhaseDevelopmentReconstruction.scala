@@ -26,7 +26,7 @@ import RepositorySyncManagedGitObservation as G
   * contains business observations and assessment, never another controller or
   * an authority grant. Native history remains the sole progression source.
   * @since   Nov.  5, 2026
-  * @version Nov. 19, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val operation = "reconstructGoalPhaseDevelopment"
@@ -35,6 +35,9 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val schema = "sm-workflow.goal-phase-development-reconstruction.v1"
   val prefixSchema = "sm-workflow.goal-phase-development-reconstruction.v2"
   val stagedSchema = "sm-workflow.goal-phase-development-reconstruction.v3"
+  val terminatedSchema = "sm-workflow.goal-phase-development-reconstruction.v4"
+  /** The one confirmed termination that leaves no process result to repair. */
+  val terminatedTimeout = "timed-out"
   val prefixVersion = "sm-workflow.source-history-prefix-selection.v1"
   private val _namespace = ":ordered-development-reconstruction:"
 
@@ -83,7 +86,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     candidatePaths: Vector[String],
     previousSelection: Option[ContextReference] = None, humanAnswer: Option[ContextReference] = None,
     prefixSelection: Option[PrefixSelection] = None,
-    stagedPrimary: Option[StagedPrimary] = None)
+    stagedPrimary: Option[StagedPrimary] = None,
+    terminatedCheck: Option[String] = None)
   final case class Saved(record: InstanceRecord, controller: O.State, payload: Payload)
 
   def choicesFor(value: Payload): Vector[String] =
@@ -96,16 +100,17 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val codec = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "GoalPhaseDevelopmentReconstructionRecord"
     def encode(value: Payload): Json = Json.obj("schemaVersion" ->
-      (if (value.stagedPrimary.nonEmpty) stagedSchema
+      (if (value.terminatedCheck.nonEmpty) terminatedSchema
+        else if (value.stagedPrimary.nonEmpty) stagedSchema
         else if (value.prefixSelection.nonEmpty) prefixSchema else schema).asJson,
       "payload" -> value.asJson.mapObject(_.filter { case (key, nested) =>
         !Set("sourceTargetGeneration", "semanticResult", "candidateReference", "validationReference",
-          "previousSelection", "humanAnswer", "prefixSelection", "stagedPrimary")(key) || !nested.isNull
+          "previousSelection", "humanAnswer", "prefixSelection", "stagedPrimary", "terminatedCheck")(key) || !nested.isNull
       }))
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("development reconstruction is absent")
       _ <- Either.cond(wire.asObject.exists(_.keys.toSet == Set("schemaVersion", "payload")) &&
-        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema, stagedSchema)), (), "development reconstruction schema differs")
+        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema, stagedSchema, terminatedSchema)), (), "development reconstruction schema differs")
       payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
       _ <- Either.cond(valid(payload) && encode(payload) == wire, (), "development reconstruction is malformed or has unknown fields")
     } yield payload
@@ -163,9 +168,14 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   } yield input
 
   def documentsC(input: V.GoalPhaseDevelopmentReconstructionInput, d: F.Declaration,
-    core: ActionCall.Core, retainedPlan: Option[O.Plan] = None): Consequence[Documents] = for {
+    core: ActionCall.Core, retainedPlan: Option[O.Plan] = None,
+    resolveInventory: R.Proposal => Consequence[Option[R.Captured]] = _ => Consequence.success(None),
+    allowEmptySteps: Boolean = false): Consequence[Documents] = for {
     proposal <- proposalC(input)
-    plan <- GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan)
+    inventory <- resolveInventory(proposal)
+    plan <- inventory.fold(GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan))(value =>
+      Consequence.success(value.plan))
+    raw = inventory.map(_.proposal).getOrElse(proposal)
     workspace <- WorkspaceId.parseC("sm-workflow-repository")
     phasepath <- WorkspaceFilePath.parseC(input.phasePath)
     checklistpath <- WorkspaceFilePath.parseC(input.checklistPath)
@@ -175,16 +185,16 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     checklisttext <- checklist.text.filter(_text).map(Consequence.success).getOrElse(F.invalid("selected checklist is missing or empty"))
     items <- GoalPhaseDocumentPlan.checklistItemsC(checklisttext)
     selected <- GoalPhaseDocumentPlan.selectedPlanPresentC(phasetext)
-    imported <- if (selected) GoalPhaseDocumentPlan.decodeC(phasetext, checklisttext).map(Some(_))
+    imported <- if (selected) GoalPhaseDocumentPlan.decodeC(phasetext, checklisttext, allowEmptySteps).map(Some(_))
       else Consequence.success(Option.empty[GoalPhaseDocumentPlan.Imported])
-    _ <- _check(imported.forall(_.plan == proposal.plan), "actual sm-workflow-plan differs from the complete raw proposal")
-    _ <- _check(retainedPlan.contains(plan) || proposal.plan.acceptance.toVector.flatMap(_.conditions).forall(condition =>
+    _ <- _check(imported.forall(_.plan == raw.plan), "actual sm-workflow-plan differs from the complete raw proposal")
+    _ <- _check(retainedPlan.contains(plan) || raw.plan.acceptance.toVector.flatMap(_.conditions).forall(condition =>
       items.exists(item => item.identity == condition.identity && item.acceptance == condition.description)),
       "proposed checklist acceptance identities and text must exist in the actual checklist")
     bound = imported.map(value => GoalPhaseDocumentSource.Bound(
       GoalPhaseDocumentSource.Source(input.phasePath, input.checklistPath), value.bindings, value.items))
-    captured = R.Captured(proposal, plan, bound)
-    _ <- R.validateCapturedC(captured)
+    captured = inventory.fold(R.Captured(proposal, plan, bound))(_.copy(documents = bound))
+    _ <- R.validateCapturedC(captured, allowEmptySteps)
   } yield Documents(input.phasePath, input.checklistPath, phasetext, checklisttext, captured)
 
   /** New native selections cannot turn contradictory or unresolved facts into
@@ -287,11 +297,16 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       proof.oldGeneration == controller.generation && payload.humanAnswer.isEmpty &&
       (proof.supersededQuestion.nonEmpty == (controller.stage == O.Stage.Decision))),
       "prefix selection crosses its actual generation or technical Decision")
-    _ <- _check(payload.stagedPrimary.isEmpty || (selected == controller.plan && controller.stage == O.Stage.InspectCandidate),
+    stagedValidation = payload.stagedPrimary.nonEmpty && payload.validationReference.nonEmpty
+    _ <- _check(payload.stagedPrimary.isEmpty || (selected == controller.plan &&
+      (if (stagedValidation) controller.stage == O.Stage.Validation && controller.candidate.nonEmpty &&
+        controller.checksReceipt.isEmpty && !controller.reconstructionStoppedRepairReservation
+      else controller.stage == O.Stage.InspectCandidate)),
       "completed staging reconstruction must preserve its current Step and Plan")
     state <- controller.reconstructDevelopmentC(selected, selection.freshCapture,
       payload.sourceTargetGeneration, reasons, adoptDecision = actualAnswer.nonEmpty,
-      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty)
+      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty && !stagedValidation,
+      terminatedCheck = payload.terminatedCheck.nonEmpty)
     _ <- _check(payload.prefixSelection.forall(_.newGeneration == state.generation),
       "prefix selection did not produce its recorded fresh generation")
   } yield state
@@ -313,6 +328,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       else from.suspension.isEmpty && payload.prefixSelection.forall(_.supersededQuestion.isEmpty)),
       "selection requires its current unissued canonical native frontier")
     state <- selectedStateC(controller, payload, actualAnswer)
+    _ <- if (state.plan == controller.plan) Consequence.unit
+      else GoalPhaseGitPlanAdmission.admitC(d, core, Some(controller.plan), state.plan, payload.observation.head)
     event = if (state.stage == O.Stage.Decision && state.decision.nonEmpty)
       "development-reconstruction-uncertain" else "development-reconstructed-" + state.stage.toString
     _ <- _check(domain.statemachine.GoalPhaseRunLifecycle.permits(controller.stage.toString, event, state.stage.toString),
@@ -383,6 +400,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     _exact(value.definition.identity) && _exact(value.definition.revision) && value.documents != null &&
     GoalPhaseDocumentSource.validateC(GoalPhaseDocumentSource.Source(value.documents.phasePath, value.documents.checklistPath)).isSuccess &&
     _text(value.documents.phaseText) && _text(value.documents.checklistText) && R.validateCapturedC(value.documents.captured).isSuccess &&
+    value.documents.captured.inventoryRevisionSource.isEmpty &&
     value.observation != null && Vector(value.observation.root, value.observation.branch).forall(_exact) &&
     Vector(value.observation.head, value.observation.tree, value.observation.indexTree).forall(value =>
       value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) && value.observation.dirty != null &&
@@ -397,9 +415,16 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
         question.identity.startsWith(value.sessionId + ":ordered-human:"))) &&
     value.stagedPrimary != null && value.stagedPrimary.forall(primary =>
       value.prefixSelection.isEmpty && value.humanAnswer.isEmpty && value.semanticResult.nonEmpty &&
-        value.candidateReference.isEmpty && value.validationReference.isEmpty &&
+        (value.candidateReference.isEmpty && value.validationReference.isEmpty ||
+          value.candidateReference.exists(reference => reference.identity == value.sessionId &&
+            reference.revision.toLongOption.exists(n => n > 0 && n < value.fromRevision.toLong)) &&
+          value.validationReference.contains(ContextReference(value.sessionId, value.fromRevision))) &&
         value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence &&
         validStagedPrimary(primary, value.observation, value.candidatePaths)) &&
+    value.terminatedCheck != null && value.terminatedCheck.forall(termination => termination == terminatedTimeout &&
+      value.prefixSelection.isEmpty && value.stagedPrimary.isEmpty && value.humanAnswer.isEmpty &&
+      value.candidateReference.nonEmpty && value.validationReference.nonEmpty &&
+      value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence) &&
     Vector(value.semanticResult, value.candidateReference, value.validationReference,
       value.previousSelection, value.humanAnswer).forall(value => value != null && value.forall(reference =>
       reference != null && _exact(reference.identity) && _exact(reference.revision)))

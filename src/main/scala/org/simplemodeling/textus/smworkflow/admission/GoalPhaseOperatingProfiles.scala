@@ -5,6 +5,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import org.goldenport.Consequence
 import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
+import org.goldenport.cncf.processexecution.GitObjectId
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.protocol.Request
@@ -14,7 +15,7 @@ import org.goldenport.protocol.Request
   * never a model table, observed availability or permission to execute.
   * @since   Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOperatingProfiles {
@@ -68,6 +69,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
 
   final case class Selection(identity: String, revision: String, source: String) derives Codec.AsObject
   final case class Concrete(identity: String, provider: String, model: String, controls: Map[String, String]) derives Codec.AsObject
+  final case class FixWorkspace(branch: String, indexTree: String, source: Json) derives Codec.AsObject
   final case class Capture(selection: Selection, reasoningClass: Option[String], mappingIdentity: Option[String],
     mappingRevision: Option[String], configured: Option[Concrete], selected: Option[Concrete], fallback: Option[Concrete] = None,
     dispatch: Option[GoalPhaseDispatchPolicy.Capture] = None,
@@ -75,11 +77,12 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     dispatchDecision: Option[WorkflowAiDispatch.Decision] = None,
     fallbackDecision: Option[WorkflowAiDispatch.Decision] = None,
     workScope: Option[WorkflowAiDispatch.Scope] = None,
-    optimizationProfile: Option[Optimization] = None)
+    optimizationProfile: Option[Optimization] = None,
+    fixWorkspace: Option[FixWorkspace] = None)
   object Capture {
     private val _decoder = deriveDecoder[Capture]
     given Codec.AsObject[Capture] = Codec.AsObject.from(io.circe.Decoder.instance(cursor =>
-      if (Vector("dispatch", "providerTakeover", "dispatchDecision", "fallbackDecision", "workScope", "optimizationProfile").exists(key => cursor.downField(key).focus.contains(Json.Null)))
+      if (Vector("dispatch", "providerTakeover", "dispatchDecision", "fallbackDecision", "workScope", "optimizationProfile", "fixWorkspace").exists(key => cursor.downField(key).focus.contains(Json.Null)))
         Left(io.circe.DecodingFailure("Dispatch and takeover must be absent or retained records", cursor.history))
       else _decoder(cursor)),
       deriveEncoder[Capture].mapJsonObject(_.filter { case (_, value) => !value.isNull }))
@@ -288,10 +291,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
         dispatchDecision = afterValidation.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(route.successor)), fallbackDecision = None))
     decision <- (selected.dispatchDecision, codexCore) match {
       case (Some(choice), Some(core)) if choice.transport == "codex" =>
-        // The named sol-medium role is a concrete request. Other standard
-        // roles describe Work difficulty and let the host fill launch fields.
-        val explicit = choice.role == "sol-medium"
-        WorkflowCodexLaunch.resolveC(core, Option.when(explicit)(choice.model), Option.when(explicit)(choice.effort))
+        // Role names are abstract; concrete model preferences come from the host.
+        WorkflowCodexLaunch.resolveC(core, None, None)
           .map(preference => Some(choice.copy(codexLaunch = Some(preference))))
       case _ => Consequence.success(selected.dispatchDecision)
     }
@@ -364,6 +365,9 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
 
   // Logical dispatch preserves optional classification; concrete mappings require it.
   def captureValid(value: Capture): Boolean = value != null && selectionValid(value.selection) &&
+    value.fixWorkspace != null && value.fixWorkspace.forall(w => w != null && w.branch != null && w.branch.nonEmpty &&
+      w.indexTree != null && GitObjectId.parseC(w.indexTree).isSuccess && w.source != null && w.source.isObject &&
+      w.source.hcursor.get[Vector[Json]]("dirty").isRight && w.source.hcursor.get[Vector[Json]]("dirtyContents").isRight) &&
     value.optimizationProfile != null && value.optimizationProfile.forall(optimizationValid) &&
     value.dispatch != null && value.dispatch.forall(GoalPhaseDispatchPolicy.valid) &&
     value.providerTakeover != null &&

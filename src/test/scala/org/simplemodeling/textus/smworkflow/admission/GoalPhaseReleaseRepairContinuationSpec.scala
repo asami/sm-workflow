@@ -70,9 +70,9 @@ final class GoalPhaseReleaseRepairContinuationSpec extends AnyWordSpec with Matc
   "Captured Release repair contract" should {
     "validate and close a proven descendant without reopening Steps or accepting the imported commit as a Step" in {
       Given("an accepted Release repair and a separate descendant of the final closed Step")
-      val repairing = take(_phase.acceptC(O.ReviewAdmitted(_key(_phase), _phase.candidate.get,
-        _phase.checksReceipt.get, "integrated-findings", O.ReviewOutcome.Repair,
-        Some(O.RepairDirective("Original integrated blocker", Vector(_text))), true)))
+      val request = _request.copy(releaseRepairContract = Some(W.RELEASE_REPAIR_CONTRACT))
+      val repairing = take(GoalPhaseNativeReview.completedRequestC(request, _result,
+        "integrated-findings", _phase, request.review))
       val ready = take(repairing.acceptC(O.SemanticCompleted(_key(repairing), "Release correction submitted")))
       val parent = O.Snapshot("e" * 40, "f" * 40)
       val proof = O.CandidateContinuation(parent, Vector(

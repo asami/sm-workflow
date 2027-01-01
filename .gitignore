@@ -1,6 +1,7 @@
 target/
 .bsp/
 .metals/
+/project/**/metals.sbt
 .scala-build/
 .idea/
 /.cozy/

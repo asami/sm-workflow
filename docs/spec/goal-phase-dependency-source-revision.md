@@ -257,6 +257,25 @@ unknown fields, stale/crossed native references, different primary observation,
 active candidate/closure or unresolved lifecycle refuse. Old runtimes reject
 the unsupported inspection stage/proof rather than inventing compatibility.
 
+After a returned successful prefix of ordinary Step validation,
+`reconstructGoalPhaseDevelopment` can select from the exact latest check
+result. The remaining selected checks have no execution intent. The history
+walker keeps the original check source and authenticates its results before
+using the latest result as the reconstruction frontier. A late record,
+unresolved intent or uncertain attempt cannot establish this frontier.
+
+When the validated dependency still uses legacy consumption, the unchanged
+Plan can select a current index staged entirely within the Step's authorized
+paths. The reconstruction retains separate references to the old candidate
+and the successful check prefix. It opens the existing unstarted inspection
+for canonical source description; its selection grants no source, check,
+publication or commit effect. Confirm the independently declared successor,
+the exact committed source workspace and the existing Human direction using
+the ordinary canonical describe/adopt Operations. Ordinary Advance then
+binds the current staged index, observes the new candidate and qualifies the
+selected checks and independent review. The old successes remain attached
+to their original inputs and do not supply a verdict for the changed source.
+
 Publication and adopted delivery are provenance only. Passive
 `dependency-source-revision` preparation requires actual direction, recollection,
 artifact and adopted-delivery execution references at a valid evidence time.
@@ -314,8 +333,9 @@ latest prior source Direction, selected as the previous consumption Direction
 when present or the original source Direction otherwise. The existing private
 native source/capture/closure walk authenticates that Direction. Each of its
 coverage decisions must resolve to one literal typed approval from its standing
-predecessor, ancestor admissions or canonical origin, after identical records
-are deduplicated. Its complete acceptance and prior dependency check names must
+predecessor, ancestor admissions, applicable legacy source or runtime
+succession, or canonical origin, after identical records are deduplicated.
+Its complete acceptance and prior dependency check names must
 match, and that same approval must still occur literally in the current native
 approval set. Missing or conflicting records refuse. The requester, dependency
 Component and repository, Usage identity and retained Step boundary still apply.
@@ -1120,3 +1140,46 @@ The episode retains old success/failure and logs, tests no publication before
 artifact authority, then follows actual checks, independent fixture review and
 Step2 closure to ReviewPhase. Fixture Human/review evidence is not live consent
 or a real provider success; authored examples are not execution results.
+
+### Formal Maven release evidence for a reconstructed candidate
+
+A reconstructed `InspectCandidate` frontier with no outstanding assigned
+work can select the committed dependency through the ordinary
+`describeGoalPhaseDependencySourceRevision` and
+`adoptGoalPhaseDependencySourceRevision` operations. The canonical proposal
+schema `sm-workflow.goal-phase-canonical-dependency-source-proposal.v3`
+takes the existing committed v5 `source`, `adoptedDelivery` and
+`formalReleaseEvidence` (an exact identity and revision).
+
+The authorized host evidence owner verifies the producer's committed
+source provenance, completed formal distribution and versioned public
+readback before provisioning the
+`dependency-formal-release-publication` row through ordinary CNCF
+StartupImport. The typed row includes the consumer component instance,
+Session, participant and selected binding revision. It identifies the
+producer, real release route and original evidence references, the exact
+repository, component, commit and tree, and the Maven coordinate and
+official HTTPS destination. The JAR and POM entries each carry the exact
+versioned location and matching published/readback SHA-256. The
+configured native evidence issuer authenticates the official destination.
+The producer build workspace is retained when observed. The importer
+does not publish or generate evidence that an upload happened.
+
+Describe requires this trusted row and independently observes the
+registered clean checkout and complete ordered committed inventory.
+Producer and consumer working directories may differ. The repository
+and component identities and the commit and tree must agree. Configured
+dependency checks may use separate declared workspaces for separate
+program selections. The ordinary program gate binds each check to
+the same verified consumer source root and requires its exact program
+and grants. The existing local proposal versions retain their behavior.
+
+Adopt verifies the same target and evidence revision again, and admits
+an actual Human direction with the direction, adopted delivery and
+formal release evidence references. The accepted Direction retains
+the original release provenance. Exact replay of the retained adoption
+does not append another Direction. The normal next Advance captures
+the new subject and runs outstanding checks. The formal release receipt
+cannot authorize local publication, stand in for artifact adoption,
+reuse local publication authority, or establish a successful validation
+of the newly selected subject.

@@ -9,6 +9,7 @@ import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.simplemodeling.textus.smworkflow.admission.{SplitPhaseTypedStartPreparation as T,
   SplitPhaseExplicitProposalPrecheck as P}
+import WorkflowStructuralJsonCodecs.persistenceConfigurationCodec
 
 /** Current allocation targets and consumed Start data, not command copies.
   * Older Start representations are unsupported; use a NEW execution.

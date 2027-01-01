@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-19 (Asia/Tokyo)
-Schedule: after [Phase 14](phase-14.md), before [Phase 25.6](phase-25.6.md).
+Schedule: after [Phase 28.3](phase-28.3.md), before [Phase 21](phase-21.md).
 Checklist: [Phase 40 acceptance](phase-40-checklist.md)
 
 ## Goal
@@ -45,6 +45,10 @@ Offer an explicit choice when the runtime cannot reliably determine how
 to proceed or when continuing recovery would cost disproportionately more
 than restarting. A missing temporary file or receipt alone does not require
 a restart. The user decides whether to cancel or start again.
+
+Users may also explicitly request a full redesign of a healthy GoalPhase
+through sm-goal-phase at any point. No Phase 37 failure, cost threshold or
+prior plan revision in the old Session is required.
 
 ### P40-01 — Cancel the selected Session
 
@@ -90,7 +94,7 @@ progress. A rejected Start leaves the predecessor closed with an actionable
 diagnostic. Repeating the request after interruption must find or finish
 the same transition and create at most one successor.
 
-Use the [Phase 37 assessment](phase-37.md#p37-01--reconstruct-obligations-from-retained-facts)
+For ordinary recovery, use the [Phase 37 assessment](phase-37.md#p37-01--reconstruct-obligations-from-retained-facts)
 before issuing the successor's first work. For GoalPhase, reconstruct from
 the selected plan, its checklist and execution options when supplied, Git and current work, available
 checks, reviews and effect records. Revalidate the selection and repository
@@ -98,11 +102,44 @@ snapshot at admission. Carry forward verified work and open findings, then
 start at the earliest unmet dependency. If only proof is missing, issue the
 missing validation or review. Record why each item was reused or reopened.
 
+### P40-02 — Full redesign with selective reuse
+
+Give restartSession an explicit GoalPhase redesign mode. Record the user's
+revised goals, constraints and rejected design choices. Apply the same
+settlement, authority, accounting and single-successor rules above. Start
+from the current checkout by default. An explicitly selected earlier base
+requires a separate working copy that preserves all original edits and
+commits. Restart alone never authorizes destructive rollback.
+
+Begin with fresh Phase strategy and plan selection, then design the first
+Step of the new plan even when old Step IDs and checklist marks match.
+Use Phase 37 to inventory available work and effects. Do not import the
+old strategy, prompts, Step completion or overall approval as decisions.
+
+During redesign, map useful committed and unfinished work to new acceptance
+criteria. For each relevant component, test, fixture or document, record
+whether to reuse it directly, adapt it or leave it behind and why. Include
+selected references, applicable findings and remaining checks in Step
+implementation and review instructions. Keep rejected design assumptions
+out of the replacement, including assumptions embedded in existing tests.
+Preserve excluded work in history or the original checkout and check the
+new candidate for dependencies on discarded parts.
+
+Credit prior checks and scoped review findings only where their inputs,
+dependencies and obligations still apply. Validate changed behavior and
+new connections, and independently review the replacement design as a
+whole. Decide reuse as part of planning without per-item user prompts.
+An interruption must resume the successor's recorded redesign and reuse
+decisions without creating another Session.
+
 When the predecessor record is unavailable, accept an explicit request
 against the selected work even if its former Session ID is unknown. Verify
 ownership and outstanding effects through the responsible systems. Preserve
 any known predecessor reference and mark missing history explicitly. Never
-invent cancellation or an ID. Deduplicate by the restart request and work
+invent cancellation or an ID. This includes a host without a runtime definition,
+which is the standard configuration: there an ordinary Advance cannot name the Phase of a lost
+Session, and the explicit restart supplies it. The user assigned this case here
+on 2026-12-25 as an accepted exception of Phase 37. Deduplicate by the restart request and work
 identity. If exclusive ownership or effect settlement remains uncertain,
 return the reconstructed progress and the precise unresolved condition
 before allowing conflicting work.
@@ -130,6 +167,20 @@ message. The two Operations share runtime-owned Git selection, commit
 execution and result collection.
 The runtime observes the branch, HEAD and index through the existing typed
 CNCF Git operations. Caller skills can use the same public entry point.
+
+Use the shared Git execution boundary with [P72-05](phase-7.2.md#p72-05--merge-test-selection-and-review-reuse).
+Immediately before the effect, the execution owner reads the applicable
+grant and current Git facts through the existing typed operations. Compare
+the actual repository, branch, parent and selected content with the admitted
+action and its applicable review. Read the selected index or worktree side
+according to the request. Agent summaries and supplied evidence cannot
+override these observations. Bind the write to the observed parent.
+
+On mismatch, withhold the stale write and identify the changed input.
+Reassess only affected coverage under existing authority. Ask for a new
+decision only for uncovered effects or scope. Preserve unrelated edits,
+checkpoint semantics and already applicable results. Reuse this comparison
+across callers without a second authorization store or new approval step.
 
 ### `LocalCommitService.commitCheckpoint`
 
@@ -168,123 +219,17 @@ that justified the commit.
   delivery. If the result of a commit attempt is unknown, reconcile the
   original Git effect before any retry.
 
-## P40-05 — Start GoalPhase from ordinary development plans
-
-Accept any development plan that `sm-goal-phase` can interpret. Keep the
-original plan and any supplied checklist authoritative for intent and
-acceptance. A prose document, a table or an existing project outline can
-stand alone. Require no particular headings, Step IDs, companion checklist,
-embedded execution Plan or conversion of repository files.
-
-Keep the Phase readable and usable without sm-workflow. Describe the goal,
-design decisions and delivery sequence in the plan. Use the optional
-checklist for acceptance criteria and progress. Store the generated Plan,
-Session IDs, validation receipts and execution history in runtime storage.
-Never append these records to either document, including at closure.
-The installed `sm-goal-phase` skill interprets the meaning of both documents
-in every format. The Scala runtime may fetch and retain sources and detect
-changes. It handles structural parsing and progress updates for standard
-Markdown checklists only. The skill handles both tasks for other formats.
-
-1. Have the skill interpret the Phase and optional checklist in their
-   original formats and produce a structured execution Plan. Identify the
-   objectives, ordered work, dependencies and acceptance criteria. Map each
-   criterion to its source passages even without checkboxes or IDs. Reuse explicit
-   Step labels. For an unlabeled plan, let the runtime assign stable identities
-   and retain their source mapping. Derive proposed checks from the intended
-   outcomes. Ask only about unresolved choices that affect execution or
-   acceptance, without inventing requirements.
-2. Accept at most one same-stem companion file for overrides to project
-   defaults, e.g. `phase-126.conf` (HOCON), `phase-126.yaml` or
-   `phase-126.json`. Decode dependencies, scope and named checks into one
-   typed option model. Report competing files together before Start.
-   Treat examples and product settings in Markdown as documentation.
-   Apply project defaults to omitted settings.
-   Options can refine execution within the approved scope. Report malformed
-   values, unknown references and conflicts with their source locations before
-   Start. Never treat document text as permission to run arbitrary commands.
-3. Submit the semantic proposal through the normal caller. Apply the
-   [Phase 17](phase-17.md) rule for runtime-owned data. Resolve paths, check
-   registrations, identities and authority from the live project and host.
-   Validate order, dependencies, allowed scope and acceptance coverage before
-   admitting a Session. Retain the effective Plan, source references and
-   resolved options internally. Leave source files unchanged during intake.
-4. Reuse the admitted Plan on unchanged Advance and resume. Have the skill
-   distinguish progress edits from changes to obligations. Submit changed
-   obligations through existing Plan revision rules before affected work.
-   Use the same source mapping for [Phase 37](phase-37.md) reconstruction
-   and P40-02 restart, including when no checklist exists.
-5. Keep the Session authoritative for execution. The runtime decides Step
-   completion and returns structured Step and acceptance-criterion results
-   keyed to the admitted Plan revision. Document marks never prove completion.
-   With no checklist, skip progress updates and create no document.
-
-### Checklist parsing and progress updates
-
-Use the existing CNCF and Cozy Markdown convention as the optional standard.
-
-```markdown
-- [ ] P126-01: Resolve the integration contract questions.
-- [x] P126-01.b: Map the SalesOrder acceptance criteria.
-```
-
-- **Standard Markdown.** Scala extracts each unique stable ID, description
-  (including indented continuation lines) and checkbox state (`[ ]`, `[x]`
-  or `[X]`). Ignore fenced examples. Pass the parsed items and source
-  references to the skill for interpretation. Once the Session confirms
-  all obligations bound to an item, Scala changes only its checkbox mark.
-  Preserve all other bytes, including line endings.
-- **Other formats.** For prose, tables, mixed formats or incomplete matches,
-  route the entire checklist to the skill for parsing and in-place progress
-  updates. Detect duplicate IDs and report them to the skill for resolution.
-  Never reject Start solely for format or partially update a matched subset.
-- **Both routes.** Use one writer per update. When updates are enabled,
-  recheck the latest source against the admitted mapping before writing.
-  Preserve unrelated edits and report ambiguous or changed obligations
-  without overwriting them. Retry interrupted updates from retained results
-  without repeating accepted work or duplicating progress entries.
-
-### Obsolete embedded formats
-
-Mark both [`sm-workflow-plan` and `sm-workflow-progress`](../spec/goal-phase-document-plan.md)
-obsolete. New Sessions must neither depend on nor generate either block.
-Restrict legacy handling to continuing existing Sessions and migrating
-their sources. Report invalid legacy data explicitly during migration.
-Retire the legacy readers and progress writer once no dependent Sessions
-or migrations remain. Keep explicit full Plan import available through a
-separately selected raw JSON file, distinct from the optional settings file.
-
-Update the installed skill and caller guidance with a plain plan, both
-checklist routes and equivalent examples of the three optional settings formats.
-
-### Migration reference — CNCF Phase 126
-
-Use isolated copies of `cloud-native-component-framework` at `c3d01683`,
-including `docs/phase/phase-126.md` and `docs/phase/phase-126-checklist.md`.
-Capture the legacy Plan as the comparison baseline. In the migrated copy,
-retain the SalesOrder acceptance criteria and express the work behind all
-11 Steps in human-readable form before removing the embedded block and
-runtime startup instructions. Keep only necessary overrides in one optional
-file. Compare Step order, dependencies, owned paths, checks and all 11
-checklist bindings against the baseline. Resolve `PHASE-126` and
-`goldenport-cncf` through the registered project context and prepare the
-business selection before Start. Distinguish missing selection from document
-errors. Exercise Start, Scala checkbox updates and resume on the original
-29-item checklist. Compare with skill updates on an equivalent table in a
-second isolated copy. Leave the live CNCF Session unchanged.
-
 ## Acceptance
 
 Qualify the selected Session lifecycle through P40-01 to P40-03 with evidence
 from the originating workflow. Qualify both P40-04 commit choices through the
 normal installed CLI with real local Git commits and evidence for selection,
 preservation, review applicability and recovery.
-Qualify P40-05 through installed `sm-goal-phase` from an unmodified external
-plan through first Step issuance, both checklist routes and resume.
-Qualify the CNCF Phase 126 migration against the legacy baseline.
 Include compatibility and refusal
 cases from the [checklist](phase-40-checklist.md).
 Record the before/after human steps and AI calls, and tokens or elapsed time
 when observable. Verify the result, retained evidence and effect scope. Measure
 savings when possible. Close on the selected first batch and keep the intake
 available for later triage and explicit delivery decisions.
+
+[Phase 40.1](phase-40.1.md) qualifies ordinary plan intake separately. Phase 40 uses existing accepted plan inputs for restart.

@@ -167,6 +167,11 @@ does not grant permission or attest consent.
   semantic Human Resume/Defer/Cancel is distinct from older Step-closure Human
   input and cannot refund repairs or authorize replay of an unknown effect.
 
+- Commit of existing changes uses `startReviewedCommit` for a review followed by a
+  commit, or `startDirectCommit` for a commit without AI review. Select the paths,
+  supply the commit message and name the checks to run or skip, then call
+  `advanceStandaloneFix`. A review that is not accepted leaves the change uncommitted.
+
 The connected examples use specification-owned repositories, remotes and
 documents. Actual managed Git/SBT/document effects remain necessary even though
 the Operation caller is direct rather than a CLI process.
@@ -202,6 +207,30 @@ provider/event/transport/concurrency/restart and comparative AI-cost evaluation.
 Moving those obligations preserves them; it neither accepts them nor makes a
 separate deployed client a Phase 2 prerequisite.
 
+
+## Start from a specification, an Issue, a review or an approved proposal
+
+`GoalTaskInput` and `StandaloneFixInput` accept `requirementAdoption`. It names the
+sources of each adopted condition. An investigation proposal also needs a separate
+approval with its approved paths and conditions. A request without that approval,
+or outside it, is refused before a Session exists. Later changes of a source
+document do not change the request. See
+[Requirement sources and approved proposals](../../../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+
+## Use ordered work units and related repositories in a GoalTask
+
+Set the optional `composition` of `GoalTaskInput` when one Task needs several
+dependent work units. Each unit has its own objective, paths, conditions and
+dependencies. The runtime issues one unit at a time and runs every selected check
+before the next unit. The Task keeps one Session, one repair count, one independent
+review and one local commit.
+
+`composition.relatedRepositories` names deliveries that DelegateTask Sessions own
+in other repositories. Call `GoalTaskService.describeGoalTaskRelatedDelivery` with
+the Task `sessionId` and the known delivery Sessions. The report lists every
+repository with its own outcome and commit. `partial` means that some repositories
+are not finished. The operation changes nothing. See
+[Ordered work units and related repositories](../../../../docs/spec/goal-task-runtime.md#ordered-work-units-and-related-repositories).
 
 ## Continue a GoalTask repair-trend stop
 

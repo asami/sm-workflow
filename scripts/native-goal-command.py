@@ -19,7 +19,8 @@ PHASE-6 / S6-01 / S6-01D3D and S6-01D3F, finite caller rules.
 @author  ASAMI, Tomoharu
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from functools import cache
 import json
 import importlib.util
 import os
@@ -76,8 +77,8 @@ ACTION_OPTIONS = {
     "advance": {"profile"},
     "claim-phase-design": {"input"},
     "report-phase-design": {"input"},
-    "submit": {"request", "submission"},
-    "complete": {"request", "submission", "human-provenance", "review-provenance"},
+    "submit": {"request", "submission", "input-root"},
+    "complete": {"request", "submission", "human-provenance", "review-provenance", "input-root"},
     "submit-repository-review": {"request", "submission"},
     "submit-repository-repair": {"request", "submission"},
     "submit-repository-conflict": {"request", "submission"},
@@ -104,7 +105,7 @@ ROUTING_STATE_LIMIT = 16 * 1024 * 1024
 REPAIR_EVENT_SCHEMA = "sm-workflow.repair-execution-event.v1"
 AI_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.ai-opportunity-event.v1"
 CODEX_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.codex-opportunity-event.v1"
-CODEX_OPPORTUNITY_OUTCOMES = ("accept", "completed", "repair", "decision-needed", "returned")
+CODEX_OPPORTUNITY_OUTCOMES = ("accept", "completed", "repair", "partial", "decision-needed", "returned")
 AI_OPPORTUNITY_WORKFLOWS = {
     "GoalPhaseWorkResult": "goal-phase",
     "DelegateTaskWorkResult": "delegate-task",
@@ -201,6 +202,8 @@ def native_field(value, name):
         "workResource": "work_resource",
         "resultResource": "result_resource",
         "issuedWorkContext": "issued_work_context",
+        "continuationId": "continuation_id",
+        "expectedRevision": "expected_revision",
         "nextSelection": "next_selection",
         "completionEvidence": "completion_evidence",
         "retainedWork": "retained_work",
@@ -234,6 +237,8 @@ def parse_options(argv):
         optional.add("profile")
     if action == "complete":
         optional = {"human-provenance", "review-provenance"}
+    if action in {"submit", "complete"}:
+        optional.add("input-root")
     optional.add("presentation")
     require(options.get("presentation", "detail") in {"summary", "detail"}, "unsupported presentation")
     required = permitted - optional
@@ -288,6 +293,21 @@ def selected_directory(path):
 
 
 @contextmanager
+def selected_input_root(override, runtime_root):
+    """Pin the host input root, falling back only on an absent default."""
+    root = explicit_path(override) if override is not None else runtime_root / "target/sm-workflow/host/inputs"
+    with ExitStack() as stack:
+        try:
+            directory_fd = stack.enter_context(selected_directory(root))
+        except FileNotFoundError:
+            if override is not None:
+                raise
+            yield None
+        else:
+            yield root, directory_fd
+
+
+@contextmanager
 def selected_regular_file(path):
     """Pin an explicit input without following symlinks or opening a blocking reader."""
     with selected_directory(path.parent) as directory:
@@ -299,7 +319,7 @@ def selected_regular_file(path):
 
 
 @contextmanager
-def selected_output_directory(task_fd, task, output):
+def selected_output_directory(task_fd, task, output, *, fresh_leaf=False):
     """Prepare output below the pinned task without following symlinks."""
     parts = output.relative_to(task).parts
     require(parts, "output must be beneath the selected task")
@@ -307,11 +327,12 @@ def selected_output_directory(task_fd, task, output):
     descriptor = os.dup(task_fd)
     try:
         try:
-            for part in parts:
+            for index, part in enumerate(parts):
                 try:
                     os.mkdir(part, mode=0o700, dir_fd=descriptor)
                 except FileExistsError:
-                    pass
+                    if fresh_leaf and index == len(parts) - 1:
+                        raise
                 child = os.open(part, flags, dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = child
@@ -321,6 +342,18 @@ def selected_output_directory(task_fd, task, output):
         yield descriptor
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def generated_input_stage(select_input_root, task, output, stage, log_fd):
+    input_root = select_input_root()
+    if input_root is None:
+        yield output / stage, log_fd
+        return
+    root, root_fd = input_root
+    directory = root / task.name / output.relative_to(task) / stage
+    with selected_output_directory(root_fd, root, directory, fresh_leaf=True) as directory_fd:
+        yield directory, directory_fd
 
 
 def strict_pairs(pairs):
@@ -699,13 +732,33 @@ def issued_repository_conflict_route(options, task_fd):
     return issued_repository_route(options, task_fd, "submit-repository-conflict")
 
 
+def add_partial_work_reference(pairs, request, status):
+    if status != "partial":
+        return
+    issued = native_field(request, "issuedWorkContext")
+    require(native_field(request, "resultType") == "GoalPhaseWorkResult" and isinstance(issued, dict),
+            "partial requires its actual issued GoalPhase context")
+    identity = native_field(issued, "continuationId")
+    revision = native_field(issued, "expectedRevision")
+    require(nonblank(identity) and nonblank(revision),
+            "partial requires the issued continuation and expected revision")
+    flag = "--partialWorkReference"
+    reference = {"identity": identity, "revision": revision}
+    if flag in pairs[::2]:
+        require(json_object(pairs[pairs.index(flag) + 1]) == reference,
+                "partial work reference differs from the issued WorkOrder")
+    else:
+        pairs.extend([flag, json.dumps(reference)])
+
+
 def submission_pairs(options, session_id, split=False, resource_result=False, issued_request=None, work_resource=None):
     """Forward supplied opaque values under the existing metadata contract."""
     _text, submission = read_object(explicit_path(options["submission"]))
     required = {"resultReference"} if resource_result else {"result"} if split else {"result", "resultReference"}
     transports = {"result", "resultResource"} if resource_result else set()
     require(required <= submission.keys()
-            and submission.keys() <= required | transports | {"completionFacts", "executionEvidence", "callerRouteObservation"},
+            and submission.keys() <= required | transports | {"completionFacts", "executionEvidence", "callerRouteObservation",
+                                                                  "partialWorkReference"},
             "invalid submission call metadata")
     if resource_result:
         require(("result" in submission) != ("resultResource" in submission),
@@ -733,11 +786,19 @@ def submission_pairs(options, session_id, split=False, resource_result=False, is
             submission["result"] = adapter.project_result(issued_request, submission["result"], work_resource)
         except ValueError as error:
             raise CallerError(str(error)) from error
+    if "partialWorkReference" in submission:
+        require(resource_result and isinstance(issued_request, dict) and
+                native_field(issued_request, "resultType") == "GoalPhaseWorkResult"
+                and isinstance(submission["partialWorkReference"], dict),
+                "partialWorkReference requires issued GoalPhase work")
     pairs = ["--sessionId", session_id]
-    for name in ("result", "resultResource", "resultReference", "completionFacts", "executionEvidence", "callerRouteObservation"):
+    for name in ("result", "resultResource", "resultReference", "completionFacts", "executionEvidence",
+                 "callerRouteObservation", "partialWorkReference"):
         if name in submission:
             value = submission[name] if name == "resultResource" else json.dumps(submission[name], ensure_ascii=False, allow_nan=False)
             pairs.extend(["--" + name, value])
+    if isinstance(issued_request, dict) and isinstance(submission.get("result"), dict):
+        add_partial_work_reference(pairs, issued_request, submission["result"].get("outcome"))
     return pairs
 
 
@@ -2153,7 +2214,8 @@ def routing_evidence_main(argv):
     return 0
 
 
-def project_before_submit(command, options, executable, runtime_root, task_fd, output_fd, output, family, outer_id, request, interval_position="single"):
+def project_before_submit(command, options, executable, runtime_root, task_fd, output_fd, output, select_input_root,
+                          family, outer_id, request, interval_position="single"):
     """Resolve every semantic transport using the retained owner and complete public reader."""
     work_resource = issued_request_resource(explicit_path(options["request"]))
     if work_resource.startswith("file:"):
@@ -2168,9 +2230,10 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
             and native_field(issued, "resultType") == result_type,
             "semantic Submit requires the actual issued result type and context")
     require(("--result" in command) != ("--resultResource" in command), "exactly one semantic result is required")
-    os.mkdir("projection", mode=0o700, dir_fd=output_fd)
-    projection_fd = os.open("projection", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output_fd)
-    try:
+    directory = output / "projection"
+    task = explicit_path(options["task"])
+    with (selected_output_directory(output_fd, output, directory, fresh_leaf=True) as projection_fd,
+          generated_input_stage(select_input_root, task, output, "projection", projection_fd) as (material_dir, material_fd)):
         if "--result" in command:
             index = command.index("--result")
             value = json_object(command[index + 1])
@@ -2179,9 +2242,9 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
                         "compact result differs from issued type")
                 source = value["resultResource"]
             else:
-                with new_file(projection_fd, "input.json") as stream:
+                with new_file(material_fd, "input.json") as stream:
                     stream.write(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
-                source = (output / "projection" / "input.json").as_uri()
+                source = (material_dir / "input.json").as_uri()
             command[index:index + 2] = ["--resultResource", source]
         else:
             index = command.index("--resultResource")
@@ -2190,7 +2253,7 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
             "org.simplemodeling.textus.SmWorkflow.NativeWorkflowPreparationService.projectSemanticWorkResult",
             "--input", json.dumps({"workResource": work_resource, "resultResource": source,
                                    "format": "public-result"}, ensure_ascii=False), "--json"]
-        context = exchange_context(projection_command, runtime_root, output / "projection", outer_id, request)
+        context = exchange_context(projection_command, runtime_root, directory, outer_id, request)
         context["intervalPosition"] = interval_position
         _text, projection = native_call(projection_command, runtime_root, projection_fd, context)
         projected_json = projection.get("resultJson", projection.get("result_json"))
@@ -2201,31 +2264,34 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
                 and native_field(projection, "submitSessionId") == native_field(request, "submitSessionId")
                 and projection.get("nextOperation", projection.get("next_operation")) == native_field(request, "submitOperation"),
                 "projection does not match the issued work and source")
-        with new_file(projection_fd, "public-result.json") as stream:
+        with new_file(material_fd, "public-result.json") as stream:
             stream.write(projected_json.encode("utf-8"))
-        command[index + 1] = (output / "projection" / "public-result.json").as_uri()
+        command[index + 1] = (material_dir / "public-result.json").as_uri()
+        if projection.get("status") == "partial":
+            pairs = command[2:]
+            add_partial_work_reference(pairs, request, projection["status"])
+            command[2:] = pairs
         require(route_record(task_fd) == {"family": family, "sessionId": outer_id}, "task routing changed after projection")
-    finally:
-        os.close(projection_fd)
     return True
 
 
 
-def prepare_completion_evidence(options, executable, runtime_root, task_fd, output_fd, output,
+def prepare_completion_evidence(options, executable, runtime_root, task_fd, output_fd, output, select_input_root,
                                 outer_id, request, kind, provenance, materials, interval_position):
     """Prepare and reopen the typed host importer for the exact issued result."""
     directory = output / "preparation"
-    os.mkdir("preparation", mode=0o700, dir_fd=output_fd)
-    with selected_output_directory(output_fd, output, directory) as preparation_fd:
+    task = explicit_path(options["task"])
+    with selected_output_directory(output_fd, output, directory, fresh_leaf=True) as preparation_fd:
         value = dict(provenance, family="GoalPhase", kind=kind,
                      request=issued_request_resource(explicit_path(options["request"])))
-        for field, filename, material in materials:
-            if filename is None:
-                value[field] = material
-                continue
-            with new_file(preparation_fd, filename) as stream:
-                stream.write(json.dumps(material, ensure_ascii=False, allow_nan=False).encode("utf-8"))
-            value[field] = (directory / filename).as_uri()
+        with generated_input_stage(select_input_root, task, output, "preparation", preparation_fd) as (material_dir, material_fd):
+            for field, filename, material in materials:
+                if filename is None:
+                    value[field] = material
+                    continue
+                with new_file(material_fd, filename) as stream:
+                    stream.write(json.dumps(material, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+                value[field] = (material_dir / filename).as_uri()
         prepare_command = command_prefix(executable, runtime_root) + [
             PREPARATION_FQN + "prepareEvidence",
             "--input", json.dumps(value, ensure_ascii=False, allow_nan=False), "--json"]
@@ -2279,7 +2345,7 @@ def review_completion_provenance(options, family, request):
     return provenance
 
 
-def complete(options, executable, runtime_root, task_fd, output_fd):
+def complete(options, executable, runtime_root, task_fd, output_fd, select_input_root):
     """Submit once, then explicitly Advance once only after actual acceptance."""
     command, submit_id, following, outer_id, advance_action, preparation, family = completion_commands(
         options, executable, runtime_root, task_fd)
@@ -2304,7 +2370,8 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
         if preparation is not None:
             submission, provenance = preparation
             importer = prepare_completion_evidence(
-                options, executable, runtime_root, task_fd, output_fd, output, outer_id, request, "human", provenance,
+                options, executable, runtime_root, task_fd, output_fd, output, select_input_root,
+                outer_id, request, "human", provenance,
                 (("result", "answer.json", submission["answer"]),
                  ("reference", "resultReference.json", submission["resultReference"]),
                  ("executionEvidence", "executionEvidence.json", submission["executionEvidence"])), "opening")
@@ -2314,7 +2381,7 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
         if request.get("kind") == "Request" and goal_pair == (
                 native_field(request, "submitOperation"), native_field(request, "resultType")):
             projected = project_before_submit(command, options, executable, runtime_root, task_fd, output_fd, output,
-                                              family, outer_id, request, submit_context["intervalPosition"])
+                                              select_input_root, family, outer_id, request, submit_context["intervalPosition"])
             if projected:
                 submit_context["intervalPosition"] = "middle"
         if review_provenance is not None:
@@ -2322,7 +2389,8 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
             result = (("result", None, pairs["--resultResource"]) if "--resultResource" in pairs
                       else ("result", "result.json", json_object(pairs["--result"])))
             importer = prepare_completion_evidence(
-                options, executable, runtime_root, task_fd, output_fd, output, outer_id, request, "review", review_provenance,
+                options, executable, runtime_root, task_fd, output_fd, output, select_input_root,
+                outer_id, request, "review", review_provenance,
                 (result, ("reference", "resultReference.json", json_object(pairs["--resultReference"])),
                  ("executionEvidence", "executionEvidence.json", json_object(pairs["--executionEvidence"]))),
                 submit_context["intervalPosition"])
@@ -2426,13 +2494,21 @@ def execute(options):
     require(task.parent == runtime_root / "target/sm-workflow/tasks", "task must be a direct owned runtime_root task")
     require(output != task and task in output.parents, "output must be beneath the selected task")
     installed_executable(executable)
-    with selected_directory(runtime_root):
-        with selected_directory(task) as task_fd, selected_output_directory(task_fd, task, output) as output_fd:
+    with selected_directory(runtime_root), selected_directory(task) as task_fd, ExitStack() as inputs:
+        override = options.get("input-root")
+
+        @cache
+        def select_input_root():
+            return inputs.enter_context(selected_input_root(override, runtime_root))
+
+        if override is not None:
+            select_input_root()
+        with selected_output_directory(task_fd, task, output) as output_fd:
             if options["action"] == "start-standalone-fix":
                 start_standalone_fix(options, executable, runtime_root, task_fd, output_fd)
                 return
             if options["action"] == "complete":
-                complete(options, executable, runtime_root, task_fd, output_fd)
+                complete(options, executable, runtime_root, task_fd, output_fd, select_input_root)
                 return
             command, session_id = action_command(options, executable, runtime_root, task_fd)
             request = read_issued_request(explicit_path(options["request"]))[1] if "request" in options else None
@@ -2444,7 +2520,7 @@ def execute(options):
             if options["action"] == "submit":
                 route = route_record(task_fd)
                 projected = project_before_submit(command, options, executable, runtime_root, task_fd, output_fd, output,
-                                                  route["family"], route["sessionId"], request, "opening")
+                                                  select_input_root, route["family"], route["sessionId"], request, "opening")
                 if projected:
                     context["intervalPosition"] = "closing"
             text, response = native_call(command, runtime_root, output_fd, context)

@@ -36,10 +36,9 @@ private[smworkflow] object StrictComparisonExamples {
 
   /** Normalize nullable Java input once at the foreign API boundary. */
   def sourceIdFromProperties(properties: java.util.Properties, key: String): Option[SourceId] =
-    properties.getProperty(key) match {
-      case value: String => Some(SourceId(value))
-      case _ => None
-    }
+    val value = properties.getProperty(key)
+    if (value eq null) None
+    else Some(SourceId(value))
 }
 
 }

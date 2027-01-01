@@ -8,7 +8,7 @@ import GoalPhaseOrderedProgression as O
 
 /** Business projection of closed Steps; Markdown never supplies execution facts.
   * @since   Oct. 17, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseDocumentProgress {
@@ -80,6 +80,20 @@ private[smworkflow] object GoalPhaseDocumentProgress {
   def retainedPolicyC(previous: Option[Policy], plan: O.Plan,
     fixedCandidatePaths: Vector[String]): Consequence[Option[Policy]] =
     previous.fold(Consequence.unit)(_.validateC(plan, fixedCandidatePaths)).map(_ => previous)
+
+  /** The recorded block as a claim. It supplies no execution fact. */
+  def recordedC(checklistText: String): Consequence[Option[Projection]] = {
+    val recorded = for {
+      _ <- _require(checklistText != null, "recorded progress requires its checklist text")
+      block <- _block(checklistText)
+      result <- block match {
+        case None => Right(None)
+        case Some(value) => io.circe.parser.parse(checklistText.substring(value.start, value.end))
+          .left.map(_ => "malformed progress JSON").flatMap(_decode).map(Some(_))
+      }
+    } yield result
+    recorded.fold(_invalid(_), Consequence.success)
+  }
 
   def mergeC(currentText: String, phase: String, previous: Option[Projection],
     desired: Projection): Consequence[Merged] = {

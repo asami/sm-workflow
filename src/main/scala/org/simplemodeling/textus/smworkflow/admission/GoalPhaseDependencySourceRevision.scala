@@ -34,7 +34,8 @@ import WorkflowManagedProcessExecution as E
   * Native capture/check/review/closure owners qualify the newly selected bytes.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseDependencySourceRevision {
@@ -786,6 +787,8 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
     })
 
   trait EvidencePort {
+    def formalReleaseC(core: ActionCall.Core, reference: ContextReference): Consequence[GoalPhaseFormalReleaseEvidence.Observation] =
+      Consequence.securityPermissionDenied("The host has no trusted formal release evidence reader")
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json): Consequence[Unit]
   }
   final case class Installation(evidence: EvidencePort) {
@@ -1250,7 +1253,7 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
     currentPrimaryValid(value.currentPrimary) && {
       val old = value.lineage.recovery
       val primary = value.currentPrimary
-      val parent = GoalPhaseNativeCandidateBoundary.parentC(old.controller.tip, old.inspection.continuation).toOption
+      val parent = GoalPhaseNativeCandidate.parentC(old.controller.tip, old.inspection).toOption
       primary.repository.root == old.root && primary.repository.branch == old.branch &&
         parent.contains(O.Snapshot(primary.repository.head, primary.repository.tree)) &&
         primary.selectedPaths == old.inspection.selectedPaths && primary.ownedPaths == old.controller.plan.steps(old.controller.cursor).ownedPaths &&
@@ -1465,10 +1468,13 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
       approval.proposal.dependency == value.predecessor.binding.dependency &&
       inherited.map(_.proposal.usageContract).distinct == Vector(approval.proposal.usageContract))
   }
-  private def coverageMatches(value: Target): Boolean = {
-    val approvals = (value.predecessor.approvals ++ value.ancestors.flatMap(_.capture.admission.approvals) ++
+  private[admission] def legacyCoverageApprovals(value: Target): Vector[D.Approval] =
+    value.predecessor.approvals ++ value.ancestors.flatMap(_.capture.admission.approvals) ++
       value.runtime.toVector.flatMap(_.approvals) ++ value.sourceSuccession.toVector.flatMap(_.approvals) ++
-      (if (value.schemaVersion == waitSchema) _wait_approvals(value) else if (value.schemaVersion == primarySchema) _primary_approvals(value) else Vector.empty))
+      (if (value.schemaVersion == waitSchema) _wait_approvals(value) else if (value.schemaVersion == primarySchema) _primary_approvals(value) else Vector.empty)
+
+  private def coverageMatches(value: Target): Boolean = {
+    val approvals = legacyCoverageApprovals(value)
       .groupBy(_.decision).values.map(_.head).toVector
     value.proposal.coverage.map(_.approval).toSet == approvals.map(_.decision).toSet &&
       value.proposal.coverage.forall(c => approvals.find(_.decision == c.approval).exists(a =>
@@ -1787,8 +1793,8 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
   private def _qualified_observation_c(core: ActionCall.Core, direction: Direction,
     scope: Option[ScopeSuccessor]): Consequence[Guard] = {
     val target = qualificationOf(direction, scope).target
-    if (target.canonicalOrigin.nonEmpty) LocalPublicationSourceApplicability.currentC(core,
-      target.canonicalOrigin.get.selection.publication, bindingOf(direction, scope), None).flatMap(_ =>
+    if (target.canonicalOrigin.nonEmpty) GoalPhaseCanonicalDependencySourceSuccession.currentPublicationC(core,
+      target.canonicalOrigin.get, bindingOf(direction, scope), None).flatMap(_ =>
         GoalPhaseCanonicalDependencySourceSuccession.observeC(core, bindingOf(direction, scope), exclusionsOf(direction, scope)))
     else target.committedBaseSuccession match {
       case None => observeC(core, bindingOf(direction, scope), exclusionsOf(direction, scope))
@@ -1809,7 +1815,7 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
     root <- G.rootC(core)
     before <- G.observeC(core)
     index <- G.indexTreeC(core)
-    parent <- GoalPhaseNativeCandidateBoundary.parentC(old.controller.tip, old.inspection.continuation)
+    parent <- GoalPhaseNativeCandidate.parentC(old.controller.tip, old.inspection)
     after <- G.observeC(core)
     afterindex <- G.indexTreeC(core)
     afterroot <- G.rootC(core)
@@ -1830,7 +1836,7 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
       if (old.inspection.selectedPaths.exists(GoalPhaseNativeCandidateBoundary.covers(_, d.path))) d.worktree == " "
       else d.index == " " || d.index == "?" && d.worktree == "?")) Consequence.unit
       else D.invalid("current primary requires completed scoped staging without new effects")
-    parent <- GoalPhaseNativeCandidateBoundary.parentC(old.controller.tip, old.inspection.continuation)
+    parent <- GoalPhaseNativeCandidate.parentC(old.controller.tip, old.inspection)
     head <- GitObjectId.parseC(parent.head)
     index <- GitObjectId.parseC(snapshot.indexTree)
     delta <- E.executeGitC(core, GitOperation.TreeChanges(head, index)).flatMap(_.valueC)

@@ -12,10 +12,11 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 import GoalPhaseNativeCandidateBoundary as B
+import GoalPhaseNativeCandidate as C
 
 /** Binds a new Step candidate to the same indexed product changes after later planning edits.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
   final case class Document(path: String, previousBlob: String, currentBlob: String)
@@ -57,6 +58,7 @@ private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
     controller: O.State, documents: Option[GoalPhaseDocumentSource.Bound]): Consequence[Option[Proof]] = for {
     original <- candidate.payload.candidate.map(Consequence.success).getOrElse(_invalid("the original candidate is absent"))
     observed <- _observe_c(d, core)
+    _ <- C.requireQualifiedFixturesC(candidate.payload, observed.git.dirty)
     proof <- if (original == observed.snapshot) Consequence.success(Option.empty[Proof])
       else for {
         planning <- _planning_c(candidate.payload, controller, documents.map(_.source))
@@ -68,6 +70,8 @@ private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
         _ <- lineage.lineage.sliding(2).foldLeft(Consequence.unit) { (prior, pair) => for {
           _ <- prior
           changes <- _tree_changes_c(core, pair.last.tree, pair.head.tree)
+          _ <- _check_c(candidate.payload.qualifiedStepBase.forall(_.disjointPaths(changes.map(_.path.value))),
+            "intervening planning history touches a qualified fixture path")
           changed <- _documents_c(changes, planning)
           _ <- _check_c(changed.forall(doc => !candidate.payload.changedPaths.contains(doc.path)),
             "intervening planning history touches the original staged Step delta")
@@ -81,23 +85,24 @@ private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
         value = Proof(observed.snapshot, continuation, changed, planning.phase, planning.checklist)
         _ <- _check_c(valid(value, controller.tipSnapshot, original), "planning proof does not contain the exact original ancestry")
         _ <- _compare_documents_c(core, planning, changed)
-        _ <- _current_c(d, core, candidate.payload, observed, planning, value)
+        _ <- _current_c(d, core, candidate.payload, observed, planning, value, original)
       } yield Some(value)
   } yield proof
 
   def currentC(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
-    controller: O.State, proof: Proof): Consequence[Unit] = for {
+    controller: O.State, proof: Proof, originalCandidate: O.Snapshot): Consequence[Unit] = for {
     planning <- _retained_planning_c(candidate, controller, proof)
     observed <- _retained_observation_c(d, core, proof, proof.snapshot.tree)
     _ <- _compare_documents_c(core, planning, proof.documents)
-    _ <- _current_c(d, core, candidate.payload, observed, planning, proof)
+    _ <- _current_c(d, core, candidate.payload, observed, planning, proof, originalCandidate)
   } yield ()
 
   /** The ordinary closure owner has already authenticated the exact reviewed-to-admitted index delta. */
   def closureC(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
-    controller: O.State, proof: Proof, admittedIndex: String, admittedClosurePaths: Vector[String]): Consequence[Unit] =
+    controller: O.State, proof: Proof, originalCandidate: O.Snapshot,
+    admittedIndex: String, admittedClosurePaths: Vector[String]): Consequence[Unit] =
     if (proof != null && proof.snapshot != null && admittedIndex == proof.snapshot.tree && admittedClosurePaths == Vector.empty)
-      currentC(d, core, candidate, controller, proof)
+      currentC(d, core, candidate, controller, proof, originalCandidate)
     else for {
       planning <- _retained_planning_c(candidate, controller, proof)
       _ <- _check_c(_oid(admittedIndex) && admittedIndex != proof.snapshot.tree && admittedClosurePaths != null &&
@@ -105,10 +110,16 @@ private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
         admittedClosurePaths.forall(path => WorkspaceFilePath.parseC(path).toOption.exists(_.value == path)),
         "closure index and paths do not describe an admitted change")
       observed <- _retained_observation_c(d, core, proof, admittedIndex)
+      _ <- C.requireQualifiedFixturesC(candidate.payload, observed.git.dirty)
       oid <- GitObjectId.parseC(observed.snapshot.head)
       pending <- E.executeGitC(core, GitOperation.PendingPaths(oid)).flatMap(_.valueC)
       paths = pending.map(_.value)
-      _ <- _check_c(paths.sorted == (candidate.payload.changedPaths ++ admittedClosurePaths).distinct.sorted,
+      originalpaths <- candidate.payload.qualifiedStepBase match {
+        case None => Consequence.success(candidate.payload.changedPaths)
+        case Some(qualified) => _original_physical_delta_c(core, candidate.payload, proof, originalCandidate, qualified)
+          .map(_.map(_.path.value))
+      }
+      _ <- _check_c(paths.sorted == (originalpaths ++ admittedClosurePaths).distinct.sorted,
         "staged paths differ from the reviewed Step and its admitted closure changes")
       _ <- _compare_documents_c(core, planning, proof.documents)
       _ <- _working_c(d, core, observed, planning, proof, paths)
@@ -208,15 +219,39 @@ private[smworkflow] object GoalPhaseAdmissionResumeCandidate {
   } yield result
 
   private def _current_c(d: F.Declaration, core: ActionCall.Core, payload: GoalPhaseNativeCandidate.Payload,
-    observed: Observation, planning: Planning, proof: Proof): Consequence[Unit] = for {
+    observed: Observation, planning: Planning, proof: Proof, original: O.Snapshot): Consequence[Unit] = for {
+    _ <- C.requireQualifiedFixturesC(payload, observed.git.dirty)
     oid <- GitObjectId.parseC(observed.snapshot.head)
     pending <- E.executeGitC(core, GitOperation.PendingPaths(oid)).flatMap(_.valueC)
     diff <- E.executeGitC(core, GitOperation.PendingDiff(oid)).flatMap(_.valueC)
     paths = pending.map(_.value)
-    _ <- _check_c(paths == payload.changedPaths && !diff.isBinary && payload.diff.contains(diff.text) &&
-      !proof.documents.exists(doc => paths.contains(doc.path)), "staged Step paths or textual delta differ from the original candidate")
+    _ <- _check_c(!diff.isBinary && !proof.documents.exists(doc => paths.contains(doc.path)),
+      "staged Step paths or textual delta differ from the original candidate")
+    _ <- payload.qualifiedStepBase match {
+      case None => _check_c(paths == payload.changedPaths && payload.diff.contains(diff.text),
+        "staged Step paths or textual delta differ from the original candidate")
+      case Some(qualified) => for {
+        originaldelta <- _original_physical_delta_c(core, payload, proof, original, qualified)
+        currentdelta <- _tree_changes_c(core, observed.git.tree, observed.snapshot.tree)
+        _ <- _check_c(paths.sorted == currentdelta.map(_.path.value).sorted &&
+          originaldelta.sortBy(_.path.value) == currentdelta.sortBy(_.path.value),
+          "the current index does not preserve the original pending Step delta")
+      } yield ()
+    }
     _ <- _working_c(d, core, observed, planning, proof, paths)
   } yield ()
+
+  private def _original_physical_delta_c(core: ActionCall.Core, payload: GoalPhaseNativeCandidate.Payload,
+    proof: Proof, original: O.Snapshot, qualified: GoalPhaseProtectedHistoryReview.QualifiedStepBase):
+      Consequence[Vector[GitTreeChange]] = for {
+    _ <- _check_c(valid(proof, qualified.snapshot, original), "the exact original checked candidate is absent from the planning proof")
+    parent <- proof.continuation.lineage.find(_.identity == original.head).map(Consequence.success)
+      .getOrElse(_invalid("the original checkpoint tree is absent from the planning proof"))
+    delta <- _tree_changes_c(core, parent.tree, original.tree)
+    paths = delta.map(_.path.value)
+    _ <- _check_c(paths.nonEmpty && B.pathsOwned(paths, payload.selectedPaths) && qualified.disjointPaths(paths),
+      "the original pending delta crosses selected Step or qualified fixture paths")
+  } yield delta
 
   private def _working_c(d: F.Declaration, core: ActionCall.Core, observed: Observation, planning: Planning,
     proof: Proof, paths: Vector[String]): Consequence[Unit] = {

@@ -98,6 +98,17 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
           A.FollowupCheckpoint(bound, first, request, "result", Some(result)))))
       A.automaticReturnedDailyReissue(_after_followup_(second)) shouldBe true
       A.automaticReturnedDailyReissue(_after_followup_(daily)) shouldBe false
+      And("work with the prepaid route gets the same correction after an answer of the daily allowance or of the credit")
+      def _with_prepaid_(result: A.Outcome): A.Retained = {
+        val value = _retained_(result)
+        value.copy(value = value.value.copy(binding = bound.copy(verifiedFreePolicy = None, prepaidRouting = Some(true))))
+      }
+      A.automaticReturnedDailyReissue(_with_prepaid_(outcome)) shouldBe true
+      val credit = outcome.copy(receipt = outcome.receipt.map(value => value.copy(facts = io.circe.parser.parse(
+        value.facts.noSpaces.replace("openai-daily", "openai-prepaid-credit").replace("verified-daily-reservation", "provider-prepaid-balance"))
+        .fold(error => fail(error.message), identity))))
+      A.automaticReturnedDailyReissue(_with_prepaid_(credit)) shouldBe true
+      A.automaticReturnedDailyReissue(_retained_(credit)) shouldBe false
 
       When("the prior runtime saved a reissue after an active completion and a separate unresolved route")
       val earlier = Json.obj("route" -> "local-ollama".asJson, "attempt_id" -> "local-uncertain".asJson,

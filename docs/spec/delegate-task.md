@@ -105,9 +105,10 @@ The same requester checkpoint and ordinary Advance return the clarified
 destination input. Register that complete input through normal destination Start
 admission using the original authorization for the same request. The host binds
 the corrected input to the existing authority and records its normal selection.
-Before selected validation the destination requires its
-admitted fixed TestOnly program to select exactly that suite in the target
-checkout. Compile, FULL, lint and review remain selected as before. Repeated
+Before validation, the destination matches the selected suite to an allowed
+TestOnly program in the target checkout. The program can admit the suite
+through its fixed list or package grant. Already issued fixed bindings retain
+their original scope. Compile, FULL, lint and review remain selected as before. Repeated
 submission recollects the saved correction and the destination keeps its usual
 native Start identity.
 
@@ -435,7 +436,13 @@ resolution if the continued work fails.
 legacy or explicit artifact-delivery `dispatch-observed`, `result-received`, `return-observed`, `adopt` or `defer`
 observations. Dispatch does not certify acceptance. A received result must match
 the original owners, full input, exact destination Session, accepted conditions,
-actual checks and commit, and required publication target/source. Destination
+actual checks and commit, and required publication target/source. The destination
+clears earlier findings when all selected checks pass without a pending review,
+when a required review accepts, and when DeliveryAcceptance accepts every
+condition. A result already held at `ReturnReady` may still carry the failure text
+of a selected check that later passed; receipt accepts that text and refuses every
+other finding. A request that passed its assessment before this clearing existed may keep the
+finding of an answered decision, and its result is still refused. Destination
 `ReturnReady` differs from observed `Returned`; requester `ResultReceived`
 differs from `Adopted`. Exact duplicate observations preserve the current state;
 changed observations of an already recorded event are refused.
@@ -458,6 +465,50 @@ attribution, not proof that this service performed or accepted those effects.
 Actual artifact selection, reload and affected consumer checks remain with the
 normal host/artifact owner. Publication or transport success cannot stand in for
 their evidence.
+
+### Blocker reported while the requester waits
+
+When the destination cannot continue, it sends one report through the existing
+authorized chat route. The requester records it on its own Session with
+`observeDelegateTaskDelivery`, event `blocker-received`. The observation carries
+the destination Session retained at dispatch, the actual report's
+`sourceReference`, and a `result` with exactly these members:
+
+| Member | Meaning |
+| --- | --- |
+| `summary` | What stopped the delegated work |
+| `nextOwner` | The retained requester identity, the retained destination identity, or `Human` |
+| `requiredAction` | What the next owner must do |
+
+The requester stays at `AwaitResult`. Ordinary Advance and exact Start
+redelivery show the latest blocker, next owner and required action. The report
+is attributable information. It does not accept, return, adopt or cancel the
+request, and it does not change destination state, checks or repair counts.
+
+Different reports are retained in order, each with its own `sourceReference`.
+An exact duplicate changes nothing, and a changed duplicate is refused. A report
+is also refused when its owner is not one of the three above, a member is
+missing or unknown, the destination Session differs, the requester is not at
+`AwaitResult`, or the request was deferred. A later matching `result-received`
+or `completion-received` continues the same request.
+
+Publication does not establish qualification. If delivery acceptance fails
+after publication, the destination keeps its commit and publication and reports
+the blocker. New evidence uses
+[supplemental delivery evidence](#supplemental-delivery-evidence) on the same
+destination Session. A same-purpose path addition or an allowed repair needs no
+blocker report. Report a missing grant or an unresolved condition that needs a
+decision.
+
+`DelegateTaskBlockerSpec` covers these rules and the publication binding check.
+`NativeDelegateTaskTwoChatCliSpec` runs one request over two separate controlled
+hosts, repositories and Components with the packaged Component, from a refused
+handoff to one adoption. It includes recovery of an incomplete handoff from the
+retained request and a notification-only wait in which the requester makes no
+call until the reply arrives. Its Human choices, chat messages, sharing denial
+and semantic judgments are specification-owned. It shows how the runtime
+continues after those caller decisions; it does not establish client turn
+handling, an actual transport denial or a real cross-chat delivery.
 
 `DelegateTaskWorkflowSpec` authors executable coverage of this ordinary route,
 actual fixture compile/focused checks/commit/publication, redelivery, no-change,
@@ -702,6 +753,11 @@ SBT test ceilings are conservative capture upper bounds: CNCF may admit stricter
 host limits, and the description does not assert the exact limits of a future run.
 The old native process result and raw captures remain unknown when unavailable.
 
+The description of a managed check does not need the resolved
+`textus.subsystem.process-execution.plan` parameter: the check keeps its own
+execution record, and an absent plan is shown as null. A captured artifact still
+needs that plan.
+
 `recoverDelegateTaskValidation` accepts an exact described target and a closed
 historical proof through the independently provisioned host evidence boundary.
 The proof references both a terminal event and completed caller invocation; its
@@ -853,3 +909,13 @@ The Lake owner must perform its own current-target description, independent Huma
 A destination owner can describe a materialized independent Review `decision-needed` Human frontier with `describeDelegateTaskReviewContinuation`. The description carries a compact typed target identifying the component owner, Session, frontier revision and original issued Review and result reference. Candidate, validation receipts, original issued work and completion remain in native storage. The native operation resolves and verifies those records and their full context; the caller’s target is not authority. Description does not progress the Session. The owner prepares independent Human evidence with `review-continuation`, naming that exact description, either `ReevaluateReview` or `Defer`, and attributable clarification references. `resumeDelegateTaskReviewContinuation` admits only the independently observed matching direction. Defer leaves the frontier unchanged.
 
 Reevaluation retains the original Review and its result, the input, historical checks and repair counts. It appends a Review checkpoint with the original result, Human direction and clarification references. A separate ordinary Advance observes current source and reconstructs the candidate and checks when the retained candidate no longer applies, before issuing a fresh independent Review. The successor Review work contains the retained original completion and Human clarification plus an `originalWork` reference. The reviewer reads the exact original Review work and issued context through `WorkflowRetainedWorkService.readWorkflowRetainedWork`, using the public form of that reference. The new Review may accept or request same-purpose repair under the existing policy. This operation neither overrides the original verdict nor commits, publishes, or performs a consumer owner's Session work. Exact repeated admission collects the retained direction.
+
+## Lost checkpoint of a delegated request
+
+When the latest saved checkpoint of a requester or destination cannot be decoded,
+ordinary Advance continues from the last readable one. A destination adopts a
+commit that Git already shows and returns it once. A requester that lost a
+received result waits for it again, and its adoption stays a separate step. If a
+selected commit is not visible in Git, or a check or work may have started, Advance
+stops and names the owner. See
+[Session reconstruction](session-reconstruction.md#other-workflow-families).

@@ -19,8 +19,9 @@ import GoalTaskNativeRun as N
 
 /** Explicit supplemental validation for an actual completed legacy Assess batch.
   * The normal native checkpoint owns persistence; ordinary Advance owns checks.
-  * @since Nov.  7, 2026
-  * @version Nov. 29, 2026
+  * @since   Nov.  7, 2026
+  *  version Nov. 29, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object GoalTaskValidationContinuation {
   val purpose = "goal-task-validation-continuation"
@@ -77,7 +78,8 @@ private[smworkflow] object GoalTaskValidationContinuation {
       s.selected.map(_.identity).distinct == s.selected.map(_.identity) &&
       s.selected.zipWithIndex.forall((c, i) => c.ordinal == i + 1 && c.dependency.isEmpty) &&
       s.selected.zip(s.receipts).forall((c, r) => c.identity == r.identity &&
-        RepositorySyncNativeMergeValidation.productSuccessful(r, c.kind)) &&
+        RepositorySyncNativeMergeValidation.productSuccessful(r, c.kind) &&
+        c.testOnlySuites.forall(suites => r.sbt.exists(suites.matches))) &&
       missing(payload).nonEmpty &&
       (s.selected ++ missing(payload)).map(_.identity).distinct.size == (s.selected ++ missing(payload)).size
   }
@@ -93,6 +95,9 @@ private[smworkflow] object GoalTaskValidationContinuation {
   } yield target
 
   def decodeTarget(value: Json): Either[String, Target] = _decode_target(value)
+
+  /** Later work units of the same Task append their workers without a new repair generation. */
+  private def _finished(state: StandaloneFixExecution.State): Int = state.finishedUnits.fold(0)(_.size)
 
   private def _retained(payload: Payload, owner: String, session: String, revision: Long,
     effectiveinput: Option[StandaloneFixExecution.Input] = None): Either[String, Vector[(Direction, Target)]] =
@@ -113,7 +118,7 @@ private[smworkflow] object GoalTaskValidationContinuation {
             state.repairControl.restoration == original.repairControl.restoration &&
             (state.generation - original.generation == state.automaticCount.toLong - original.automaticCount.toLong) &&
             (state.ordinaryCount.toLong - original.ordinaryCount.toLong <= state.generation - original.generation) &&
-            (if (state.generation == original.generation)
+            (if (state.generation == original.generation && _finished(state) == _finished(original))
               state.automaticCount == original.automaticCount && state.ordinaryCount == original.ordinaryCount &&
               payload.implementationWorker == target.business.implementationWorker &&
               payload.implementationWorkers == target.business.implementationWorkers
@@ -304,8 +309,7 @@ private[smworkflow] object GoalTaskValidationContinuation {
   * candidate-refresh path; it never becomes successful validation evidence.
   * Uses the existing bounded checkpoint and validation-continuation evidence;
   * historical supplemental GoalTask targets keep their original decoder.
-  * @since   Nov.  8, 2026
-  * @version Nov. 18, 2026
+  * Written on Nov. 8, 2026. The file header above records later versions.
   */
 private[smworkflow] object BoundedSelectedValidationContinuation {
   import StandaloneFixExecution as S

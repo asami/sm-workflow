@@ -24,7 +24,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Native completion consumes the typed result and owns its state, scope,
   * participant and update boundary. Public callers supply no control envelope.
   * @since   Oct.  9, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowResultInput {
@@ -71,7 +72,7 @@ private[smworkflow] object NativeWorkflowResultInput {
   private final case class SelectedValue(resolve: (ResourceReference => Consequence[String]) => Consequence[Value])
   private final case class Submission(session: String, value: SelectedValue,
     reference: Option[ContextReference], facts: Vector[ContextReference], evidence: ExecutionEvidence,
-    issuedContext: Option[Json] = None)
+    issuedContext: Option[Json] = None, partialWork: Option[ContextReference] = None)
   private final case class Assigned(handle: WorkflowHandle, request: ContinuationRequest[?], issuedContext: Option[Json] = None)
   private final case class Target(operation: StateMachineOperationIdentity,
     readC: Request => Consequence[SelectedValue],
@@ -139,10 +140,20 @@ private[smworkflow] object NativeWorkflowResultInput {
         source <- json.hcursor.get[String]("source").fold(e => _invalid(e.message), Consequence.success)
         revision <- json.hcursor.get[Long]("revision").fold(e => _invalid(e.message), Consequence.success)
         state <- json.hcursor.get[Json]("state").fold(e => _invalid(e.message), Consequence.success)
-        _ <- if (!record.getString("outcome").exists(Set("declined", "blocked")) ||
+        _ <- if (!record.getString("outcome").exists(Set("declined", "blocked", GoalPhasePartialWork.outcome)) ||
             (state.hcursor.get[String]("schema").contains("sm-workflow.caller-dispatch.v1") &&
               state.hcursor.get[String]("status").contains("RETURNED"))) Consequence.unit
-          else _invalid("provider decline or block requires a returned caller dispatch observation")
+          else _invalid("Partial, declined or blocked work requires a returned caller dispatch observation when supplied")
+        _ <- if (!record.getString("outcome").contains(GoalPhasePartialWork.outcome)) Consequence.unit
+          else for {
+            returned <- state.hcursor.get[Json]("semanticResult").fold(e => _invalid(e.message), Consequence.success)
+            supplied <- record.toJsonStringC.flatMap(text =>
+              io.circe.parser.parse(text).fold(e => _invalid(e.message), Consequence.success))
+            observed <- GoalPhaseNativeMetadata.normalizePublicJson(returned).fold(_invalid(_), Consequence.success)
+            actual <- GoalPhaseNativeMetadata.normalizePublicJson(supplied).fold(_invalid(_), Consequence.success)
+            _ <- if (observed == actual) Consequence.unit
+              else _invalid("Partial result differs from the worker's retained caller return")
+          } yield ()
         session <- state.hcursor.downField("request").get[String]("session_id").toOption
           .orElse(state.hcursor.downField("request").get[String]("sessionId").toOption)
           .map(Consequence.success).getOrElse(_invalid("caller route observation has no session"))
@@ -164,9 +175,11 @@ private[smworkflow] object NativeWorkflowResultInput {
     _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
     _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
     followup <- GoalPhaseReviewFollowup.fromResultC(record)
+    advisory <- GoalPhaseNativeWork.AdvisorySelection.fromResultC(record)
     value <- NativeWorkflowOperationInput.valueC[V.GoalPhaseWorkResult](request, "result")
     result <- goalReviewResultC(value, followup)
-  } yield result.copy(callerRouteObservation = caller)
+    partial <- GoalPhasePartialWork.publicResultC(record, result)
+  } yield partial.copy(callerRouteObservation = caller, advisorySelection = advisory)
 
   private[admission] def goalReviewResultC(value: V.GoalPhaseWorkResult,
     followup: Option[GoalPhaseReviewFollowup.Request]): Consequence[GoalPhaseNativeWork.Result] = for {
@@ -300,7 +313,11 @@ private[smworkflow] object NativeWorkflowResultInput {
           case None => Consequence.success(Option.empty[Json])
           case Some(_) => NativeWorkflowOperationInput.recordC(request, "issuedWorkContext").flatMap(_context_json_c).map(Some(_))
         } else Consequence.success(Option.empty[Json])
-    } yield BoundAction(request, Submission(session, value, reference.map(_reference), facts.map(_reference), evidence, issued),
+      partialwork <- if (target.operation == GoalPhaseNativeRun.completionOperation)
+        NativeWorkflowOperationInput.optionalValueC[V.WorkflowArtifactReference](request, "partialWorkReference")
+          .map(_.map(_reference))
+        else Consequence.success(Option.empty[ContextReference])
+    } yield BoundAction(request, Submission(session, value, reference.map(_reference), facts.map(_reference), evidence, issued, partialwork),
       original, creation, configuration, instances, continuations, definition, target)
   }
 
@@ -329,6 +346,14 @@ private[smworkflow] object NativeWorkflowResultInput {
           _admit_task_context_c(storage, current, assigned, submission, context) else if (target.operation == DelegateTaskNativeRun.completionOperation)
           _admit_delegate_context_c(storage, current, assigned, submission, context) else Consequence.unit
         value <- submission.value.resolve(reference => WorkflowArtifactBudget.readTextC(core, reference, Some(StandardCharsets.UTF_8)))
+        _ <- value match {
+          case result: GoalPhaseNativeWork.Result if result.outcome == GoalPhasePartialWork.outcome =>
+            val actual = ContextReference(assigned.request.continuationId.value, assigned.request.expectedRevision.value)
+            if (submission.partialWork.contains(actual)) Consequence.unit
+            else _invalid("Partial result requires the exact current issued WorkOrder and expected revision")
+          case _ if submission.partialWork.nonEmpty => _invalid("partialWorkReference belongs only to a partial result")
+          case _ => Consequence.unit
+        }
         submitted <- _result_c(assigned, submission, value)
         operation <- original match {
           case receiver: Receiver => receiver.createResultOperationRequestC(BoundAction.this.request, submitted)

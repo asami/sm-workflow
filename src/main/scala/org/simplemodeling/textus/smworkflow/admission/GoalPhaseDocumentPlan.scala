@@ -7,7 +7,8 @@ import GoalPhaseOrderedProgression as O
 
 /** Explicit document data only; source selection and execution belong to the host.
   * @since   Oct. 17, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseDocumentPlan {
@@ -21,8 +22,11 @@ private[smworkflow] object GoalPhaseDocumentPlan {
   private val _selected_open = "```sm-workflow-plan"
   private val _fence_open = " {0,3}(`{3,}|~{3,})(.*)".r
   private val _item = "- \\[([ xX])\\] ([A-Za-z0-9][A-Za-z0-9_.-]{0,127}):[ \\t]*(.*)".r
+  private val _acceptance_header = Vector("ID", "Acceptance condition", "Status")
+  private val _table_separator = ":?-+:?".r
 
-  def decodeC(phaseDocument: String, checklistDocument: String): Consequence[Imported] = {
+  def decodeC(phaseDocument: String, checklistDocument: String,
+    allowEmptySteps: Boolean = false): Consequence[Imported] = {
     val decoded = for {
       _ <- _require(phaseDocument != null && checklistDocument != null, "Phase or checklist document is null")
       block <- _selected_block(phaseDocument)
@@ -30,7 +34,7 @@ private[smworkflow] object GoalPhaseDocumentPlan {
       schema <- envelope("schemaVersion").get.as[String].left.map(_ => "schemaVersion must be a string")
       _ <- _require(schema == _schema, "unsupported schemaVersion")
       plan <- envelope("plan").get.as[O.Plan].left.map(_ => "plan does not decode as an ordered Phase Plan")
-      _ <- _require(O.validatePlanC(plan).isSuccess,
+      _ <- _require(O.validatePlanC(plan, allowEmptySteps).isSuccess,
         "plan violates ordered Phase Step/dependency, acceptance or work classification constraints")
       bindings <- _bindings(envelope("bindings").get)
       items <- _checklist(checklistDocument)
@@ -50,6 +54,14 @@ private[smworkflow] object GoalPhaseDocumentPlan {
     else _selected_blocks(document).flatMap(blocks =>
       _require(blocks.size <= 1, "duplicate top-level sm-workflow-plan blocks").map(_ => blocks.nonEmpty))
       .fold(Consequence.configurationInvalid(_), Consequence.success)
+
+  /** True when a document edit leaves the selected Plan block, or its absence, as it was. */
+  private[admission] def selectedPlanUnchanged(before: String, after: String): Boolean =
+    (_selected_blocks(before), _selected_blocks(after)) match {
+      case (Right(oldblocks), Right(newblocks)) =>
+        oldblocks.size <= 1 && oldblocks.map(_.text) == newblocks.map(_.text)
+      case _ => false
+    }
 
   /** Match a persisted document transition without granting authority over surrounding prose. */
   private[admission] def matchesRevisionC(before: String, after: String, previous: O.Plan, revised: O.Plan,
@@ -151,13 +163,27 @@ private[smworkflow] object GoalPhaseDocumentPlan {
       current.foreach(items += _)
       current = None
     }
-    for (line <- document.split("\\r?\\n", -1)) {
+    val lines = document.split("\\r?\\n", -1).iterator.buffered
+    while (lines.hasNext) {
+      val line = lines.next()
       fence match {
         case Some(value) => if (_fence_close(line, value)) fence = None
         case None => _opening(line) match {
           case Some(value) =>
             _finish_()
             fence = Some(value)
+          case None if line.startsWith("|") && _table_cells(line) == _acceptance_header =>
+            _finish_()
+            if (!lines.hasNext || !lines.head.startsWith("|") || !_valid_table_separator(lines.next()))
+              return Left("acceptance table requires a three-column Markdown separator")
+            while (lines.hasNext && lines.head.startsWith("|")) {
+              _table_cells(lines.next()) match {
+                case Vector(identity, acceptance, status)
+                    if _identity(identity) && acceptance.nonEmpty && Set("TODO", "DONE")(status) =>
+                  items += Item(identity, acceptance, status == "DONE")
+                case _ => return Left("acceptance table row requires a stable ID, acceptance text and TODO or DONE status")
+              }
+            }
           case None => line match {
             case _item(mark, identity, text) =>
               _finish_()
@@ -173,6 +199,29 @@ private[smworkflow] object GoalPhaseDocumentPlan {
     _finish_()
     val result = items.result()
     _require(result.map(_.identity).distinct.size == result.size, "checklist contains repeated stable item IDs").map(_ => result)
+  }
+
+  private def _valid_table_separator(line: String): Boolean = {
+    val cells = _table_cells(line)
+    cells.size == _acceptance_header.size && cells.forall(_table_separator.matches)
+  }
+
+  /** Only an unescaped pipe separates cells. Preserve the original Markdown in each cell. */
+  private def _table_cells(line: String): Vector[String] = {
+    val cells = Vector.newBuilder[String]
+    var start = 1
+    var escaped = false
+    for (index <- 1 until line.length) {
+      val character = line(index)
+      if (character == '|' && !escaped) {
+        cells += line.substring(start, index).trim
+        start = index + 1
+      }
+      escaped = character == '\\' && !escaped
+    }
+    if (start < line.length && line.substring(start).trim.nonEmpty)
+      cells += line.substring(start).trim
+    cells.result()
   }
 
   private def _bind(plan: O.Plan, bindings: Vector[Binding], items: Vector[Item]): Either[String, Imported] = {

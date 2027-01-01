@@ -17,7 +17,7 @@ import RepositorySyncNativeMergeValidation as V
   * These do not assert installed delivery or execution of a real SBT process.
   * @since   Oct. 26, 2026
   *  version Nov.  6, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 30, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -52,6 +52,89 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
     take(S.completedC(work, result, ContextReference("actual-semantic-result", "1")))
   }
   private def passed(s: S.State) = checks.foldLeft(s)((state, check) => observe(state, receipt(check)))
+
+  "Standalone source references" should {
+    "admit only an explicit current workspace file whose bytes belong to the candidate tree" in {
+      val root = java.nio.file.Path.of("/fixture/repository")
+      val head = "a" * 40
+      def ref(path: java.nio.file.Path, revision: String = head) = ContextReference(path.toUri.toString, revision)
+      def selected(reference: ContextReference) = BoundedWorkIncludedAi.standaloneSourcePath(root.toString,
+        root.toString, Some(head), reference)
+      val source = root.resolve("src/main/scala/Example.scala")
+      val path = "src/main/scala/Example.scala"
+      selected(ref(source)) shouldBe Some(path)
+      selected(ref(source, "b" * 40)) shouldBe None
+      selected(ref(root.resolve("../foreign.scala").normalize)) shouldBe None
+      selected(ref(root.resolve(".git/config"))) shouldBe None
+      val bytes = "candidate contents"
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector(path -> bytes)) shouldBe true
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector.empty) shouldBe false
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector(path -> "other contents")) shouldBe false
+    }
+  }
+
+  "Included standalone repair context and response" should {
+    "include the admitted clean candidate source and refuse missing or oversized material" in {
+      val path = "src/main/scala/Example.scala"
+      val source = "object Example { val value = 1 }\n"
+      val complete = BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector(path -> source), 10000)
+      complete.files shouldBe Some(Vector(path -> source))
+      BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector.empty, 10000).files shouldBe None
+      BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector("other.scala" -> source), 10000).files shouldBe None
+      val oversized = BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector(path -> source), 2)
+      oversized.files shouldBe None
+      oversized.minimumBytes.get should be > 2L
+    }
+
+    "retain changed candidate assembly and require the full advertised completed response" in {
+      import org.goldenport.cncf.processexecution.GitBlobContent
+      val path = "Example.scala"
+      val source = "object Example { val value = 1 }\n"
+      val diff = s"diff --git a/$path b/$path\nindex 1234..aaaa 100644\n--- a/$path\n+++ b/$path\n" +
+        "@@ -1 +1 @@\n-object Example { val value = 0 }\n+" + source
+      val blob = GitBlobContent(source.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector, Some(source))
+      val material = take(GoalPhaseNativeReviewPackage.assembleMeasuredC(Vector(path), diff, 10000,
+        _ => Consequence.success(Vector(Some(("100644", "a" * 40, blob)))), Vector(path)))
+      material.files.get.toMap.apply(path) shouldBe source
+      val schema = io.circe.parser.parse(take(BoundedWorkIncludedAi.repairSchema.toJsonStringC)).toOption.get
+      schema.hcursor.get[Vector[String]]("required").toOption.get.toSet shouldBe
+        Set("outcome", "summary", "findings", "conditions", "unresolvedQuestions", "path", "replacement")
+      val reply = io.circe.Json.obj("outcome" -> "completed".asJson, "summary" -> "proposed".asJson,
+        "findings" -> Vector.empty[String].asJson,
+        "conditions" -> Vector(S.Condition("behavior", true, "addressed from source")).asJson,
+        "unresolvedQuestions" -> Vector.empty[String].asJson, "path" -> path.asJson,
+        "replacement" -> "object Example { val value = 2 }\n".asJson)
+      val files = Map(path -> source)
+      BoundedWorkIncludedAi.decodeRepair(reply, files) shouldBe true
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.remove("conditions")), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("extra", true.asJson)), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("path", "foreign.scala".asJson)), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("replacement", source.asJson)), files) shouldBe false
+    }
+  }
+
+  "The adopted check selection" should {
+    "stay focused or full through repair and revalidation" in {
+      val full = GoalPhaseNativeValidation.Check("full", 3, T.Kind.Test)
+      Vector(checks, checks.dropRight(1) :+ full).foreach { selection =>
+        Given("a request that adopted " + selection.map(_.identity).mkString(", "))
+        val request = input.copy(checks = selection.map(_.identity))
+        val state = take(S.candidateC(take(S.startC(request, "human", selection)), candidate))
+        When("the first check fails and the repaired candidate is captured")
+        val failed = observe(state, receipt(selection.head, false, "[error] retained failure"))
+        val repairedstate = take(S.completedC(S.Work("selection-session", "3", "Repair", failed),
+          S.Result("completed", "Corrected only the selected behavior", Vector.empty,
+            Vector(S.Condition("behavior", true, "Selected boundary condition addressed")), Vector.empty),
+          ContextReference("selection-repair", "1")))
+        val revalidated = take(S.candidateC(repairedstate, candidate.copy(tree = "c" * 40)))
+        Then("the same checks are required again and no other check replaces them")
+        revalidated.selected shouldBe selection
+        revalidated.input.checks shouldBe selection.map(_.identity)
+        revalidated.receipts shouldBe empty
+        S.startC(request, "human", selection.dropRight(1)).isSuccess shouldBe false
+      }
+    }
+  }
 
   "Repair trend from failed ScalaTest executions" should {
     "compare attributed assertion sites and keep an unclassified check failure unknown" in {
@@ -91,6 +174,126 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
         state.stage shouldBe "Human"
         state.message should include(reason)
       }
+    }
+  }
+
+  "Standalone compatibility review" should {
+    "require a clean committed candidate and independent review after the exact positive TestOnly" in {
+      Given("a retained Compile proof and an exact successor TestOnly requirement")
+      val suite = T.TestOnlySuites(Vector("example.BehaviorSpec"))
+      val test = checks.last.copy(identity = "test-only", testOnlySuites = Some(suite))
+      val selection = Vector(test)
+      val committed = candidate.copy(paths = Vector.empty, diff = "")
+      val binding = S.CompatibilityReview(committed.head, committed.tree,
+        Vector(S.CompatibilityCheck(test.identity, test.workspaceIdentity, None, suite.classes)))
+      val request = input.copy(kind = S.compatibilityReviewKind, checks = Vector(test.identity),
+        reviewRequired = true, scalaLint = "off", compatibilityReview = Some(binding))
+      def _started_ = take(S.startC(request, "human", selection))
+
+      When("Start or candidate admission observes a changed check or committed source")
+      val otherworkspace = test.copy(managedWorkspace = Some("another-workspace"))
+      val othersuite = test.copy(testOnlySuites = Some(T.TestOnlySuites(Vector("example.OtherSpec"))))
+      val otherhead = committed.copy(head = "c" * 40)
+      val othertree = committed.copy(tree = "d" * 40)
+
+      Then("only the exact declared check and clean successor can proceed")
+      S.startC(request.copy(reviewRequired = false), "human", selection).isSuccess shouldBe false
+      S.startC(request.copy(compatibilityReview = None), "human", selection).isSuccess shouldBe false
+      S.startC(request.copy(checks = Vector(checks.head.identity)), "human", Vector(checks.head)).isSuccess shouldBe false
+      S.startC(request, "human", Vector(otherworkspace)).isSuccess shouldBe false
+      S.startC(request, "human", Vector(othersuite)).isSuccess shouldBe false
+      S.candidateC(_started_, candidate).isSuccess shouldBe false
+      S.candidateC(_started_, otherhead).isSuccess shouldBe false
+      S.candidateC(_started_, othertree).isSuccess shouldBe false
+
+      When("the selected TestOnly succeeds and the independent reviewer evaluates the required condition")
+      val initial = take(S.candidateC(_started_, committed))
+      val reviewed = observe(initial, receipt(test))
+      val work = S.Work("compatibility-review-fixture", "2", "Review", reviewed)
+      val result = S.Result("accept", "The original protected result applies to the successor", Vector.empty,
+        Vector(S.Condition("behavior", true, "Observed on the selected committed successor")), Vector.empty)
+      val reference = ContextReference("compatibility-review-fixture-result", "1")
+      val accepted = take(S.completedC(work, result, reference))
+
+      Then("validation only opens review, and the accepted review records the exact candidate and result")
+      reviewed.stage shouldBe "Review"
+      reviewed.selected shouldBe selection
+      accepted.stage shouldBe "Accepted"
+      accepted.priorReviewCandidate shouldBe Some(committed)
+      accepted.reviewReference shouldBe Some(reference)
+      accepted.commit shouldBe None
+
+      When("the independent review instead returns a concrete change request")
+      val repair = take(S.completedC(work, result.copy(outcome = "repair", findings = Vector("The fixture contract still differs")),
+        reference))
+      Then("the finding remains available to the Human with no source repair allocation")
+      repair.stage shouldBe "Human"
+      repair.findings shouldBe Vector("The fixture contract still differs")
+      repair.automaticCount shouldBe initial.automaticCount
+      repair.ordinaryCount shouldBe initial.ordinaryCount
+
+      When("the selected run fails, has zero tests, or lacks a complete result")
+      val failed = receipt(test, false, "[error] Fixture check failed")
+      val zero = receipt(test, false).copy(exitCode = Some(0), sbt = Some(T.Facts(test.kind,
+        T.Outcome.Unverified, None, Some("ZeroTests"))))
+      val incomplete = receipt(test, false).copy(sbt = Some(T.Facts(test.kind, T.Outcome.Incomplete, None, None)))
+
+      Then("each receipt is retained without issuing source repair or independent review")
+      Vector(failed -> "Human", zero -> "Human", incomplete -> "Wait").foreach { case (observed, stage) =>
+        val stopped = observe(initial, observed)
+        stopped.stage shouldBe stage
+        stopped.receipts shouldBe Vector(observed)
+        stopped.candidate shouldBe Some(committed)
+        stopped.automaticCount shouldBe initial.automaticCount
+        stopped.ordinaryCount shouldBe initial.ordinaryCount
+      }
+    }
+
+    "retain the selected Compile before TestOnly and stop a failed Compile for Human direction" in {
+      Given("a clean committed compatibility candidate requiring Compile and an exact test suite")
+      val compile = checks.head
+      val test = checks.last.copy(identity = "test-only",
+        testOnlySuites = Some(T.TestOnlySuites(Vector("example.BehaviorSpec"))))
+      val selection = Vector(compile, test)
+      val committed = candidate.copy(paths = Vector.empty, diff = "")
+      val binding = S.CompatibilityReview(committed.head, committed.tree, selection.map(check =>
+        S.CompatibilityCheck(check.identity, check.workspaceIdentity, None, check.testOnlySuites.toVector.flatMap(_.classes))))
+      val request = input.copy(kind = S.compatibilityReviewKind, checks = selection.map(_.identity),
+        reviewRequired = true, scalaLint = "off", compatibilityReview = Some(binding))
+      val initial = take(S.candidateC(take(S.startC(request, "human", selection)), committed))
+      S.startC(request.copy(checks = request.checks.reverse), "human", selection.reverse).isSuccess shouldBe false
+
+      When("Compile passes and the retained intent advances to the exact TestOnly")
+      val compilation = receipt(compile)
+      val compiled = observe(initial, compilation)
+      val intent = take(S.intentC(compiled))
+      val selectedtest = receipt(test)
+      val review = observe(compiled, selectedtest)
+
+      Then("it keeps Compile, admits only the selected following TestOnly, and opens independent review")
+      compiled.stage shouldBe "Validate"
+      compiled.receipts shouldBe Vector(compilation)
+      intent.pendingCheck shouldBe Some(test.identity)
+      S.observedC(intent, compilation).isSuccess shouldBe false
+      val othertest = selectedtest.copy(sbt = selectedtest.sbt.map(_.copy(
+        selection = Some(T.Selection(Vector("example.OtherSpec"), 1, 3L)))))
+      S.observedC(intent, othertest).isSuccess shouldBe false
+      review.stage shouldBe "Review"
+      review.receipts shouldBe Vector(compilation, selectedtest)
+      review.candidate shouldBe Some(committed)
+
+      When("the selected Compile returns a terminal failure instead")
+      val failure = receipt(compile, false, "[error] Incompatible source")
+      val stopped = observe(initial, failure)
+
+      Then("it retains the failed Compile without issuing TestOnly, repair, or review")
+      stopped.stage shouldBe "Human"
+      stopped.message should include ("compile")
+      stopped.receipts shouldBe Vector(failure)
+      stopped.pendingCheck shouldBe None
+      stopped.candidate shouldBe Some(committed)
+      stopped.automaticCount shouldBe initial.automaticCount
+      stopped.ordinaryCount shouldBe initial.ordinaryCount
     }
   }
 

@@ -58,7 +58,8 @@ private[smworkflow] object EstimatedValidationExecution {
     * the owning workflow can retain it without manufacturing a check success.
     */
   def estimateC(core: ActionCall.Core, ordinal: Int, sourceRevision: String, reason: String,
-    compilation: Compilation, managedWorkspace: Option[String] = None): Consequence[Prepared] = for {
+    compilation: Compilation, managedWorkspace: Option[String] = None,
+    testOnlySuites: Option[WorkflowSbtValidation.TestOnlySuites] = None): Consequence[Prepared] = for {
         elapsed <- compilation.managed match {
           case Some(reference) if compilation.ordinal == ordinal && compilation.workspace == managedWorkspace &&
               compilation.sourceTree == sourceRevision && reference.intent.ownerContext.candidateTree.value == sourceRevision &&
@@ -70,7 +71,8 @@ private[smworkflow] object EstimatedValidationExecution {
           case None => compilationC(compilation, ordinal, sourceRevision, managedWorkspace).map(_.processResult.elapsedMillis)
         }
         workspace <- WorkspaceId.parseC(managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal))
-        classes <- SbtValidationEstimate.selectedTestClassesC(core.executionContext, SbtTarget(workspace))
+        classes <- SbtValidationEstimate.selectedTestClassesC(core.executionContext,
+          SbtTarget(workspace, suiteClasses = testOnlySuites.map(_.classes)))
         path <- WorkspaceFilePath.parseC("target/sm-workflow/validation-inventory.json")
         captured <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), path)
         raw <- captured.text.map(Consequence.success).getOrElse(invalid("TestCompile produced no canonical leaf inventory"))

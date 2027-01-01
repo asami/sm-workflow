@@ -177,6 +177,9 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
     issued.getOrElse(fail("Expected an actual retained review"))
   }
 
+  private def _wire(request: AiRecordRequest): io.circe.HCursor =
+    parse(request.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+
   private def _review_kind(request: AiRecordRequest): Option[String] =
     request.prompt.linesIterator.toVector.lastOption.flatMap(parse(_).toOption)
       .flatMap(_.hcursor.get[String]("kind").toOption)
@@ -204,13 +207,19 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
           def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-            calls :+= req
+            val wire = _wire(req)
+            calls :+= req.copy(prompt = take(req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+              .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get()))
+            val id = wire.get[String]("id").toOption.get
             if (mode == ProviderResult.Uncertain) Consequence.operationInvalid("Fixture cannot establish the final provider response")
             else {
-              val response = "resp_fixture_" + req.metadata("ai.task.id").split(":").last
-              val metadata = req.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+              val response = "resp_fixture_" + id.split(":").last
+              val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
+                "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
                 "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8",
-                "ai.usage.output_tokens" -> "13", "openai.response_id" -> response)
+                "ai.usage.output_tokens" -> "13", "openai.response_id" -> response) ++
+                wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _) ++
+                wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
               val result = Record.dataAuto("outcome" -> "accept", "summary" -> "Fixture review accepts the candidate",
                 "findings" -> Vector.empty[String])
               val report = Record.dataAuto("dispositions" -> Vector(Record.dataAuto("issueIdentity" -> _unknown_issue,
@@ -252,15 +261,17 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
           calls shouldBe empty
           val continued = _advance_c(owner, component, actor, session, Some(resource))
 
-          Then("the provider receives the exact original independent request once and the old native history stays intact")
+          Then("the provider receives the exact original independent request, once more when its result is unknown, and the old native history stays intact")
           val review_calls = calls.filter(request => _review_kind(request).contains("ReviewStep"))
-          review_calls.size shouldBe 1
-          review_calls.head.metadata("ai.task.input-reference") shouldBe resource
-          review_calls.head.metadata("ai.task.continuation") shouldBe target.identity
-          review_calls.head.metadata("ai.task.contract") shouldBe "textus-ai.bounded-included-task.v1"
-          review_calls.head.requirement.provider shouldBe Some("openai")
+          val sends = if (mode == ProviderResult.Uncertain) 2 else 1
+          review_calls.size shouldBe sends
+          review_calls.map(_.prompt).distinct.size shouldBe 1
+          review_calls.flatMap(_wire(_).get[String]("id").toOption).distinct.size shouldBe sends
+          review_calls.head.prompt should include (resource)
+          _wire(review_calls.head).get[String]("workIdentity") shouldBe Right(target.identity)
+          review_calls.head.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
           val observed = read_outcome()
-          observed.getString("attemptIdentity") shouldBe Some(review_calls.head.metadata("ai.task.id"))
+          observed.getString("attemptIdentity") shouldBe _wire(review_calls.head).get[String]("id").toOption
           observed.getRecord("resultReference").flatMap(_.getString("revision")) shouldBe Some("1")
           if (mode == ProviderResult.Uncertain) {
             observed.getString("status") shouldBe Some("uncertain")
@@ -317,7 +328,7 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
             }
           }
           take(read_outcome().toJsonStringC) shouldBe take(observed.toJsonStringC)
-          calls.count(request => _review_kind(request).contains("ReviewStep")) shouldBe 1
+          calls.count(request => _review_kind(request).contains("ReviewStep")) shouldBe sends
         }
       }
     }

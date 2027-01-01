@@ -4,6 +4,7 @@ import domain.statemachine.candidateadmission.CandidateAdmissionProducerComponen
 import domain.statemachine.candidateadmission.{CandidateAdmissionProducerAbi as Producer}
 import domain.statemachine.providedapi.RepositorySyncWorkflowStateMachineProvidedApi3
 import domain.statemachine.workflow.RepositorySyncWorkflowStateMachineWorkflow3
+import WorkflowStructuralJsonCodecs.stateMachineWorkflowDescriptorEncoder
 import io.circe.{Encoder, Json}
 import io.circe.generic.auto.*
 import io.circe.generic.semiauto.deriveEncoder

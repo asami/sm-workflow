@@ -9,7 +9,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 
 /** Read-only current selected-window context owned by the ordered controller.
   * @since   Oct. 18, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairProgress {
@@ -23,6 +24,7 @@ private[smworkflow] object GoalPhaseRepairProgress {
         current.plan == after.plan && current.base == after.base && current.completed == after.completed &&
         current.cursor == after.cursor && current.generation >= after.generation &&
         current.plan.steps.lift(current.cursor).exists(_.identity == direction.target.step) &&
+        current.ownerFindingEvidence.take(after.ownerFindingEvidence.size) == after.ownerFindingEvidence &&
         historical(snapshot(after), snapshot(current))
   }
 
@@ -40,6 +42,7 @@ private[smworkflow] object GoalPhaseRepairProgress {
       val target = direction.target
       val same = GoalPhaseCandidateRecovery.controllerSnapshot(expected) == GoalPhaseCandidateRecovery.controllerSnapshot(after) &&
         expected.repairControl == after.repairControl && expected.repairObservations == after.repairObservations &&
+        expected.ownerFindingEvidence == after.ownerFindingEvidence &&
         GoalPhaseDependencySourceRevision.directionValid(direction) && from.identity == next.identity &&
         from.identity.value == target.sessionId && next.revision.value > from.revision.value &&
         next.history.take(from.history.size) == from.history &&

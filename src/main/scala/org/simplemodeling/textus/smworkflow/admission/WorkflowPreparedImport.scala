@@ -15,7 +15,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Derived importer retention uses CommonEvidence's collection, File UoW and
   * confirmed storage observation. Attribution never authenticates imported facts.
   * @since   Nov.  9, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object WorkflowPreparedImport {
   val schema = "sm-workflow.prepared-import.v1"
@@ -144,7 +145,9 @@ private[smworkflow] object WorkflowPreparedImport {
   } catch { case scala.util.control.NonFatal(_) => invalid("source association is invalid") }
 
   def admitSourceC(source: CommonEvidence.Source, core: ActionCall.Core): Consequence[Unit] =
-    if (!source.reference.identity.startsWith(prefix) && source.actionOutcome != "prepared") Consequence.unit
+    if (source.reference.identity.startsWith(GoalPhaseProviderMaterials.sourcePrefix))
+      GoalPhaseProviderMaterials.admitSourceC(source, core)
+    else if (!source.reference.identity.startsWith(prefix) && source.actionOutcome != "prepared") Consequence.unit
     else for {
       binding <- bindingC(source)
       component <- core.component.map(Consequence.success).getOrElse(invalid("Component is unavailable"))

@@ -52,12 +52,55 @@ private[admission] object RepositorySyncRequiredLintContinuationFixture {
 /** Strict v2 append-only selection and independent evidence ingress, with v1
   * decoding preserved. Fixture facts never authenticate real native provenance.
   * @since   Nov.  3, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncRequiredLintContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncRequiredLintContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val formatted = target.copy(candidateReference = target.candidateReference.copy(identity = "session:native-repair-2-format-pending-merge"))
+      L.decodeTarget(target.asJson) shouldBe Right(target)
+      L.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      L.decodeTarget(formatted.copy(candidateReference = formatted.candidateReference.copy(identity = "session:native-repair-3-format-pending-merge")).asJson).isLeft shouldBe true
+    }
+  }
+
+  "retained successful checks" should {
+    "accept a managed SBT history and refuse a crossed intent or result row" in {
+      Given("a successful Compile and Test that ran as managed SBT before lint was required")
+      import org.goldenport.cncf.processexecution.{SbtOperation, SbtTarget, StoredProcessExecutionId}
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+      val session = InstanceIdentity("session")
+      val sbt = take(WorkflowSbtCompletion.Target.fromC(SbtTarget(
+        take(org.goldenport.cncf.workspace.WorkspaceId.parseC(oldChecks.head.workspaceIdentity)))))
+      val managed = oldChecks.zip(Vector(SbtOperation.Compile -> "619786cb-62bd-478f-af40-b25fe87b3e11",
+        SbtOperation.Test -> "719786cb-62bd-478f-af40-b25fe87b3e11")).map { case (check, (operation, execution)) =>
+        val owner = take(WorkflowSbtCompletion.Context.createC(session, None, "6",
+          GoalPhaseOrderedProgression.Snapshot(observed.head, observed.tree), check.identity, 0))
+        C.managedSbtReceipt(check.identity, WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Succeeded, None, None),
+          WorkflowSbtCompletion.Reference(WorkflowSbtCompletion.Intent(take(StoredProcessExecutionId.parseC(execution)), owner, sbt, operation),
+            "fixture-" + check.identity, 0L, 0L, true, true, 1L, "exited", Some(0)))
+      }
+      val state = C.State("required", "Managed selection", oldChecks, "6", prefix.take(2) ++ managed)
+      When("each check is compared with its retained intent and result rows")
+      val rows = state.receipts.indices.toVector.map(index =>
+        Option(N.intentState(state, index, session)) -> Option(state.copy(receipts = state.receipts.take(index + 1))))
+      Then("every original pair is accepted")
+      rows.zipWithIndex.foreach { case ((intent, result), index) =>
+        L.retainedCheck(state, index, session, intent, result) shouldBe true
+      }
+      And("a missing execution intent, another check's row, another Session or a missing row is refused")
+      L.retainedCheck(state, 2, session, rows(2)._1.map(_.copy(sbtIntent = None)), rows(2)._2) shouldBe false
+      L.retainedCheck(state, 2, session, rows(3)._1, rows(2)._2) shouldBe false
+      L.retainedCheck(state, 2, InstanceIdentity("other-session"), rows(2)._1, rows(2)._2) shouldBe false
+      L.retainedCheck(state, 2, session, rows(2)._1, rows(1)._2) shouldBe false
+      L.retainedCheck(state, 2, session, None, rows(2)._2) shouldBe false
+    }
+  }
 
   "DEV-RS-RETAINED-REQUIRED-LINT explicit versioned contracts" should {
     "retain the selected Test scope while appending lint and reject crossed receipt scopes" in {

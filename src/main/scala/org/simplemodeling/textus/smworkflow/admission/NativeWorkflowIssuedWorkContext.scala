@@ -87,7 +87,8 @@ private[smworkflow] object NativeWorkflowIssuedWorkContext {
         val strategy = input.strategyContext.filter(_ => GoalPhaseStrategicTaskDesign.issuedMatches(input)).fold(acquisition) { value =>
           import GoalPhaseStrategicTaskDesign.given
           val passive = acquisition ++ Record.data("strategyContext" ->
-            GoalPhaseNativeMetadata.record(value.copy(taskSpecification = None).asJson))
+            GoalPhaseNativeMetadata.record(value.copy(taskSpecification = None, partialBaseline = None,
+              partialResume = None).asJson))
           value.taskSpecification.fold(passive)(spec => passive ++ Record.data("taskSpecification" ->
             GoalPhaseNativeMetadata.record(spec.asJson)))
         }

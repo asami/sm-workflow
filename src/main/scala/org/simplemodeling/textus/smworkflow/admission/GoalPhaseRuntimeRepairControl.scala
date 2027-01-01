@@ -12,7 +12,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * No observation, direction or context value grants execution authority.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRuntimeRepairControl {
@@ -57,6 +58,15 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
     given Encoder[Observation] = deriveEncoder
     given Decoder[Observation] = deriveDecoder
   }
+  enum Trend {
+    case Recurrence, Oscillation, Regression
+    def stopReason: String = this match {
+      case Recurrence => "sustained recurrence/stall"
+      case Oscillation => "oscillation"
+      case Regression => "sustained regression"
+    }
+  }
+  final case class TrendEvidence(trend: Trend, observations: Vector[Observation])
   final case class Context(policy: String, selectedLimit: Int, observations: Vector[Observation] = Vector.empty,
     restoration: Option[RestorationLink] = None) {
     def effectiveLimit: Int = math.min(selectedLimit, ceiling)
@@ -68,18 +78,20 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
       if (comparable.exists(_.reference == reference)) this
       else copy(observations = (comparable :+ Observation(scope, reference, findings.toSet)).takeRight(window))
     }
-    def stop: Option[String] = {
+    def trend: Option[TrendEvidence] = {
       val sets = observations.map(_.findings)
       if (sets.size != window || sets.exists(_.isEmpty)) None
       else {
-        val reason = if (sets.distinct.size == 1) Some("sustained recurrence/stall")
-          else if (sets(0) == sets(2) && sets(1) == sets(3) && sets(0) != sets(1)) Some("oscillation")
+        val reason = if (sets.distinct.size == 1) Some(Trend.Recurrence)
+          else if (sets(0) == sets(2) && sets(1) == sets(3) && sets(0) != sets(1)) Some(Trend.Oscillation)
           else if (sets.sliding(2).forall(pair => pair(0).subsetOf(pair(1)) && pair(0) != pair(1)))
-            Some("sustained regression")
+            Some(Trend.Regression)
           else None
-        reason.map(value => policy + ": " + value + "; evidence=" + observations.map(_.reference).mkString(", "))
+        reason.map(value => TrendEvidence(value, observations))
       }
     }
+    def stop: Option[String] = trend.map(value =>
+      policy + ": " + value.trend.stopReason + "; evidence=" + value.observations.map(_.reference).mkString(", "))
   }
   object Context {
     given Encoder[Context] = deriveEncoder
@@ -90,10 +102,49 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
   final case class Counts(automatic: Int, ordinary: Int)
   def admitBatchC(automatic: Int, ordinary: Int, selectedLimit: Int,
     ordinaryExempt: Boolean = false): Consequence[Counts] =
-    if (automatic < 0 || ordinary < 0 || selectedLimit <= 0 || automatic >= selectedLimit ||
-        (!ordinaryExempt && ordinary == Int.MaxValue))
-      Consequence.stateConflict("Runtime repair batch allowance is exhausted or invalid")
-    else Consequence.success(Counts(automatic + 1, ordinary + (if (ordinaryExempt) 0 else 1)))
+    WorkflowDevelopmentController.admitRepairC(automatic, ordinary, selectedLimit, ordinaryExempt)
+      .map(counts => Counts(counts.automatic, counts.ordinary))
+
+  /** The owner authenticates references before supplying these bindings. */
+  final case class AcceptanceEvidence(candidate: WorkflowDevelopmentController.Candidate, planRevision: String,
+    reference: String, report: GoalPhaseAcceptanceBoundary.Report)
+  final case class RequiredCheckEvidence(candidate: WorkflowDevelopmentController.Candidate, planRevision: String,
+    identity: String, status: String, reference: String)
+
+  /** Project saved acceptance and owner-authenticated check receipts independently;
+    * neither evidence source grants admission or changes repair state. */
+  def assessFindingsC(plan: GoalPhaseOrderedProgression.Plan, kind: String,
+    inventory: WorkflowDevelopmentController.FindingInventory,
+    candidate: WorkflowDevelopmentController.Candidate,
+    active: Set[WorkflowDevelopmentController.OccurrenceKey],
+    grounds: Vector[WorkflowDevelopmentController.Ground],
+    acceptance: Option[AcceptanceEvidence],
+    requiredChecks: Vector[RequiredCheckEvidence] = Vector.empty): Consequence[WorkflowDevelopmentController.Assessment] = for {
+    _ <- GoalPhaseAcceptanceBoundary.savedPlanC(plan)
+    _ <- if (Set("ImplementStep", "RepairStep", "ReviewStep", "ReviewPhase")(kind) &&
+      inventory != null && candidate != null && exact(candidate.head) && exact(candidate.tree) &&
+      exact(plan.revision) && active != null && grounds != null && acceptance != null && requiredChecks != null &&
+      acceptance.forall(_ != null) && requiredChecks.forall(x => x != null && exact(x.identity) &&
+        Set("satisfied", "unsatisfied", "not-evaluated")(x.status)))
+      Consequence.unit else Consequence.stateConflict("Finding assessment has invalid owner bindings")
+    _ <- acceptance.fold(Consequence.unit)(a => GoalPhaseAcceptanceBoundary.validateReportC(a.report))
+    applicable = plan.effectiveAcceptance.toVector.flatMap(GoalPhaseAcceptanceBoundary.applicable(_, kind))
+    _ <- if (acceptance.forall(a => a.report.conditions.forall(o => applicable.exists(_.identity == o.identity))))
+      Consequence.unit else Consequence.stateConflict("Finding assessment names inapplicable acceptance conditions")
+    bound = acceptance.filter(a => a.candidate == candidate && a.planRevision == plan.revision && exact(a.reference))
+    observations = bound.toVector.flatMap(_.report.conditions).map(o => o.identity -> o).toMap
+    required = applicable.filter(_.required).map { c =>
+      val observation = observations.get(c.identity)
+      WorkflowDevelopmentController.RequiredObservation(c.identity,
+        observation.map(_.status).getOrElse("not-evaluated"), observation.flatMap(_ => bound.map(_.reference)))
+    }
+    checks = requiredChecks.map { check =>
+      val authenticated = check.candidate == candidate && check.planRevision == plan.revision && exact(check.reference)
+      WorkflowDevelopmentController.RequiredObservation(check.identity,
+        if (authenticated) check.status else "not-evaluated", Option.when(authenticated)(check.reference), "check")
+    }
+  } yield WorkflowDevelopmentController.assessFindings(inventory, candidate, plan.revision, active, grounds,
+    required ++ checks).copy(usage = plan.effectiveAcceptance.flatMap(_.usage))
 
   def exact(value: String): Boolean = value != null && value.nonEmpty && value.trim == value && !value.exists(_.isControl)
   def validLink(value: RestorationLink): Boolean = value != null &&

@@ -11,7 +11,8 @@ import org.goldenport.protocol.spec as spec
   * Each invocation composes its actual handler in the incoming call; no actor,
   * UoW, run settings or result is cached across requests.
   * @since   Oct. 27, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object DeferredWorkflowServices {
   type Resolver = (Request, ActionCall.Core) => Consequence[Vector[spec.ServiceDefinition]]
@@ -37,10 +38,13 @@ private[smworkflow] object DeferredWorkflowServices {
           val core = c
           private var delegate: Option[ActionCall] = None
           def execute(): Consequence[OperationResponse] = for {
-            services <- resolve(incoming, core)
+            normalized <- if (StandaloneFixService.isDiagnosticRequest(incoming))
+              StandaloneFixService.requestForCallC(incoming, core)
+              else Consequence.success(incoming)
+            services <- resolve(normalized, core)
             selected <- services.find(_.name == service).flatMap(_.operations.operations.toVector.find(_.name == operationName))
               .map(Consequence.success).getOrElse(Consequence.configurationInvalid("Workflow runtime has no handler for " + service + "." + operationName))
-            operation <- selected.createOperationRequest(incoming)
+            operation <- selected.createOperationRequest(normalized)
             result <- operation match {
               case command: CommandAction =>
                 val call = command.createCall(core.copy(action = command))

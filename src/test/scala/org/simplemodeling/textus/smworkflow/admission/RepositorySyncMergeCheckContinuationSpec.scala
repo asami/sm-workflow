@@ -5,7 +5,6 @@ import io.circe.generic.auto.*
 import io.circe.syntax.*
 import org.goldenport.{Consequence, Conclusion}
 import org.goldenport.cncf.processexecution.*
-import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.configuration.ConfigurationValue
 import org.scalatest.GivenWhenThen
@@ -69,12 +68,22 @@ private[admission] object RepositorySyncMergeCheckContinuationFixture {
 /** Executable specification of same-Session pending merge validation.
   * @since   Nov.  4, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncMergeCheckContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val key = N.candidateKey(sourceNamespace, "format-pending-merge")
+      val formatted = target.copy(candidateKey = key, candidateReference = ContextReference("session:native-" + key, "1"))
+      M.decodeTarget(target.asJson) shouldBe Right(target)
+      M.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      M.decodeTarget(formatted.copy(candidateKey = "foreign-format-pending-merge").asJson).isLeft shouldBe true
+    }
+  }
 
   "C01 same-candidate merge check continuation" should {
     "retain a resultless native retry identity without authorizing its replay" in {
@@ -280,7 +289,7 @@ final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Ma
     "store an actual typed admission rejection separately and stop every later selected check" in {
       Given("an authored owning-UoW AdmissionRejected for the first product intent and a successful structural prefix")
       val conclusion = _conclusion(refusal.diagnostic)
-      val selected = SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId)))
+      val selected = take(C.productTargetC(checks.head))
       val attempt = SbtExecutionAttempt.AdmissionRejected(selected, SbtOperation.Compile, conclusion)
       When("the production attempt mapper creates the payload saved by the ordinary check loop")
       val payload = take(C.productAttemptPayloadC(intent, checks.head, attempt))
@@ -304,8 +313,8 @@ final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Ma
     "refuse crossed typed rejections and keep uncertain attempts without fabricated preparation proof" in {
       Given("typed UoW outcomes with changed workspace or operation and an actual uncertainty diagnostic")
       val conclusion = _conclusion("The actual typed attempt is uncertain; prose saying NotStarted grants no retry")
-      val workspace = SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId)))
-      val other = SbtTarget(take(WorkspaceId.parseC("sm-workflow-repository-validation-2")))
+      val workspace = take(C.productTargetC(checks.head))
+      val other = take(C.productTargetC(checks.head.copy(ordinal = 2)))
       val outcomes = Vector(SbtExecutionAttempt.AdmissionRejected(other, SbtOperation.Compile, conclusion),
         SbtExecutionAttempt.AdmissionRejected(workspace, SbtOperation.Test, conclusion),
         SbtExecutionAttempt.Uncertain(workspace, SbtOperation.Compile, conclusion))
@@ -323,7 +332,7 @@ final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Ma
       Given("an authored actual-shaped returned Compile process with exit code seven")
       val empty = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(7), empty, empty, Vector.empty, 1, "fixture-compile")
-      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))), SbtOperation.Compile, process))
+      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)), SbtOperation.Compile, process))
       When("the owning-loop attempt mapper handles the returned process")
       val payload = take(C.productAttemptPayloadC(intent, checks.head, observed))
       Then("the genuine failure remains attributable for ordinary repair and never becomes missing-result or admission-rejected evidence")
@@ -341,7 +350,7 @@ final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Ma
       Given("the exact selected Compile and its authored typed deadline result")
       val empty = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.TimedOut, empty, empty, Vector.empty, 1, "fixture-compile")
-      val operation = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))), SbtOperation.Compile, process))
+      val operation = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)), SbtOperation.Compile, process))
       val receipt = take(C.productAttemptPayloadC(intent, checks.head, operation)).validation.get.receipts.last
       val phase = "local-main-local"
       val resultkey = N.candidateKey(sourceNamespace, "validation-result-2")

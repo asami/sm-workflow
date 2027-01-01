@@ -13,7 +13,7 @@ import WorkflowSbtValidation.Kind
   * Actual fetched deltas and retained native evidence still select/exempt work.
   * @since   Nov.  9, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowValidationInitialization {
@@ -103,6 +103,18 @@ private[smworkflow] object WorkflowValidationInitialization {
           .sortBy(_._1).headOption.fold(selected)(value => selected :+ V.Check(name, value._1, kind))
       }
   }
+
+  /** A post-review native check also runs with every FULL selection. Recording those
+    * inputs keeps its coverage valid when a Session drops the post-review binding.
+    * The affected paths, which decide selection, stay as declared. */
+  private def _with_full_run_inputs(policy: RepositorySyncProgramImpact.Policy): RepositorySyncProgramImpact.Policy =
+    policy.postReviewValidation.fold(policy) { binding =>
+      val native = binding.nativeChecks.map(_.checkIdentity).toSet
+      policy.copy(coverage = policy.coverage.map { coverage =>
+        val inputs = coverage.inputPaths ++ policy.fullPaths.filterNot(RepositorySyncProgramImpact.covers(coverage.inputPaths, _))
+        if (native(coverage.check.identity) && inputs.size <= 128) coverage.copy(inputPaths = inputs) else coverage
+      })
+    }
 
   def assembleC(root: Path, plan: Json, project: Option[WorkflowProjectDeclaration.Project],
     explicitProgram: Option[RepositorySyncProgramImpact.Policy], explicitDocuments: Option[RepositorySyncDocumentInputs.Policy],
@@ -252,7 +264,9 @@ private[smworkflow] object WorkflowValidationInitialization {
       if (consumed.size > 128) None else Some(RepositorySyncDocumentInputs.Policy(p.documents, consumed, p.reason))
     })
     for {
-      actualProgram <- declaredProgramC
+      declaredProgram <- declaredProgramC
+      _ <- declaredProgram.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
+      actualProgram = declaredProgram.map(_with_full_run_inputs)
       documents = documentsFor(actualProgram)
       _ <- actualProgram.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
       program = if (fixCheckEnabled) actualProgram else actualProgram.flatMap(RepositorySyncProgramImpact.withoutFixCheck)

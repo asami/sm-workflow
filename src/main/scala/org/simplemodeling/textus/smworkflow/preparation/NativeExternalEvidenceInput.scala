@@ -19,7 +19,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * standard StartupImport input. It neither writes storage nor calls Workflow.
   * @since   Oct. 14, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 20, 2026
+  *  version Nov. 20, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeExternalEvidenceInput {
@@ -61,7 +62,7 @@ private[smworkflow] object NativeExternalEvidenceInput {
           (options("family") != "GoalTask" || Set("selected-validation-continuation", "repair-continuation", "validation-continuation", "review", "malformed-issued-work-recovery", "completion-record-closure")(options("kind"))) &&
           (options("kind") != "malformed-issued-work-recovery" || options("family") == "GoalTask") &&
           (!Set("semantic-continuation", "review-continuation")(options("kind")) || options("family") == "DelegateTask") &&
-          (options("kind") != "repair-continuation" || Set("GoalTask", "DelegateTask")(options("family"))) &&
+          (options("kind") != "repair-continuation" || Set("GoalTask", "DelegateTask", "StandaloneFix")(options("family"))) &&
           (options("kind") != "standalone-fix-validation-recovery" || options("family") == "StandaloneFix") &&
           (options("kind") != "delegate-task-validation-recovery" || options("family") == "DelegateTask") &&
           (options("kind") != "validation-continuation" || Set("RepositorySync", "GoalTask")(options("family"))) &&
@@ -419,8 +420,9 @@ private[smworkflow] object NativeExternalEvidenceInput {
     def goalReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       _ <- org.simplemodeling.textus.smworkflow.admission.GoalPhasePurposeRepair.validatePublicResultC(result)
       followup <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseReviewFollowup.fromResultC(result)
+      advisory <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseNativeWork.AdvisorySelection.fromResultC(result)
       answer <- summon[ValueReader[V.GoalPhaseWorkResult]].readC(result)
-      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred, followup)
+      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred, followup, advisory)
     } yield (prepared.recordIdentity, prepared.record)
     def repositoryReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       answer <- summon[ValueReader[V.RepositorySyncNativeMergeReviewResult]].readC(result)
@@ -479,6 +481,12 @@ private[smworkflow] object NativeExternalEvidenceInput {
         description <- summon[ValueReader[V.GoalTaskRepairContinuationDescriptionResult]].readC(request)
         answer <- summon[ValueReader[V.GoalTaskRepairContinuationInput]].readC(result)
         prepared <- NativeReviewPreparation.taskRepairContinuationC(description, answer, reference, execution,
+          participant, issuer, occurred)
+      } yield (prepared.recordIdentity, prepared.record)
+      case "StandaloneFix" if options("kind") == "repair-continuation" => for {
+        description <- summon[ValueReader[V.GoalTaskRepairContinuationDescriptionResult]].readC(request)
+        answer <- summon[ValueReader[V.GoalTaskRepairContinuationInput]].readC(result)
+        prepared <- NativeReviewPreparation.standaloneFixRepairContinuationC(description, answer, reference, execution,
           participant, issuer, occurred)
       } yield (prepared.recordIdentity, prepared.record)
       case "DelegateTask" if options("kind") == "semantic-continuation" => for {

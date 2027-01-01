@@ -12,7 +12,8 @@ import WorkflowManagedProcessExecution as E
 /** Managed intent boundaries surround fixed file and ordinal stage effects.
   * Retained uncertainty never replays an apply/stage effect or rolls back.
   * @since   Oct. 15, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairMaterialization {
@@ -45,7 +46,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairMaterialization {
             _ <- if (observed.status == "ready") Consequence.unit
               else N.invalid("repair expected texts changed before the first application intent")
             intent <- store.saveC(N.candidateKey(namespace, "materialization-intent"), "native-repair-materialization-prepared",
-              proposal, review.validated.payload.copy(stage = "MaterializingRepair", validation = None, assessment = None, repairContext = review.reviewContext.orElse(review.validated.payload.repairContext)))
+              proposal, _new_candidate(review, "MaterializingRepair"))
             _ <- store.acknowledgeC("repair-materialization-prepared")
             _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, review.validated)
             applied <- P.applyC(store.core, policy, request)
@@ -84,12 +85,19 @@ private[smworkflow] object RepositorySyncNativeMergeRepairMaterialization {
         _ <- if (observed.status == "applied") Consequence.unit else N.invalid("repair replacement texts changed after staging")
         tree <- G.indexTreeC(store.core)
         saved <- store.saveC(N.candidateKey(namespace, "pending-merge"), "native-repair-candidate-observed", staged.record,
-          review.validated.payload.copy(stage = "PendingMergePrepared", indexTree = Some(tree), after = Some(after.observed),
-            validation = None, assessment = None, repairContext = review.reviewContext.orElse(review.validated.payload.repairContext)))
+          _new_candidate(review, "PendingMergePrepared").copy(indexTree = Some(tree), after = Some(after.observed)))
         _ <- store.acknowledgeC("repair-candidate-observed")
       } yield saved
     }
   } yield selected
+
+  // These receipts describe the reviewed bytes, not the replacement candidate.
+  // Their immutable history remains available through the predecessor record.
+  private def _new_candidate(review: M.Basis, stage: String): N.Payload =
+    review.validated.payload.copy(stage = stage, validation = None, assessment = None,
+      requiredLint = None, formalFailure = None, mergeCheckContinuation = None,
+      reviewInputs = None, reviewSupplemental = None, validationPreparation = None,
+      formatting = None, repairContext = review.reviewContext.orElse(review.validated.payload.repairContext))
 
   private def _parents_c(store: N.Store, original: N.Stage): Consequence[G.Native] = for {
     native <- G.inspectC(store.core)

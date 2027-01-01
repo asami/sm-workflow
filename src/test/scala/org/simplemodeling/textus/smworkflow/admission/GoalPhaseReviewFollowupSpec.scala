@@ -4,6 +4,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.protocol.Property
+import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.Consequence
@@ -30,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /**
   * @since   Dec.  5, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -336,6 +337,117 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 0L, Outcome.Unverified)) shouldBe true
       R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 1L, Outcome.Succeeded)) shouldBe false
       R.missingCandidateSuite(_suite, Vector("outside.scala"), Vector.empty) shouldBe false
+    }
+
+    Vector(false, true).foreach { refused =>
+    val title = if (refused) "divide a review that is too large, and leave it to the next route after an unusable answer of a group"
+      else "divide a review that is too large, keep each group result and decide only in the joining review"
+    title in {
+      Given("a candidate that is larger than the free input limit, and a provider that " +
+        (if (refused) "gives one group an unknown verdict" else "first loses one answer"))
+      val root = freshRecoveryRoot(if (refused) "divided-review-refused" else "divided-review")
+      val path = "src/main/scala/example/Large.scala"
+      _candidate_suite_scope = Some(path)
+      var sends = Vector.empty[(String, Int)]
+      var lost = false
+      def _answer_(attempt: String, wire: io.circe.HCursor, packet: String): Consequence[AiRecordResponse] = {
+        val outcome = if (refused && sends.size == 2) "perhaps" else "accept"
+        val result = Record.dataAuto("outcome" -> outcome, "summary" -> "The supplied part is correct", "findings" -> Vector.empty[String])
+        val receipt = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+          "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13",
+          "openai.response_id" -> s"resp_divided_${sends.size}")
+        val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> attempt.asJson,
+          "work_identity" -> wire.get[String]("workIdentity").toOption.asJson, "active_attempt_id" -> (attempt + ":daily").asJson,
+          "attempts" -> Vector(Json.obj("attempt_id" -> (attempt + ":daily").asJson, "route" -> "openai-daily".asJson,
+            "disposition" -> "completed".asJson, "receipt" -> receipt.asJson)).asJson)
+        Consequence.success(AiRecordResponse(result, Some("gpt-6-astra"), Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+          "ai.task.id" -> attempt, "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
+          "ai.task.route_attempts" -> routes.noSpaces) ++ receipt ++
+          wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
+      }
+      def _install_runner_(episode: RecoveryEpisode): Unit = {
+        val socket = new WorkflowAiDispatch.ProviderRoutingSocket
+        val provider = ComponentId("org.example.DividedReviewFixture")
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            val wire = request.metadata.get("ai.task.generic").flatMap(value => io.circe.parser.parse(value).toOption).map(_.hcursor)
+            wire.flatMap(_.get[String]("id").toOption).filter(_.contains(":native-review-api:")).fold(
+              Consequence.operationInvalid[AiRecordResponse]("This fixture only handles native review attempts")) { attempt =>
+              request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+                .asInstanceOf[java.util.function.Supplier[Consequence[String]]].get().flatMap { text =>
+                  sends :+= attempt -> text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                  if (sends.size == 2 && !refused) {
+                    lost = true
+                    Consequence.operationInvalid("The result of the second group is unconfirmed")
+                  } else _answer_(attempt, wire.get, text.linesIterator.toVector.last)
+                }
+            }
+          }
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.generic-dispatch.v1", WorkflowAiDispatch.phaseRoutingCapability), isDefault = true))))
+        episode.component.withPort(Component.Port.input(socket).orElse(episode.component.port))
+      }
+      val limit = 60000
+      val grant = Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson, "storeName" -> "workflow".asJson,
+        "collection" -> ThreeWorkflowNormalHostFixture.collection("common_evidence").asJson)
+      val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields =>
+        fields.add("records", Json.fromValues(fields("records").flatMap(_.asArray).get :+ grant)))
+      val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
+        GoalPhaseApiReview.maxBytes.name -> limit.toString, "textus.subsystem.storage.plan" -> storage.noSpaces)
+      try withRecoveryEpisode(root, initialize = true, additionalParameters = parameters) { episode =>
+        _install_runner_(episode)
+        val id = episode.start().sessionId
+        episode.advance(id).work.map(_.kind) shouldBe Some("ImplementStep")
+        val file = root.resolve("repository").resolve(path)
+        Files.createDirectories(file.getParent)
+        Files.writeString(file, "package example\n\nobject Large {\n" + (1 to 1500).map(n =>
+          s"  def total$n(value: Int): Int = value * $n + ${n % 7} // the total of line $n\n").mkString + "}\n")
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        _submit_profiled_(episode, id, "completed", "profiled-fixture-implementation")
+
+        val part = ".*:group:(\\d+)$".r
+        def _group_(attempt: String): Option[Int] = part.findFirstMatchIn(attempt).map(_.group(1).toInt)
+        if (refused) {
+        When("the second group returns a verdict that does not exist")
+        val passed = episode.advance(id)
+        Then("the review is issued to the next route, and nothing is sent again")
+        passed.message should include ("complete-review-package-too-large")
+        passed.work.map(_.kind) shouldBe Some("ReviewStep")
+        sends.map(send => _group_(send._1)) shouldBe Vector(Some(1), Some(2))
+        episode.advance(id)
+        sends should have size 2
+        } else {
+        When("the first Advance loses the answer of the second group")
+        val stopped = episode.advance(id)
+        lost shouldBe true
+        stopped.message should include ("provider-result-unconfirmed")
+        val before = sends
+        episode.advance(id)
+        Then("a repeated Advance sends nothing again")
+        sends shouldBe before
+
+        When("the caller reissues the unknown review")
+        val attempt = before.head._1.replaceAll(":group:.*$", "")
+        val finished = episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id) :+
+          Property("reissueUnknownReview", attempt, None))
+        Then("the stored group is not sent again, every input fits, and the joining review comes last")
+        before.map(send => _group_(send._1)) shouldBe Vector(Some(1), Some(2))
+        val rest = sends.drop(before.size)
+        val groups = rest.init.flatMap(send => _group_(send._1))
+        groups shouldBe (2 to groups.last).toVector
+        groups.size should be > 2
+        _group_(rest.last._1) shouldBe None
+        sends.foreach(send => send._2 should be <= limit)
+        finished.message should include ("included-provider-result")
+        }
+      } finally _candidate_suite_scope = None
+    }
     }
 
     Vector(false, true).foreach { returned =>
@@ -755,7 +867,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             System.setErr(previous)
             stream.close()
           }
-          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
+          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
           _sbt_process_count(root) shouldBe 2
         }
         withRecoveryEpisode(root) { episode =>
@@ -810,6 +922,93 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       } finally _fail_followup = false
     }
 
+    "return the original checks to review when a Human defers its unresolved tests" in {
+      Given("a checked candidate whose requested TestOnly run lost its result")
+      val root = freshRecoveryRoot("defer-review-followup")
+      var id = ""
+      val interrupted: String => Consequence[Unit] = point =>
+        if (point == "goal-check-executed:review-test-only-3") Consequence.stateConflict("Fixture loses the result of the actual check")
+        else Consequence.unit
+      withRecoveryEpisode(root, initialize = true, acknowledgement = Some(interrupted)) { episode =>
+        id = episode.start().sessionId
+        episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+        episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+        _submit_(episode, id, W.Result("decision-needed", "Need the named test", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-deferred-test")
+        episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+      }
+      var refused = Option.empty[V.GoalPhaseValidationRecoveryInput]
+      withRecoveryEpisode(root) { episode =>
+        val description = episode.describe(id)
+        description.choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
+        val target = take(GoalPhaseValidationRecovery.targetC(description.target))
+        target.reviewTests shouldBe Some(Vector(_suite))
+        val pending = episode.retained(id, target.sourceRevision, "check-intent-1").get
+        val reference = V.WorkflowArtifactReference("human-defers-review-tests", "1")
+        val direction = episode.proof(description, "DeferReviewTests", "Fixture Human moves this suite to stabilization", reference)
+
+        When("the Human answer is absent, crosses the target or addresses a changed candidate")
+        def refuse(input: V.GoalPhaseValidationRecoveryInput) =
+          episode.call("recoverGoalPhaseValidation", List(Property("input", input, None))).isSuccess shouldBe false
+        refuse(direction.copy(reference = V.WorkflowArtifactReference("unrecorded-answer", "1")))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = Some(Vector("example.OtherSpec"))))))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = None))))
+        Files.writeString(root.resolve("repository/value.txt"), "Drift after the interrupted test\n")
+        refuse(direction)
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        Then("nothing is recorded")
+        episode.current(id).revision shouldBe pending.record.revision
+
+        When("the exact Human direction is recorded")
+        episode.recover(direction).outcome shouldBe "review-tests-deferred"
+        refused = Some(direction)
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.call("recoverGoalPhaseValidation", List(Property("input", refused.get, None))).isSuccess shouldBe false
+        val review = episode.advance(id)
+        Then("the same candidate returns to independent review without another execution or a successful test")
+        withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        _sbt_process_count(root) shouldBe 2
+        val record = episode.current(id)
+        val selected = record.history.find(_.causation.value.startsWith(R.causePrefix)).get.revision.value.toString
+        episode.retained(id, selected, "validation") shouldBe None
+        episode.retained(id, selected, "check-result-1") shouldBe None
+        val (request, _) = _submit_(episode, id, W.Result("decision-needed", "Ask for the same test again", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-repeats-deferred-test", accepted = false)
+        val issues = request.issues.get.issues.filter(_.source == "TEST")
+        issues.map(_.status) shouldBe Vector("DEFERRED")
+        issues.head.summary should include(_suite)
+        issues.head.summary should include("Fixture Human moves this suite to stabilization")
+        GoalPhaseFixIssues.assigned(request) shouldBe empty
+        request.candidate.map(_.tree) shouldBe Some(take(GoalPhaseValidationRecovery.targetC(refused.get.target)).candidate.tree)
+
+        When("the independent reviewer accepts the disclosed candidate")
+        episode.acceptReview(episode.advance(id), "review-accepts-disclosed-deferral")
+        Then("the Step proceeds to its ordinary closure without running the deferred test")
+        episode.current(id).currentProgression.map(_.value) shouldBe Some("phase.Closing")
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.advance(id).kind shouldBe "Wait"
+        _sbt_process_count(root) shouldBe 2
+      }
+    }
+
+    "bind deferred review tests to a complete Step target" in {
+      Given("a recovery target of an unresolved supplemental Step review test")
+      val base = O.Snapshot("1" * 40, "2" * 40)
+      val target = GoalPhaseValidationRecovery.RecoveryTarget("session", "plan", "1", base, base.copy(tree = "3" * 40),
+        "5", "6", "step-one", "review-test-only-3", 3, 0, "6", reviewTests = Some(Vector(_suite)))
+      When("the target is encoded, or its suites or scope are changed")
+      Then("only the complete Step form offers the deferral")
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson) shouldBe Right(target)
+      GoalPhaseValidationRecovery.choicesFor(target) should contain("DeferReviewTests")
+      GoalPhaseValidationRecovery.choicesFor(target.copy(reviewTests = None)) shouldBe Vector("AuthorizeNewAttempt", "Defer")
+      target.copy(reviewTests = None).asJson.hcursor.downField("reviewTests").focus shouldBe None
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson.mapObject(_.add("reviewTests", Json.Null))).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(reviewTests = Some(Vector.empty)).asJson).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(step = "phase:phase-2").asJson).isLeft shouldBe true
+    }
+
     "refuse an unregistered, broad or incompatible program selection" in {
       Given("a named suite, one granted fixed program and a completed check occupying a distinct ordinal")
       val selected = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile))
@@ -821,6 +1020,33 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       R.selectC(Vector(_suite), selected, Vector(exact.copy(classes = Vector("example.OtherSuite")))).isSuccess shouldBe false
       R.selectC(Vector(_suite), selected, Vector(exact.copy(classes = Vector(_suite, "example.OtherSuite")))).isSuccess shouldBe false
       R.selectC(Vector("testOnly *"), selected, Vector(exact)).isSuccess shouldBe false
+    }
+
+    "identify only an already used typed follow-up on the same checked Step candidate" in {
+      Given("a Step review with a returned scope request already used for its exact candidate")
+      val step = _recovery_plan.steps.head.identity
+      val base = O.Snapshot("1" * 40, "2" * 40)
+      val candidate = base.copy(tree = "3" * 40)
+      val scope = W.Result("decision-needed", "Review the issued scope", Vector.empty,
+        reviewFollowup = Some(R.Request("review-scope")))
+      val prior = GoalPhaseNativeReview.Prior("ReviewStep", Some(step), 1L, candidate, "checks:1", "result:1", "1", scope)
+      val review = GoalPhaseNativeReview.Context(Vector.empty, "", Vector.empty, priorReviews = Vector(prior))
+      val work = W.Request("fixture-phase", "10", "ReviewStep", Some(step), 2L, "Review the Step",
+        _recovery_plan, base, Vector.empty, Some(candidate), Some("checks:1"), None, review = Some(review))
+      When("the saved result requests the same action and the runtime compares the actual review history")
+      R.consumedAction(work, scope, Set.empty) shouldBe Some("review-scope")
+      R.firstRequestC(Some(work), scope).isSuccess shouldBe false
+      val test = scope.copy(reviewFollowup = Some(R.Request("test-only", suites = Some(Vector(_suite)))))
+      Then("a fresh action may proceed, but a used action cannot run a second time")
+      R.consumedAction(work, test, Set.empty) shouldBe None
+      R.firstRequestC(Some(work), test).isSuccess shouldBe true
+      R.consumedAction(work, test, Set("test-only")) shouldBe Some("test-only")
+      And("a different candidate, malformed request or genuine Human question is not that repeat")
+      R.consumedAction(work.copy(candidate = Some(base)), scope, Set.empty) shouldBe None
+      R.consumedAction(work.copy(kind = "ReviewPhase"), scope, Set("review-scope")) shouldBe None
+      R.consumedAction(work, test.copy(reviewFollowup = Some(R.Request("test-only"))), Set("test-only")) shouldBe None
+      val question = scope.copy(reviewFollowup = Some(R.Request("human-decision", question = Some("Choose the outcome"))))
+      R.consumedAction(work, question, Set("human-decision")) shouldBe None
     }
 
     "keep concrete Human questions separate from incomplete review work and keep old reports readable" in {

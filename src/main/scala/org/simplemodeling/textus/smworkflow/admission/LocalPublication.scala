@@ -7,6 +7,7 @@ import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.record.io.RecordDecoder
+import WorkflowStructuralJsonCodecs.contextReferenceCodec
 
 /** Local publication is workflow work. The caller supplies only an identified
   * semantic answer; the runtime owns necessity, admission, execution and results.
@@ -41,19 +42,19 @@ private[smworkflow] object LocalPublication {
     given Encoder[Change] = io.circe.generic.semiauto.deriveEncoder
     given Decoder[Change] = io.circe.generic.semiauto.deriveDecoder
   }
-  final case class Answer(question: String, publish: Boolean, rationale: String)
+  final case class Answer(question: String, publish: Boolean, rationale: String) derives io.circe.Codec.AsObject
   final case class Input(requestIdentity: String, targetIdentity: String,
     ownerSessionId: Option[String] = None, explicit: Boolean = false,
-    answer: Option[Answer] = None)
+    answer: Option[Answer] = None) derives io.circe.Codec.AsObject
   final case class LatestCollectionInput(targetIdentity: String, ownerSessionId: String)
   final case class Request(input: Input, target: Target, source: Source,
-    participant: String, reason: String, question: Option[String], paths: Vector[String])
+    participant: String, reason: String, question: Option[String], paths: Vector[String]) derives io.circe.Codec.AsObject
   /** Supplied only by the owning runtime's independently admitted Direction,
     * with independent prior-writer completion or explicit Human acceptance of
     * unknown prior effects. This value does not establish that authority or
     * prove historical termination, qualification or publication success.
     */
-  final case class QualifiedSuccessor(direction: ContextReference, previous: Request, source: Source)
+  final case class QualifiedSuccessor(direction: ContextReference, previous: Request, source: Source) derives io.circe.Codec.AsObject
   /** Constructed only by the primary continuation owner after Human admission.
     * A terminated failure is a different contract from uncertain-writer recovery.
     */

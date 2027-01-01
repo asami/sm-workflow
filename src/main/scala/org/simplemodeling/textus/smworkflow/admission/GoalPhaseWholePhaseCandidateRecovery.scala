@@ -33,7 +33,8 @@ import RepositorySyncManagedGitObservation as G
   * @since   Oct. 22, 2026
   *  version Oct. 28, 2026
   *  version Nov.  6, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
@@ -77,7 +78,8 @@ private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
     completedCandidates: Vector[C.Payload], inspectionIdentity: String, inspectionRevision: String,
     inspectionRecordRevision: String, inspection: C.Payload, stagingPrefix: Vector[R.StagePair],
     oldObservationOutcome: String, oldObservationTermination: String, repository: K.RepositorySnapshot, policy: Policy,
-    releasePreparation: Option[ReleasePreparation] = None)
+    releasePreparation: Option[ReleasePreparation] = None,
+    acceptedStepBases: Option[Vector[O.AcceptedStepBase]] = None)
   object Target {
     // This complete public target omits nested absent Options. Its outer
     // canonical comparison still rejects every unknown or noncanonical field;
@@ -184,27 +186,7 @@ private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
     t.documentPolicy != null && t.documentPolicy.forall(_.validateC(t.controller.plan, t.candidatePaths).isSuccess) &&
     GoalPhaseNativeFindingRecording.validatePathsC(t.recordingPaths, t.controller.plan, t.candidatePaths).isSuccess &&
     t.managementPaths == (t.documentPolicy.toVector.flatMap(_.paths) ++ t.recordingPaths).distinct &&
-    t.completedCandidates != null && t.completedCandidates.size == t.controller.completed.size &&
-    t.completedCandidates.zip(t.controller.completed).zipWithIndex.forall { case ((p, s), index) => p != null &&
-      C.codec.decode(C.codec.encode(p)).isRight && p.step == s.step && p.candidate.nonEmpty && p.diff.nonEmpty &&
-      p.selectedPaths == p.stagedPaths &&
-      p.stepEvidence.isEmpty && p.changedPaths != null && p.changedPaths.distinct == p.changedPaths &&
-      (s.qualifiedCheckpoint match {
-        case None => p.committedWork.isEmpty && p.candidate.exists(c => _snapshot(c) && c.head == s.commit.parent) &&
-          B.pathsOwned((p.selectedPaths ++ p.changedPaths).distinct, t.controller.plan.steps.find(_.identity == s.step).get.ownedPaths)
-        case Some(proof) =>
-          val predecessor = if (index == 0) t.controller.base else {
-            val previous = t.controller.completed(index - 1).commit
-            O.Snapshot(previous.identity, previous.tree)
-          }
-          O.acceptedPredecessorValid(s, predecessor) &&
-            p.candidate.contains(proof.parent) && proof.parent == O.Snapshot(s.commit.identity, s.commit.tree) &&
-            p.committedWork.exists(work => GoalPhaseCommittedStepWork.bound(p, work) &&
-              work.continuation == proof && work.acceptedTip == predecessor) &&
-            C.workPaths(p).nonEmpty && C.workDiff(p).exists(_.trim.nonEmpty) &&
-            B.pathsOwned((p.selectedPaths ++ C.workPaths(p)).distinct,
-              t.controller.plan.steps.find(_.identity == s.step).get.ownedPaths)
-      }) } &&
+    _completed_candidates_valid(t) &&
     t.inspection != null && C.codec.decode(C.codec.encode(t.inspection)).isRight &&
     t.inspection.sourceRevision == t.sourceRevision && t.inspection.step == "phase:" + t.controller.plan.phase &&
     t.inspection.selectedPaths != null && t.inspection.selectedPaths.distinct == t.inspection.selectedPaths &&
@@ -232,6 +214,36 @@ private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
       BigInt(t.releasePreparation.toVector.flatMap(_.historyPrefix).size + t.stagingPrefix.size) * 2 &&
     BigInt(t.frontierRevision) < BigInt(Long.MaxValue) - 2 && t.oldObservationOutcome == "UNKNOWN" &&
     t.oldObservationTermination == "termination-unconfirmed" && validPolicy(t.policy) && validRepository(t, t.repository)
+
+  private def _completed_candidates_valid(target: Target): Boolean = {
+    val controller = target.controller
+    val candidates = target.completedCandidates
+    candidates != null && candidates.size == controller.completed.size && target.acceptedStepBases != null &&
+      candidates.zip(controller.completed).zipWithIndex.forall { case ((candidate, closed), index) =>
+        candidate != null && C.codec.decode(C.codec.encode(candidate)).isRight &&
+          C.acceptedCandidateShapeValid(candidate, closed, controller.plan.steps(index).ownedPaths,
+            legacyPartialParent = target.acceptedStepBases.isEmpty)
+      } && (target.acceptedStepBases match {
+        case Some(bases) =>
+          O.resolveAcceptedPrefixC(controller.base, controller.completed, bases).toOption.exists { prefix =>
+            _has_replanned_checkpoint(prefix) && candidates.zip(prefix).forall { (candidate, accepted) =>
+              C.acceptedCandidateParentValid(candidate, accepted)
+            }
+          }
+        case None =>
+          val predecessors = controller.base +: controller.completed.map(step => O.Snapshot(step.commit.identity, step.commit.tree))
+          candidates.zip(controller.completed).zip(predecessors).forall { case ((candidate, closed), predecessor) =>
+            closed.qualifiedCheckpoint.isEmpty || candidate.committedWork.exists(_.acceptedTip == predecessor)
+          }
+      })
+  }
+
+  private def _has_replanned_checkpoint(prefix: Vector[O.AcceptedStep]): Boolean =
+    prefix.exists(value => value.closed.qualifiedCheckpoint.nonEmpty && value.effectiveAnchor != value.logicalPredecessor)
+
+  private[admission] def recoveryStepBases(controller: O.State,
+    prefix: Vector[O.AcceptedStep]): Option[Vector[O.AcceptedStepBase]] =
+    Option.when(_has_replanned_checkpoint(prefix))(controller.acceptedStepBases)
 
   private def _valid_release_preparation(t: Target, preparation: ReleasePreparation): Boolean =
     preparation != null && CommitHygiene.decodeC(preparation.hygieneMode).isSuccess &&
@@ -357,6 +369,7 @@ private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[C.Payload], repository: K.RepositorySnapshot, policy: Policy): Consequence[Target] = for {
     _ <- originalSourceC(controller, from)
+    prefix <- C.acceptedCandidatesC(controller, completedCandidates)
     original <- GoalPhaseNativeHistory.prefixC(session.current, from.revision)
     _ <- if (original == from) Consequence.unit else _invalid("source differs from actual history")
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, C.codec)
@@ -396,7 +409,8 @@ private[smworkflow] object GoalPhaseWholePhaseCandidateRecovery {
       staged._1.revision.value.toString, d.target.root.toString, d.target.localBranch, d.candidatePaths,
       (documentPolicy.toVector.flatMap(_.paths) ++ recordingPaths).distinct, documentPolicy, recordingPaths,
       completedCandidates, _native_reference(from, "inspection").identity, "1", inspectionrecord.revision.value.toString,
-      inspected._2, staged._2, "UNKNOWN", "termination-unconfirmed", repository, policy, preparation._2)
+      inspected._2, staged._2, "UNKNOWN", "termination-unconfirmed", repository, policy, preparation._2,
+      recoveryStepBases(controller, prefix))
     _ <- if (target.controller.base == session.started.receipt.payload.value.base && validTarget(target)) Consequence.unit
       else _invalid("all-closed controller, completed candidates, inspection or contiguous staging prefix differs")
   } yield target

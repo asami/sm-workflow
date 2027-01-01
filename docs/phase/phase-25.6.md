@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-01 (Asia/Tokyo)
-Scheduled: after [Phase 40](phase-40.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 31](phase-31.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: [Phase 25.4](phase-25.4.md) common AI dispatch
 Checklist: [Phase 25.6 acceptance](phase-25.6-checklist.md)
 
@@ -102,6 +102,90 @@ receipts and accepted work where the comparison conditions match.
 | --- | --- | --- |
 | P256-14 | P33-04 and P33-05 | In ordinary multi-Step work, reconcile every applicable WorkOrder with its adopted strategy and final API or CLI input. Measure guidance coverage and include review, repair and re-review when issued. Observe a real Claude Code spot result admitted through the Codex parent in the same ongoing Session. Record any coverage or attribution gaps alongside the relevant receipts. |
 | P256-15 | P33-05 | Hold the execution route fixed when comparing with and without guidance. Then hold guidance, work and acceptance conditions fixed when comparing routes. For each accepted Step and whole Phase, count all attempts, fallback, rework, elapsed time, allowance use and paid cost. Use independent review to assess missed defects and false findings. Report unfinished runs and unknown measurements. Require demonstrated savings at preserved quality before recommending a route. |
+
+### P256-15 — Compare model and reasoning effort by work type
+
+Use ordinary cases from [P283-05](phase-28.3.md#p283-05--collect-repair-cases-for-ai-tuning)
+and P256-14. Group by work kind, purpose and effective execution class.
+Treat the current defaults as hypotheses. Start with these paired comparisons.
+
+| Work | Choice A | Choice B |
+| --- | --- | --- |
+| Routine repair | Sonnet medium | Sonnet high |
+| Difficult repair | Sonnet high | Opus medium |
+| Integration review | Sonnet high | Opus medium |
+| Strategy design | Opus medium | Astra medium |
+| Deep reasoning | Sol xhigh | Astra medium |
+| Routine review | Sol medium | Sonnet medium |
+
+Use multiple distinct cases per group. Match the starting candidate, issue,
+instructions, template version, available evidence, tools, validation and
+acceptance criteria. Reuse comparable receipts or run controlled trials on
+independent copies. Keep cache conditions comparable. Record transport and
+material differences between providers. A paired change of model and effort
+measures the combination. Isolate effort with the same model where possible.
+
+Record the requested model and effort, final API fields or CLI arguments,
+observed model and effort when supplied, provider, allowance and attempt ID.
+Separate ineligible routes, preflight refusals, actual calls, rejected answers
+and verified outcomes. Record unavailable combinations and missing observations.
+Respect eligibility and spending limits. Claude Opus high and max require
+explicit selection even in trials.
+
+Report sample sizes, first-attempt verified repair rate, retries, rework,
+fallback rate and unfinished work. Independently check missed defects and
+false findings against known cases. Verify repairs by recompilation and
+applicable tests. Include evidence follow-ups, fallback, revalidation and
+re-review through final acceptance. For each starting choice, divide total
+paid cost across all cases, including failures, by accepted tasks. Report
+elapsed time, allowance consumption and input, output and reasoning tokens
+separately, avoiding double counting reasoning included in output. Show
+unknown metrics as unavailable and leave unit cost undefined at zero accepts.
+
+For repair trials, replay two decisions on each saved P283-05 attempt,
+one using its explicit completion claim alone and one requiring the
+applicable recheck as well. Freeze the diff and use the same independent
+behavioral reference for both decisions. Use held-out paired equality
+controls or independently adjudicated outcomes, separate from the checks
+used by the decision under evaluation. If only the decision check exists,
+report claim/check disagreement and leave the effect on precision unknown.
+This replay requires zero model calls. Keep it separate from new model trials.
+
+Group by provider, model, effort and diagnostic family. Report numerator,
+denominator and exclusions for each measure.
+
+- Count complete claims among explicit assessments and verified fixes among
+  evaluable applied attempts. Also report final verified cases once per case.
+- For each decision, count correct and false completions and missed fixes.
+  Precision is correct completions divided by evaluable completions.
+  Report false claims prevented over original false claims and correct
+  claims lost over original correct claims, with counts and rates.
+- Count newly failing controls among previously passing matched controls.
+  Report missed invalid comparisons and false blockers on valid comparisons.
+  Reconcile unchanged actual fix counts across the two decisions.
+- Report missing claims, unapplied edits and unmatched outcomes separately.
+  Use the common evaluable cohort and leave zero-denominator rates undefined.
+  Report tokens and elapsed time per accepted task alongside paid cost,
+  including all retries. Charge the original execution once across replay.
+
+Hand [P255-03](phase-25.5.md#p255-03--template-specific-model-suitability)
+the paired evidence, quality assessment, costs, limitations and recommendation
+per group. Retain the baseline where evidence is insufficient or ambiguous.
+
+### Qualification carried forward from Phase 36
+
+[Phase 36](phase-36.md) closed on 2026-12-29 without these 11 items, with the agreement of the user.
+The [measurements](../spec/bounded-ai-evidence.md) and the
+[open items](phase-36-checklist.md#evidence-and-open-items-of-p36-11) are the starting point.
+None of them is met by the transfer.
+
+| Step | Phase 36 conditions | Verification |
+| --- | --- | --- |
+| P256-16 | P36-08-AC-01, 02 and 05 | Oversized reviews on Claude Code were measured outside the workflow only. Register the program for large inputs on a host, settle the 524,288-byte limit of its bridge, and account for the oversized reviews, the repair exclusions and the 105 non-evaluations with ordinary runs. |
+| P256-17 | P36-05-AC-02 to 04, P36-11-AC-02 and 03 | Answer the same cases with and without evidence selection. Compare quality, tokens, elapsed time and cost per accepted task. Include known findings, so that missed defects are visible. |
+| P256-18 | P36-11-AC-05 | About 19 answers of the local model gave no usable repair of a failed test. Decide from ordinary work whether the local model keeps this work or the free allowance takes it first. |
+| P256-19 | P36-11-AC-13 | One adopted free review missed four known defects. Check adopted reviews independently against known findings. A difficult review never passes on the verdict of `gpt-5.6-terra` alone. |
+| P256-20 | P36-11-AC-14 | Tune the free-route limit, the deadlines and the follow-up reserve with the records of ordinary operation. The failed-test repairs and local reviews of Phase 36 repeat one retained case on a changed build, so collect different cases with the ordinary checks. |
 
 ### Follow-up observations
 

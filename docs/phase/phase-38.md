@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-15 (Asia/Tokyo)
-Schedule: [Phase 17](phase-17.md) → [Phase 37](phase-37.md) → Phase 38 → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Schedule: after [Phase 40.1](phase-40.1.md), before [Phase 22](phase-22.md).
 Checklist: [Phase 38 acceptance](phase-38-checklist.md)
 Design rationale: [Runtime orchestration](../journal/2026/12/2026-12-15-delegate-task-runtime-orchestration.md)
 
@@ -47,6 +47,15 @@ unresolvable handoff before dispatch or destination mutation as applicable.
 Keep the pending request available for correction. Distinguish delivery,
 worker launch and the [Phase 17 work start acknowledgement](phase-17.md#work-start-acknowledgement).
 
+Deliver through Codex first. Keep chat transport behind a replaceable
+adapter, so that Claude Code can be added later without changes to request
+construction, delivery state or recovery. This Phase does not implement
+the Claude Code transport.
+
+Show the active request and the order of the waiting requests for each
+destination chat. Derive both from the retained queue. The queue keeps its
+current order.
+
 ### P38-03 — Receive the outcome and continue the requester
 
 Prepare the return from retained destination results. Match incoming replies,
@@ -74,8 +83,28 @@ Align the public specifications, packaged skills, installed callers and
 shared host contract. Replay the Phase 34 dependency handoff as a controlled
 two-chat scenario using normal installed entry points and independent review.
 
+### P38-06 — Qualify free and local routes for delegated work
+
+Resolve the review and repair references of a DelegateTask on its
+destination host against the issued candidate and scope. Start from the
+[P36-08](phase-36.md#p36-08--separate-route-eligibility-from-payload-construction) classification of absent, unreadable, stale and
+out-of-scope references. Supply the authorized excerpts to the evidence
+form, routing, splitting and admission of [Phase 36](phase-36.md) unchanged. Until this Step is delivered, delegated reviews and
+repairs continue on the caller's route.
+
+## Future consideration
+
+These ideas are outside the acceptance conditions. Reconsider them if the
+present operation causes a problem in actual use.
+
+- **Representative chat:** register one representative chat for each project
+  and send every request there. Today the user chooses the representative
+  chat, and sm-workflow does not manage it.
+- **Direct work beside the representative:** notify the user, or stop, when
+  direct `sm-*` work starts while the representative is active. Stopping needs
+  an explicit exception to the shared `workbench-control.md` rule and cannot
+  prevent manual edits.
+
 ## Handoff
 
-Close against the [checklist](phase-38-checklist.md). Pass the retained
-candidate and validation references to [Phase 36](phase-36.md) for diagnostic
-enrichment. Phase 38 can qualify with the existing compiler baseline.
+Close against the [checklist](phase-38-checklist.md). Compare delegated-route results with the [Phase 25.6](phase-25.6.md) baseline and retain the validation references.

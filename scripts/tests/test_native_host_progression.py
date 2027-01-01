@@ -72,6 +72,7 @@ class NativeHostProgressionSpecification(unittest.TestCase):
         self.runtime_root = self.root / "runtime_root"
         self.task = self.runtime_root / "target/sm-workflow/tasks/owned-task"
         self.task.mkdir(parents=True)
+        self.host_inputs = self.runtime_root / "target/sm-workflow/host/inputs"
         for path in (
             self.executable,
             self.runtime_root / ".textus/config.json",
@@ -257,6 +258,192 @@ class NativeHostProgressionSpecification(unittest.TestCase):
                 for index, directory in enumerate((output / "projection", output, output / "advance")):
                     self.assertEqual((directory / "response.json").read_bytes(), self.raw(responses[index]))
 
+    def test_submit_and_complete_stage_generated_projection_inputs_under_the_host_root(self):
+        # Given an existing host root and a nested task output for each public transport.
+        self.host_inputs.mkdir(parents=True)
+        override = self.root / "registered inputs"
+        override.mkdir()
+        for action in ("submit", "complete"):
+            for transport in ("inline", "envelope", "compact", "resource"):
+                with self.subTest(action=action, transport=transport):
+                    output = self.output() / "nested call"
+                    result, projection = self.retained_goal(output, transport)
+                    root = override if transport == "envelope" else self.host_inputs
+                    stage = root / self.task.name / output.relative_to(self.task) / "projection"
+                    inline = transport in {"inline", "envelope"}
+                    external_source = projection["result_resource"]
+                    if inline:
+                        projection["result_resource"] = (stage / "input.json").as_uri()
+                    result["summary"] = "Fixture retained 結果"
+                    projected_text = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+                    projection["result_json"] = projected_text
+                    argv = self.args(output)
+                    argv[argv.index("--action") + 1] = action
+                    if root == override:
+                        argv += ["--input-root", str(override)]
+                    responses = [projection, self.submit_response()]
+                    operations = ["projectSemanticWorkResult", GOAL_PAIR[0]]
+                    log_dirs = [output / "projection", output]
+                    if action == "complete":
+                        responses.append(self.advance_response("Wait"))
+                        operations.append("advanceGoalPhase")
+                        log_dirs.append(output / "advance")
+
+                    # When the caller projects and submits the public result.
+                    status, _observed, diagnostic, calls, _native = self.call(output, responses, argv=argv)
+
+                    # Then only generated inputs use the host root and native logs stay in the task output.
+                    self.assertEqual(status, 0, diagnostic)
+                    self.assertEqual([call[1].rsplit(".", 1)[-1] for call in calls], operations)
+                    self.assertEqual(json.loads(calls[0][3])["resultResource"], projection["result_resource"])
+                    if inline:
+                        supplied_result = json.loads(self.submission.read_bytes())["result"]
+                        expected_input = supplied_result["result"] if transport == "envelope" else supplied_result
+                        self.assertEqual(json.loads((stage / "input.json").read_bytes()), expected_input)
+                    else:
+                        self.assertEqual(projection["result_resource"], external_source)
+                        self.assertFalse((stage / "input.json").exists())
+                    self.assertNotIn("--result", calls[1])
+                    self.assertEqual(calls[1][calls[1].index("--resultResource") + 1],
+                                     (stage / "public-result.json").as_uri())
+                    self.assertEqual((stage / "public-result.json").read_bytes(), projected_text.encode("utf-8"))
+                    self.assertEqual({path.name for path in (output / "projection").iterdir()},
+                                     {"response.json", "stderr.log"})
+                    for index, directory in enumerate(log_dirs):
+                        self.assertEqual((directory / "response.json").read_bytes(), self.raw(responses[index]))
+                        self.assertEqual((directory / "stderr.log").read_bytes(), f"fixture stderr {index}".encode())
+
+    def test_input_root_refuses_invalid_overrides_and_an_unsafe_conventional_root(self):
+        # Given an unavailable override or a conventional root that exists but is unsafe.
+        self.host_inputs.parent.mkdir(parents=True)
+        linked = self.root / "linked-inputs"
+        linked.symlink_to(self.root / "missing-inputs")
+        for override in ("relative", str(self.root / "missing-inputs"), str(linked), None):
+            with self.subTest(override=override):
+                output = self.output()
+                self.retained_goal(output)
+                argv = self.args(output)
+                if override is None:
+                    self.host_inputs.symlink_to(self.root / "missing-default")
+                else:
+                    argv += ["--input-root", override]
+
+                # When complete tries to select the input directory.
+                status, _observed, _diagnostic, calls, _native = self.call(output, [], argv=argv)
+
+                # Then it refuses before native execution and without writing a legacy projection input.
+                self.assertEqual(status, 2)
+                self.assertEqual(calls, [])
+                self.assertEqual([path for path in output.rglob("*") if path.is_file()], [])
+                if override is not None:
+                    self.assertEqual(list(output.iterdir()), [])
+
+        # Given a regular file at the conventional location.
+        self.host_inputs.unlink()
+        self.host_inputs.write_bytes(b"keep this file")
+        output = self.output()
+        self.retained_goal(output)
+
+        # When the caller is invoked, then the file remains intact and no operation is launched.
+        status, _observed, _diagnostic, calls, _native = self.call(output, [])
+        self.assertEqual(status, 2)
+        self.assertEqual(calls, [])
+        self.assertEqual([path for path in output.rglob("*") if path.is_file()], [])
+        self.assertEqual(self.host_inputs.read_bytes(), b"keep this file")
+
+    def test_direct_routes_do_not_open_an_unusable_conventional_input_root(self):
+        # Given direct legacy Goal and Split requests that require no generated inputs.
+        self.host_inputs.parent.mkdir(parents=True)
+        outside = self.root / "unselected-inputs"
+        outside.mkdir()
+        for root_kind in ("file", "symlink"):
+            if root_kind == "file":
+                self.host_inputs.write_bytes(b"unselected input root")
+            else:
+                self.host_inputs.symlink_to(outside, target_is_directory=True)
+            for family, action in (("GoalPhase", "submit"), ("GoalPhase", "complete"),
+                                   ("SplitPhase", "complete")):
+                with self.subTest(root_kind=root_kind, family=family, action=action):
+                    self.select(family, SPLIT_PAIRS[0] if family == "SplitPhase" else GOAL_PAIR)
+                    output = self.output()
+                    argv = self.args(output)
+                    argv[argv.index("--action") + 1] = action
+                    responses = [self.submit_response()]
+                    operations = [self.pair[0]]
+                    if action == "complete":
+                        responses.append(self.advance_response("Wait"))
+                        operations.append("advance" + family)
+
+                    # When the caller executes the direct route with the unusable default present.
+                    status, _observed, diagnostic, calls, _native = self.call(output, responses, argv=argv)
+
+                    # Then it submits once and advances only for complete, with no generated paths.
+                    self.assertEqual(status, 0, diagnostic)
+                    self.assertEqual([call[1].rsplit(".", 1)[-1] for call in calls], operations)
+                    expected_paths = {"response.json", "stderr.log"}
+                    if action == "complete":
+                        expected_paths.update({"advance/response.json", "advance/stderr.log"})
+                    self.assertEqual({path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()},
+                                     expected_paths)
+            if root_kind == "file":
+                self.assertEqual(self.host_inputs.read_bytes(), b"unselected input root")
+            else:
+                self.assertTrue(self.host_inputs.is_symlink())
+                self.assertEqual(list(outside.iterdir()), [])
+            self.host_inputs.unlink()
+
+    def test_input_root_option_is_inapplicable_to_advance(self):
+        # Given an existing input root supplied to an unrelated action.
+        self.host_inputs.mkdir(parents=True)
+        output = self.output()
+        argv = self.args(output)[:-4] + ["--input-root", str(self.host_inputs)]
+        argv[argv.index("--action") + 1] = "advance"
+
+        # When Advance attempts to use the option, then no native call is made.
+        status, _observed, diagnostic, calls, _native = self.call(output, [], argv=argv)
+        self.assertEqual(status, 2)
+        self.assertIn("action-inapplicable argument", diagnostic)
+        self.assertEqual(calls, [])
+
+    def test_host_staging_refuses_occupied_or_symlinked_paths_before_submit(self):
+        # Given separately occupied or redirected task log and generated-input paths.
+        self.host_inputs.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        for occupied in ("output", "empty-stage", "stage-symlink", "ancestor-symlink", "preparation"):
+            with self.subTest(occupied=occupied):
+                output = self.output()
+                self.retained_goal(output)
+                material = self.host_inputs / self.task.name / output.relative_to(self.task)
+                argv = self.args(output)
+                if occupied == "output":
+                    (output / "response.json").write_bytes(b"existing response")
+                elif occupied == "empty-stage":
+                    (material / "projection").mkdir(parents=True)
+                elif occupied == "stage-symlink":
+                    material.mkdir(parents=True)
+                    (material / "projection").symlink_to(outside, target_is_directory=True)
+                elif occupied == "ancestor-symlink":
+                    material.symlink_to(outside, target_is_directory=True)
+                else:
+                    self.select_human()
+                    argv = self.human_args(output)
+                    (material / "preparation").mkdir(parents=True)
+
+                # When complete attempts to use these paths.
+                status, _observed, _diagnostic, calls, _native = self.call(output, [], argv=argv)
+
+                # Then no native call, overwrite, or write through the link occurs.
+                self.assertEqual(status, 2)
+                self.assertEqual(calls, [])
+                self.assertEqual(list(outside.iterdir()), [])
+                if occupied == "output":
+                    self.assertEqual((output / "response.json").read_bytes(), b"existing response")
+                elif occupied == "empty-stage":
+                    self.assertEqual(list((material / "projection").iterdir()), [])
+                elif occupied == "preparation":
+                    self.assertEqual(list((material / "preparation").iterdir()), [])
+
     def test_retained_goal_projection_refuses_crossed_or_missing_metadata_before_submit(self):
         cases = [("result_type", "GoalTaskWorkResult"), ("work_resource", "sm-workflow-work:other"),
                  ("result_resource", "file:///other.json"), ("submit_session_id", "other"),
@@ -280,6 +467,8 @@ class NativeHostProgressionSpecification(unittest.TestCase):
     def test_retained_goal_review_imports_evidence_for_the_projected_result_before_submit(self):
         # Given an independently completed review of the exact retained work.
         output = self.output()
+        self.host_inputs.mkdir(parents=True)
+        material = self.host_inputs / self.task.name / output.relative_to(self.task)
         _result, projection = self.retained_goal(output, "resource")
         detail = json.loads(self.request.read_text())
         detail["response"]["work"] = {"kind": "ReviewStep", "review": {"review_context": {"fixture": True}}}
@@ -308,17 +497,22 @@ class NativeHostProgressionSpecification(unittest.TestCase):
                          ["projectSemanticWorkResult", "prepareEvidence", "readPreparedImport",
                           GOAL_PAIR[0], "advanceGoalPhase"])
         prepared_input = json.loads(calls[1][3])
-        expected_result = (output / "projection/public-result.json").as_uri()
+        expected_result = (material / "projection/public-result.json").as_uri()
+        self.assertEqual(json.loads(calls[0][3])["resultResource"], supplied["resultResource"])
         self.assertEqual(prepared_input,
                          dict(provenance, family="GoalPhase", kind="review", request=detail["reference"]["resource"],
-                              result=expected_result, reference=(output / "preparation/resultReference.json").as_uri(),
-                              executionEvidence=(output / "preparation/executionEvidence.json").as_uri()))
+                              result=expected_result, reference=(material / "preparation/resultReference.json").as_uri(),
+                              executionEvidence=(material / "preparation/executionEvidence.json").as_uri()))
         for field in ("resultReference", "executionEvidence"):
-            self.assertEqual(json.loads((output / "preparation" / (field + ".json")).read_text()), supplied[field])
+            self.assertEqual(json.loads((material / "preparation" / (field + ".json")).read_text()), supplied[field])
         self.assertEqual(json.loads(calls[2][3]), reference)
         self.assertIn("--textus.import.data.file=" + str(output / "preparation/detail/response.json"), calls[3])
         self.assertEqual(calls[3][calls[3].index("--resultResource") + 1], expected_result)
-        self.assertEqual(json.loads((output / "projection/public-result.json").read_text()), result)
+        self.assertEqual((material / "projection/public-result.json").read_bytes(), projection["result_json"].encode())
+        self.assertEqual({path.name for path in (output / "preparation").iterdir()},
+                         {"response.json", "stderr.log", "detail"})
+        self.assertEqual((output / "preparation/detail/response.json").read_bytes(), self.raw(importer))
+        self.assertEqual((output / "preparation/detail/stderr.log").read_bytes(), b"fixture stderr 2")
         self.assertFalse(any(arg.startswith("--textus.import.data.file=") for arg in calls[4]))
 
     def test_retained_goal_review_stops_before_submit_without_host_evidence(self):
@@ -476,11 +670,15 @@ class NativeHostProgressionSpecification(unittest.TestCase):
         self.assert_success(output, responses)
 
     def test_human_complete_prepares_imports_submits_and_advances_once(self):
-        # Given actual-shaped independent fixture inputs and an opaque issued Human, using either native spelling.
+        # Given an opaque issued Human and independent fixture inputs with legacy or host-root staging.
         for wire in (False, True):
             with self.subTest(wire=wire):
                 self.select_human(wire)
                 output = self.output()
+                material = output
+                if wire:
+                    self.host_inputs.mkdir(parents=True)
+                    material = self.host_inputs / self.task.name / output.relative_to(self.task)
                 config = (self.runtime_root / ".textus/config.json").read_bytes()
                 request = self.request.read_bytes()
                 prepared = {"datastore": [{"fixture": "native-generated rows, not live consent"}]}
@@ -508,7 +706,7 @@ class NativeHostProgressionSpecification(unittest.TestCase):
                 self.assertEqual(value["request"], self.request.as_uri())
                 for field, source in (("result", "answer"), ("reference", "resultReference"),
                                       ("executionEvidence", "executionEvidence")):
-                    path = output / "preparation" / (source + ".json")
+                    path = material / "preparation" / (source + ".json")
                     self.assertEqual(value[field], path.as_uri())
                     self.assertEqual(json.loads(path.read_text()), supplied[source])
                 pairs = ["--sessionId", self.outer_id]
@@ -524,6 +722,9 @@ class NativeHostProgressionSpecification(unittest.TestCase):
                 for index, directory in enumerate((output / "preparation", output, output / "advance")):
                     self.assertEqual((directory / "response.json").read_bytes(), self.raw(responses[index]))
                     self.assertEqual((directory / "stderr.log").read_bytes(), ("fixture stderr " + str(index)).encode())
+                if wire:
+                    self.assertEqual({path.name for path in (output / "preparation").iterdir()},
+                                     {"response.json", "stderr.log"})
 
     def test_human_complete_consumes_exact_retained_import_detail_without_printing_the_full_body(self):
         # Fixture responses qualify caller transport only; installed/native authority

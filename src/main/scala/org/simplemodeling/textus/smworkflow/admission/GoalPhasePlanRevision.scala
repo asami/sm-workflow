@@ -46,16 +46,36 @@ private[smworkflow] object GoalPhasePlanRevision {
   val remainingPurposeScope = "remaining-purpose"
   val phaseRepairInventoryScope = "phase-repair-inventory"
   val phaseAcceptanceDeferralScope = "phase-acceptance-deferral"
+  final case class InventoryRevisionSource(sessionId: String, decisionRevision: String)
+  object InventoryRevisionSource {
+    given Encoder[InventoryRevisionSource] = deriveEncoder
+    given Decoder[InventoryRevisionSource] = _decoder(deriveDecoder[InventoryRevisionSource],
+      Set("sessionId", "decisionRevision"), value =>
+        _check(_identity(value.sessionId) && _native_revision(value.decisionRevision).nonEmpty,
+          "inventory revision source is invalid"))
+  }
+
   final case class Captured(proposal: Proposal, plan: O.Plan, documents: Option[D.Bound] = None,
-    revisionScope: Option[String] = None)
+    revisionScope: Option[String] = None, inventoryRevisionSource: Option[InventoryRevisionSource] = None)
   object Captured {
     given Encoder[Captured] = Encoder.instance(value => Json.obj(
       "proposal" -> value.proposal.asJson, "plan" -> value.plan.asJson).mapObject { fields =>
       val documents = value.documents.fold(fields)(documents => fields.add("documents", documents.asJson))
-      value.revisionScope.fold(documents)(scope => documents.add("revisionScope", Json.fromString(scope)))
+      val scoped = value.revisionScope.fold(documents)(scope => documents.add("revisionScope", Json.fromString(scope)))
+      value.inventoryRevisionSource.fold(scoped)(source => scoped.add("inventoryRevisionSource", source.asJson))
     })
     given Decoder[Captured] = _decoder(deriveDecoder[Captured], Set("proposal", "plan"),
-      validateCapturedC, Set("documents", "revisionScope"))
+      validateCapturedC, Set("documents", "revisionScope", "inventoryRevisionSource"))
+  }
+
+  private[admission] val stepDeferralProposalDecoder: Decoder[Proposal] =
+    _decoder(deriveDecoder[Proposal], Set("identity", "revision", "reason", "plan"),
+      validateProposalC(_, allowEmptySteps = true))
+
+  private[admission] val stepDeferralCaptureDecoder: Decoder[Captured] = {
+    given Decoder[Proposal] = stepDeferralProposalDecoder
+    _decoder(deriveDecoder[Captured], Set("proposal", "plan"), validateCapturedC(_, allowEmptySteps = true),
+      Set("documents", "revisionScope", "inventoryRevisionSource"))
   }
 
   def validateOptionC(value: Option[Proposal]): Consequence[Unit] =
@@ -113,33 +133,112 @@ private[smworkflow] object GoalPhasePlanRevision {
   def publicCaptured(value: Option[Captured]): Option[Record] =
     value.map(captured => GoalPhaseNativeMetadata.record(captured.asJson))
 
-  def validateProposalC(value: Proposal): Consequence[Unit] = for {
+  def validateProposalC(value: Proposal): Consequence[Unit] = validateProposalC(value, allowEmptySteps = false)
+
+  private[admission] def validateProposalC(value: Proposal, allowEmptySteps: Boolean): Consequence[Unit] = for {
     _ <- _check(value != null, "planRevision is invalid")
     _ <- _check(_identity(value.identity), "planRevision.identity requires a valid proposal identity")
     _ <- _check(_identity(value.revision), "planRevision.revision requires a valid proposal revision")
     _ <- _check(_reason(value.reason), "planRevision.reason requires a nonempty rationale")
-    _ <- O.validatePlanC(value.plan)
+    _ <- O.validatePlanC(value.plan, allowEmptySteps)
     _ <- _check(value.plan.effectiveAcceptance.isEmpty, "proposal must contain a raw complete Plan")
   } yield ()
 
-  def validateCapturedC(value: Captured): Consequence[Unit] = for {
+  def validateCapturedC(value: Captured): Consequence[Unit] = validateCapturedC(value, allowEmptySteps = false)
+
+  private[admission] def validateCapturedC(value: Captured, allowEmptySteps: Boolean): Consequence[Unit] = for {
     _ <- _check(value != null, "captured business input is absent")
-    _ <- validateProposalC(value.proposal)
-    _ <- O.validatePlanC(value.plan)
+    _ <- validateProposalC(value.proposal, allowEmptySteps)
+    _ <- O.validatePlanC(value.plan, allowEmptySteps)
     _ <- A.savedPlanC(value.plan)
     _ <- _check(value.revisionScope != null && value.revisionScope.forall(scope =>
       Set(remainingPurposeScope, phaseRepairInventoryScope, phaseAcceptanceDeferralScope)(scope)),
       "captured revision scope is invalid")
+    _ <- _check(value.inventoryRevisionSource != null, "captured inventory revision source Option is absent")
     raw = value.plan.copy(effectiveAcceptance = None)
-    _ <- _check(raw == value.proposal.plan ||
-      (value.revisionScope.contains(phaseRepairInventoryScope) && raw.steps.size == value.proposal.plan.steps.size &&
-        _inherit_classifications(value.proposal.plan, raw) == raw),
-      "captured Plan differs from its raw proposal beyond omitted inventory classifications")
+    _ <- value.inventoryRevisionSource match {
+      case Some(source) => _check(source != null && _identity(source.sessionId) &&
+        _native_revision(source.decisionRevision).nonEmpty && value.revisionScope.isEmpty &&
+        raw == value.proposal.plan.copy(revision = _inventory_revision(value.proposal.plan.revision, _source_suffix(source))),
+        "captured Plan differs from its source-assigned inventory revision")
+      case None => _check(raw == value.proposal.plan ||
+        (value.revisionScope.contains(phaseRepairInventoryScope) && raw.steps.size == value.proposal.plan.steps.size &&
+          _inherit_classifications(value.proposal.plan, raw) == raw),
+        "captured Plan differs from its raw proposal beyond omitted inventory classifications")
+    }
     _ <- _check(value.documents != null, "captured documents Option is null")
     _ <- _check(!value.revisionScope.exists(Set(remainingPurposeScope, phaseAcceptanceDeferralScope)) || value.documents.isEmpty,
       "remaining-purpose and Phase acceptance deferral require absent selected documents")
     _ <- value.documents.fold(Consequence.unit)(_documents_c(value.plan, _))
   } yield ()
+
+  /** Keep the historic native inventory revision spelling. Qualification may
+    * use a provisional suffix without retaining it in any saved Plan.
+    */
+  private[admission] def currentInventoryPlan(previous: O.Plan, proposed: O.Plan, suffix: String): O.Plan =
+    if (proposed.revision == previous.revision) proposed.copy(revision = _inventory_revision(previous.revision, suffix))
+    else proposed
+
+  /** Resolve the retained proposal before any authority or candidate checks.
+    * An equivalent Plan uses the original semantic proposal even when a
+    * caller supplies other revision labels. Different Plans retain normal admission.
+    */
+  private[admission] def captureRetainedInventoryC(controller: O.State, work: GoalPhaseNativeWork.Request,
+    result: GoalPhaseNativeWork.Result, supplied: Proposal, documents: Option[D.Bound]):
+      Consequence[Option[Captured]] = result.planRevision match {
+    case Some(raw) if raw.plan.revision == controller.plan.revision &&
+        controller.plan.steps.lift(controller.cursor).exists(step =>
+          raw.plan.steps.lift(controller.cursor).exists(_.ownedPaths.size > step.ownedPaths.size)) =>
+      for {
+        source <- _inventory_source_c(work)
+        plan = currentInventoryPlan(controller.plan, raw.plan, _source_suffix(source))
+        sameinventory = O.sameCurrentInventoryPlan(supplied.plan.copy(revision = raw.plan.revision), raw.plan)
+        selected <- if (supplied.plan.revision == plan.revision && supplied != raw.copy(plan = plan))
+          Consequence.stateConflict("GoalPhase Plan revision: source-assigned inventory revision belongs to its exact retained proposal")
+        else if (sameinventory) for {
+          captured <- Consequence.success(Captured(raw, plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance),
+            documents, inventoryRevisionSource = Some(source)))
+          _ <- _check(controller.plan == work.selectedPlan && controller.cursor == work.completed.size &&
+            controller.completed == work.completed && controller.generation == work.generation &&
+            controller.base == work.originalBase, "inventory proposal crosses its original work and predecessor")
+          _ <- validateRetainedInventoryC(work, result, captured)
+        } yield Some(captured)
+        else Consequence.success(Option.empty[Captured])
+      } yield selected
+    case _ => Consequence.success(None)
+  }
+
+  private[admission] def validateRetainedInventoryC(work: GoalPhaseNativeWork.Request,
+    result: GoalPhaseNativeWork.Result, captured: Captured): Consequence[Unit] =
+    captured.inventoryRevisionSource.fold(Consequence.unit) { source => for {
+      expected <- _inventory_source_c(work)
+      _ <- _check(source == expected && result.outcome == "decision-needed" &&
+        Set("ImplementStep", "RepairStep")(work.kind) && result.planRevision.contains(captured.proposal) &&
+        work.stepIdentity == work.selectedPlan.steps.lift(work.completed.size).map(_.identity),
+        "inventory revision crosses its actual requesting work or raw proposal")
+      _ <- validateCapturedScopeC(work.selectedPlan, work.completed.size, captured)
+    } yield () }
+
+  private[admission] def validateInventoryFrontierC(captured: Captured, sessionId: String,
+    decisionRevision: String, reopened: Option[Captured] = None): Consequence[Unit] =
+    captured.inventoryRevisionSource.fold(Consequence.unit) { source =>
+      _check(source.sessionId == sessionId && (source.decisionRevision == decisionRevision || reopened.contains(captured)),
+        "inventory revision crosses its original or retained reopened Decision")
+    }
+
+  private def _inventory_source_c(work: GoalPhaseNativeWork.Request): Consequence[InventoryRevisionSource] =
+    _native_revision(work.sourceRevision).filter(_ <= Long.MaxValue - 2L).filter(_ => _identity(work.instanceIdentity))
+      .fold[Consequence[InventoryRevisionSource]](
+        Consequence.stateConflict("GoalPhase Plan revision: inventory requires a native issuing revision and Session")) { revision =>
+        Consequence.success(InventoryRevisionSource(work.instanceIdentity, (revision + 2L).toString))
+      }
+
+  private def _inventory_revision(previous: String, suffix: String): String = previous + "-inventory-" + suffix
+
+  private def _source_suffix(source: InventoryRevisionSource): String = source.sessionId + "-" + source.decisionRevision
+
+  private def _native_revision(value: String): Option[Long] =
+    Option(value).flatMap(_.toLongOption).filter(revision => revision > 0 && revision.toString == value)
 
   def captureC(controller: O.State, proposal: Proposal, project: Option[A.Project]): Consequence[Captured] = for {
     _ <- validateProposalC(proposal)
@@ -244,6 +343,11 @@ private[smworkflow] object GoalPhasePlanRevision {
         _ <- _check(expected == captured.plan, "inventory classifications do not match the exact saved predecessor")
       } yield ()
       case Some(`remainingPurposeScope`) => validateRemainingPurposeC(previous, cursor, captured.plan)
+      case None if captured.inventoryRevisionSource.nonEmpty => for {
+        _ <- _check(captured.proposal.plan.revision == previous.revision && previous.steps.isDefinedAt(cursor),
+          "inventory revision crosses its original Plan revision or current Step")
+        _ <- O.currentInventoryPathsC(previous, captured.plan, previous.steps(cursor).identity)
+      } yield ()
       case None => _check(!(cursor == previous.steps.size && captured.plan.steps.size == previous.steps.size &&
           captured.plan.acceptance != previous.acceptance) &&
         previous.phaseRepairInventory == captured.plan.phaseRepairInventory &&

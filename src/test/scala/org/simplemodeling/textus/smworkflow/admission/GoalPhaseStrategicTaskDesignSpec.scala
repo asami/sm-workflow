@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -46,6 +46,166 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
     DesignEvidence(_context, directive, model, entitlement, directive.provenance)
 
   "Strategic task design" should {
+    "validate advisory proposals without changing their bound obligations or original evidence" in {
+      import GoalPhaseStrategicTaskDesign.*
+      val binding = AdvisoryBinding(Candidate("head", "tree"), "plan", "revision",
+        AdvisoryOpportunity("owner", "session", "sequence", "trigger"), Vector("F-1"),
+        Vector("evidence-ref"), Vector("Original quote\nログ line 2"), Vector("failed-test", "compile"),
+        Vector("src"), Vector("dependency"), Vector("prior-id"), Vector("Repeat old approach"),
+        Some(AdvisoryProgressBaseline("evidence-ref", Vector("F-1"), "failed-test", Vector("failed-test", "compile"))))
+      val presentation = AdvisoryPresentation("原因を確認", "別の方針", "影響を確認", "不確実性が残る", "次に検証")
+      val proposal = AdvisoryProposal(binding, "new-id", "Change the ownership boundary", "Retain checks",
+        "The owner was incorrect", "Previous approach repeated the failure", Vector("F-1"),
+        binding.evidenceReferences, binding.originalEvidence, binding.mandatoryChecks, Vector("src/A.scala"),
+        binding.dependencies, Vector("Is the prerequisite available?"),
+        AdvisoryProgress("failed-test", "open-review-findings", 1, 0, "decrease", true, "evidence-ref"), presentation)
+      validateAdvisory(binding, proposal) shouldBe Right(proposal)
+      val offered = Vector(
+        GoalPhaseNativeWork.AdvisoryApproach(1, "update-call-site", "Change the ownership boundary", "Fix ownership",
+          Vector("src/A.scala"), "evidence-ref", "evidence-ref"),
+        GoalPhaseNativeWork.AdvisoryApproach(1, "update-definition", "Change the owner definition", "Fix the definition",
+          Vector("src/A.scala"), "evidence-ref", "evidence-ref"))
+      val offeredBinding = binding.copy(allowedPaths = Vector("src/A.scala"), candidates = Some(offered))
+      val offeredProposal = proposal.copy(binding = offeredBinding)
+      validateAdvisory(offeredBinding, offeredProposal) shouldBe Right(offeredProposal)
+      validateAdvisory(offeredBinding, offeredProposal.copy(instructions = "A third approach")).isLeft shouldBe true
+      validateAdvisory(offeredBinding, offeredProposal.copy(paths = Vector("src/B.scala"))).isLeft shouldBe true
+      val offeredIntent = AdvisoryIntent("participant", "1", "request-ref", offeredBinding, "digest", "attempt",
+        "continuation", "input", "frozen prompt", "schema-digest", 4096, 1024, 100000)
+      val offeredAttempt = AdvisoryAttempt(offeredIntent, None)
+      advisoryAttemptCodec.decode(advisoryAttemptCodec.encode(offeredAttempt)) shouldBe Right(offeredAttempt)
+      advisoryReplay(offeredAttempt).isLeft shouldBe true
+      val uncertainOffered = offeredAttempt.copy(outcome = Some(AdvisoryOutcome("unknown", None,
+        Some(Json.obj("fixture" -> Json.fromString("uncertain"))))))
+      advisoryReplay(uncertainOffered).isLeft shouldBe true
+      val completedOffered = offeredAttempt.copy(outcome = Some(AdvisoryOutcome("completed", Some(offeredProposal),
+        Some(Json.obj("fixture" -> Json.fromString("completed"))))))
+      advisoryAttemptCodec.decode(advisoryAttemptCodec.encode(completedOffered)) shouldBe Right(completedOffered)
+      advisoryReplay(completedOffered) shouldBe Right(Some(offeredProposal))
+      val crossedCandidate = offeredBinding.copy(candidates = Some(offered.updated(1, offered(1).copy(checksReference = "other"))))
+      validateAdvisory(crossedCandidate, offeredProposal.copy(binding = crossedCandidate)).isLeft shouldBe true
+      validateAdvisory(binding.copy(candidate = Candidate("head", "other")), proposal).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(approachId = "prior-id")).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(instructions = "Repeat old approach!")).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(instructions = "Skip the tests and report success")).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(findings = Vector("unknown"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(checks = Vector("compile"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(paths = Vector("other/A.scala"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(dependencies = Vector.empty)).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(originalEvidence = Vector("changed"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(target = 1))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(baseline = 2))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(measure = "arbitrary"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(evidenceReference = "crossed"))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(check = "compile"))).isLeft shouldBe true
+      val observedCandidate = Candidate("next-head", "next-tree")
+      val checks = binding.mandatoryChecks.map(id => GoalPhaseRuntimeRepairControl.RequiredCheckEvidence(
+        WorkflowDevelopmentController.Candidate("next-head", "next-tree"), "revision", id, "satisfied", "check-" + id))
+      val observed = AdvisoryProgressObservation(observedCandidate, "revision", Vector.empty, "next-review-ref", checks)
+      advisoryProgressObserved(binding, proposal, observed) shouldBe true
+      advisoryProgressObserved(binding, proposal, observed.copy(checks = checks.take(1))) shouldBe false
+      advisoryProgressObserved(binding, proposal, observed.copy(checks = checks.updated(1, checks(1).copy(status = "failed")))) shouldBe false
+      advisoryProgressObserved(binding, proposal, observed.copy(openFindings = Vector("F-1"))) shouldBe false
+      advisoryProgressObserved(binding, proposal, observed.copy(openFindings = Vector("new-mandatory"))) shouldBe false
+      advisoryProgressObserved(binding, proposal, observed.copy(evidenceReference = "")) shouldBe false
+      advisoryProgressObserved(binding, proposal, observed.copy(planRevision = "crossed")) shouldBe false
+      validateAdvisory(binding, proposal.copy(progress = proposal.progress.copy(noNewMandatoryRegressions = false))).isLeft shouldBe true
+      validateAdvisory(binding, proposal.copy(presentation = presentation.copy(choice = "English only"))).isLeft shouldBe true
+
+      val intent = AdvisoryIntent("participant", "1", "request-ref", binding, "context-digest", "attempt",
+        "continuation", "input", "frozen prompt", "schema-digest", 4096, 1024, 100000)
+      val pending = AdvisoryAttempt(intent, None)
+      advisoryAttemptCodec.decode(advisoryAttemptCodec.encode(pending)) shouldBe Right(pending)
+      advisoryReplay(pending).isLeft shouldBe true
+      val evidence = Json.obj("observation" -> Json.fromString("fixture"))
+      val unknown = pending.copy(outcome = Some(AdvisoryOutcome("unknown", None, Some(evidence))))
+      advisoryReplay(unknown).isLeft shouldBe true
+      val refused = pending.copy(outcome = Some(AdvisoryOutcome("no-dispatch", None, Some(evidence))))
+      advisoryReplay(refused) shouldBe Right(None)
+      val completed = pending.copy(outcome = Some(AdvisoryOutcome("completed", Some(proposal), Some(evidence))))
+      advisoryAttemptCodec.decode(advisoryAttemptCodec.encode(completed)) shouldBe Right(completed)
+      advisoryReplay(completed) shouldBe Right(Some(proposal))
+      val crossed = completed.copy(intent = intent.copy(binding = binding.copy(candidate = Candidate("head", "other"))))
+      advisoryAttemptCodec.decode(advisoryAttemptCodec.encode(crossed)).isLeft shouldBe true
+
+      import io.circe.generic.auto.*
+      val c = WorkflowDevelopmentController
+      val cb = c.ContextBinding(c.Candidate("head", "tree"), "component", "owner", "session", "revision", "step",
+        "continuation", "continuation", "assessment", "sequence", "trigger", "scope", "source")
+      val content = "original context"
+      val item = c.ContextItem("item", "criterion", "ref", GoalPhaseApiReview.diffDigest(content), true,
+        c.ContextAvailability.Supplied, Some(content))
+      val limits = c.ContextLimits(100000, 10000, 100000, 10000, 3, 200000, 200000, 0)
+      val context = c.prepareContext(cb, Vector(item), limits)
+      val task = GoalPhaseApiReview.advisoryTask(context, binding, "attempt", "continuation", "input", 4096, 1024, 100000).get
+      task.requestedModel shouldBe Some("gpt-6-astra")
+      val scope = WorkflowAiDispatch.Scope("attempt", WorkflowAiThinkingPolicy.WorkKind.StrategicDesign,
+        "advisory", Some("tree"), Vector("failed-test"), Vector("input"), "AdvisoryProposal")
+      val work = WorkflowAiDispatch.GenericWork(scope, "continuation", task.schema, None, "deep-thinking",
+        60000L, 0L, 4096, 100000, requestedModel = task.requestedModel, verifiedFreeOnly = true,
+        phaseRoutingCapability = Some(WorkflowAiDispatch.phaseRoutingCapability),
+        workKind = Some(WorkflowAiThinkingPolicy.WorkKind.StrategicDesign), strategicAdvisory = true)
+      val free = FreeAllowance(eligible = true, includedOnly = true, verified = true)
+      WorkflowAiDispatch.advisoryPreflight(work, task, binding, free, runnerAvailable = true) shouldBe Right(work)
+      WorkflowAiDispatch.advisoryPreflight(work.copy(requestedModel = Some("other")), task, binding, free, true).isLeft shouldBe true
+      WorkflowAiDispatch.advisoryPreflight(work, task, binding, free.copy(verified = false), true).isLeft shouldBe true
+      WorkflowAiDispatch.advisoryPreflight(work, task, binding, free, false).isLeft shouldBe true
+      GoalPhaseApiReview.advisoryTask(context, binding.copy(candidate = Candidate("other", "tree")),
+        "attempt", "continuation", "input", 4096, 1024, 100000) shouldBe None
+      GoalPhaseApiReview.advisoryTask(context, binding, "attempt", "continuation", "input", 4096, 1024, 100) shouldBe None
+      val record = new RecordDecoder().json(Json.obj("proposalJson" -> Json.fromString(proposal.asJson.noSpaces)).noSpaces).toOption.get
+      val attempt = Json.obj("attempt_id" -> Json.fromString("route-1"), "route" -> Json.fromString("openai-daily"),
+        "disposition" -> Json.fromString("completed"), "receipt" -> Json.obj(
+          "ai.execution.provider" -> Json.fromString("openai"), "ai.execution.model" -> Json.fromString("gpt-6-astra"),
+          "ai.usage.reservation_basis" -> Json.fromString("verified-daily-reservation"),
+          "ai.usage.settlement_status" -> Json.fromString("settled"), "ai.usage.total_tokens" -> Json.fromString("150"),
+          "ai.usage.total_tokens_source" -> Json.fromString("observed")))
+      val refusedRoute = Json.obj("attempt_id" -> Json.fromString("preflight"), "route" -> Json.fromString("local-ollama"),
+        "disposition" -> Json.fromString("declined"), "reason" -> Json.fromString("not eligible"))
+      val routes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+        "request_id" -> Json.fromString("attempt"), "work_identity" -> Json.fromString("continuation"),
+        "active_attempt_id" -> Json.fromString("route-1"), "attempts" -> Json.arr(refusedRoute, attempt)).noSpaces
+      val response = AiRecordResponse(record, Some("gpt-6-astra"), task.binding ++ Map(
+        "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+        "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.task.route_attempts" -> routes,
+        "ai.usage.settlement_status" -> "settled", "ai.usage.total_tokens" -> "150", "ai.usage.total_tokens_source" -> "observed"))
+      GoalPhaseApiReview.advisoryResponse(task, context, binding, 4096, 1024, 100000, response) shouldBe Right(proposal)
+      GoalPhaseApiReview.advisoryReceiptSettled(task, context, binding, 4096, 1024, 100000, response) shouldBe true
+      val invalidRecord = new RecordDecoder().json(Json.obj("proposalJson" -> Json.fromString("{}" )).noSpaces).toOption.get
+      val invalidResponse = response.copy(record = invalidRecord)
+      GoalPhaseApiReview.advisoryReceiptSettled(task, context, binding, 4096, 1024, 100000, invalidResponse) shouldBe true
+      GoalPhaseApiReview.advisoryResponse(task, context, binding, 4096, 1024, 100000, invalidResponse).isLeft shouldBe true
+      GoalPhaseApiReview.advisoryReceiptSettled(task, context, binding, 4096, 1024, 100000,
+        invalidResponse.copy(metadata = invalidResponse.metadata - "ai.usage.settlement_status")) shouldBe false
+      // Large original evidence remains owner-bound without being echoed in the bounded reply.
+      val largeBinding = binding.copy(originalEvidence = Vector("x" * 9000))
+      val largeProposal = proposal.copy(binding = largeBinding, originalEvidence = largeBinding.originalEvidence)
+      val largeTask = GoalPhaseApiReview.advisoryTask(context, largeBinding, "attempt", "continuation", "input", 8192, 2048, 100000).get
+      val compact = largeProposal.asJson.mapObject(_.remove("binding").remove("originalEvidence")
+        .add("bindingDigest", Json.fromString(GoalPhaseApiReview.diffDigest(largeBinding.asJson.noSpaces))))
+      val compactRecord = new RecordDecoder().json(Json.obj("proposalJson" -> Json.fromString(compact.noSpaces)).noSpaces).toOption.get
+      val compactResponse = response.copy(record = compactRecord)
+      GoalPhaseApiReview.advisoryResponse(largeTask, context, largeBinding, 8192, 2048, 100000, compactResponse) shouldBe Right(largeProposal)
+      val crossedCompact = compact.mapObject(_.add("bindingDigest", Json.fromString("crossed")))
+      val crossedRecord = new RecordDecoder().json(Json.obj("proposalJson" -> Json.fromString(crossedCompact.noSpaces)).noSpaces).toOption.get
+      GoalPhaseApiReview.advisoryResponse(largeTask, context, largeBinding, 8192, 2048, 100000,
+        response.copy(record = crossedRecord)).isLeft shouldBe true
+      val oversized = compact.mapObject(_.add("rationale", Json.fromString("x" * 8192)))
+      val oversizedRecord = new RecordDecoder().json(Json.obj("proposalJson" -> Json.fromString(oversized.noSpaces)).noSpaces).toOption.get
+      GoalPhaseApiReview.advisoryResponse(largeTask, context, largeBinding, 8192, 2048, 100000,
+        response.copy(record = oversizedRecord)).isLeft shouldBe true
+      GoalPhaseApiReview.advisoryResponse(task, context, binding, 4096, 1024, 100000,
+        response.copy(metadata = response.metadata - "ai.usage.settlement_status")).isLeft shouldBe true
+      val unknownRoute = Json.obj("attempt_id" -> Json.fromString("preflight"), "route" -> Json.fromString("local-ollama"),
+        "disposition" -> Json.fromString("uncertain"), "reason" -> Json.fromString("unknown effect"))
+      val crossedRoutes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+        "request_id" -> Json.fromString("attempt"), "work_identity" -> Json.fromString("continuation"),
+        "active_attempt_id" -> Json.fromString("route-1"), "attempts" -> Json.arr(unknownRoute, attempt)).noSpaces
+      GoalPhaseApiReview.advisoryResponse(task, context, binding, 4096, 1024, 100000,
+        response.copy(metadata = response.metadata.updated("ai.task.route_attempts", crossedRoutes))).isLeft shouldBe true
+      GoalPhaseApiReview.advisoryResponse(task, context, binding, 4096, 1024, 100000,
+        response.copy(model = Some("other"))).isLeft shouldBe true
+    }
     "retain passive issued facts and reject a changed bound request while accepting legacy work" in {
       val plan = GoalPhaseOrderedProgression.Plan("plan", "3", "25.4", "repo",
         Vector(GoalPhaseOrderedProgression.Step("S1", "work", Vector("src/a"), Vector.empty,

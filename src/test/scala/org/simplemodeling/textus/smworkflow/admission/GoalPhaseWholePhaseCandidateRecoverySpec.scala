@@ -23,7 +23,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Pure codec and independently supplied fixture evidence; no real invocation or Human proof.
   * @since   Oct. 22, 2026
   *  version Oct. 28, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -178,6 +179,91 @@ final class GoalPhaseWholePhaseCandidateRecoverySpec extends AnyWordSpec with Na
       partial.controller.completed.head.qualifiedCheckpoint shouldBe None
       partial.completedCandidates.head.committedWork shouldBe None
       ordinary.completedCandidates.head.committedWork shouldBe None
+    }
+
+    "recover the checked original partial candidate while preserving the historical intermediate-parent wire shape" in {
+      Given("a specification-owned checked candidate followed by a partial commit and a permitted final correction")
+      import CommittedStepWorkSpecificationFixture as F
+      val original = _target
+      val initial = take(O.startC(original.controller.plan, _base))
+      val ready = take(initial.acceptC(O.SemanticCompleted(initial.next.asInstanceOf[O.Semantic].key, "Completed")))
+      val observed = take(ready.acceptC(O.CandidateObserved(_candidate)))
+      val checked = take(observed.acceptC(O.ChecksObserved(_candidate, Vector("compile"), "compile-receipt", true)))
+      val reviewed = take(checked.acceptC(O.ReviewAdmitted(checked.next.asInstanceOf[O.Semantic].key,
+        _candidate, "compile-receipt", "independent-step-review", O.ReviewOutcome.Accept)))
+      val prepared = take(reviewed.acceptC(O.ClosureIntentSaved(_candidate, "closure")))
+      val chain = O.StepCommitChain(F.base, O.Commit(F.intermediate.head, F.base.head, F.intermediate.tree), F.commit)
+      val closed = take(prepared.acceptC(O.StepPartialCompletionObserved("closure", chain, F.commit.tree, Vector("value.txt"))))
+      val controller = R.controllerSnapshot(closed)
+      val target = original.copy(controller = controller,
+        repository = original.repository.copy(head = F.checkpoint.head, tree = F.checkpoint.tree, indexTree = F.checkpoint.tree))
+      val historical = target.copy(completedCandidates = target.completedCandidates.map(_.copy(
+        candidate = Some(O.Snapshot(F.intermediate.head, F.checkpoint.tree)))))
+
+      When("the standalone decoder and native accepted-candidate binding inspect both forms")
+      val currentwire = W.decodeTarget(target.asJson)
+      val retainedwire = W.decodeTarget(historical.asJson)
+      val currentnative = C.acceptedCandidatesC(closed, target.completedCandidates)
+      val crossednative = C.acceptedCandidatesC(closed, historical.completedCandidates)
+
+      Then("both canonical targets decode without an extension and only the candidate actually checked binds to native replay")
+      currentwire shouldBe Right(target)
+      retainedwire shouldBe Right(historical)
+      target.asJson.hcursor.downField("acceptedStepBases").focus shouldBe None
+      currentnative.toOption.get.head.checkedTree shouldBe Some(_candidate.tree)
+      crossednative.isSuccess shouldBe false
+    }
+
+    "carry sparse bases only when a replan changes a checkpoint's effective anchor" in {
+      Given("a structural replan retires an accepted Step but its tip anchors a later reviewed checkpoint")
+      import CommittedStepWorkSpecificationFixture as F
+      val original = _target
+      val planned = original.controller.plan
+      val retiredstep = planned.steps.head.copy(identity = "retired", ownedPaths = Vector("retired.txt"))
+      val previous = planned.copy(steps = retiredstep +: planned.steps.map(_.copy(dependencies = Vector("retired"))))
+      val initial = take(O.startC(previous, F.base))
+      val oldready = take(initial.acceptC(O.SemanticCompleted(initial.next.asInstanceOf[O.Semantic].key, "Retired work")))
+      val oldcandidate = O.Snapshot(F.base.head, F.intermediate.tree)
+      val oldobserved = take(oldready.acceptC(O.CandidateObserved(oldcandidate)))
+      val oldchecked = take(oldobserved.acceptC(O.ChecksObserved(oldcandidate, Vector("compile"), "retired-check", true)))
+      val oldreviewed = take(oldchecked.acceptC(O.ReviewAdmitted(oldchecked.next.asInstanceOf[O.Semantic].key,
+        oldcandidate, "retired-check", "retired-independent-review", O.ReviewOutcome.Accept)))
+      val oldprepared = take(oldreviewed.acceptC(O.ClosureIntentSaved(oldcandidate, "retired-closure")))
+      val retired = take(oldprepared.acceptC(O.StepCommitObserved("retired-closure",
+        O.Commit(F.intermediate.head, F.base.head, F.intermediate.tree))))
+      val adopted = take(retired.adoptStructuralReplanC(planned.copy(revision = "4")))
+      val proof = F.proof.copy(lineage = F.proof.lineage.take(2))
+      val ready = take(adopted.acceptC(O.SemanticCompleted(adopted.next.asInstanceOf[O.Semantic].key, "Current work")))
+      val observed = take(ready.acceptC(O.CandidateContinuationObserved(F.checkpoint, proof)))
+      val required = take(observed.requireCommittedWorkReviewC)
+      val checked = take(required.acceptC(O.ChecksObserved(F.checkpoint, Vector("compile"), "current-check", true)))
+      val reviewed = take(checked.acceptC(O.ReviewAdmitted(checked.next.asInstanceOf[O.Semantic].key,
+        F.checkpoint, "current-check", "current-independent-review", O.ReviewOutcome.Accept)))
+      val closed = take(reviewed.acceptC(O.ExistingStepWorkAccepted(F.commit, proof, Vector("value.txt"))))
+      val work = F.work.copy(originalCandidate = ContextReference(original.sessionId, "12"),
+        acceptedTip = F.intermediate, continuation = proof, paths = Vector("value.txt"), diff = "Checked value.txt changes")
+      val candidate = original.completedCandidates.head.copy(candidate = Some(F.checkpoint), changedPaths = Vector.empty,
+        diff = Some(""), continuation = Some(proof), committedWork = Some(work))
+
+      When("the extended target derives its optional bases from the actual resolved native prefix")
+      val prefix = take(C.acceptedCandidatesC(closed, Vector(candidate)))
+      val bases = W.recoveryStepBases(closed, prefix)
+      val target = original.copy(controller = R.controllerSnapshot(closed), completedCandidates = Vector(candidate),
+        repository = original.repository.copy(head = F.checkpoint.head, tree = F.checkpoint.tree, indexTree = F.checkpoint.tree),
+        acceptedStepBases = bases)
+      val sparse = O.AcceptedStepBase(0, F.intermediate, F.checkpoint)
+      val invalid = Vector(target.copy(acceptedStepBases = None), target.copy(acceptedStepBases = Some(Vector.empty)),
+        target.copy(acceptedStepBases = Some(Vector(sparse.copy(effectiveAnchor = F.base)))),
+        target.copy(acceptedStepBases = Some(Vector(sparse.copy(admittedParent = F.intermediate)))),
+        target.copy(controller = target.controller.copy(base = F.intermediate)))
+
+      Then("the genuine changed anchor has one canonical extension, while unsupported or crossed bases refuse")
+      prefix.head.logicalPredecessor shouldBe F.base
+      bases shouldBe Some(Vector(sparse))
+      W.decodeTarget(target.asJson) shouldBe Right(target)
+      take(W.targetC(W.targetRecord(target))) shouldBe target
+      W.decodeTarget(target.asJson.mapObject(_.add("acceptedStepBases", Json.Null))).isLeft shouldBe true
+      invalid.foreach(value => W.decodeTarget(value.asJson).isLeft shouldBe true)
     }
   }
 

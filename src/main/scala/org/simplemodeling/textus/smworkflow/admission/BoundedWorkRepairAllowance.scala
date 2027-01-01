@@ -9,13 +9,13 @@ import BoundedWorkRuntime.*
 
 /** Admits one completed native Repair beyond its original automatic limit.
   * @since   Dec.  2, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object BoundedWorkRepairAllowance {
-  final class Allowance private[BoundedWorkRepairAllowance] (original: StandaloneFixExecution.Work) {
+  final class Allowance private[BoundedWorkRepairAllowance] (original: StandaloneFixExecution.Work, limit: Int) {
     def limitForC(work: StandaloneFixExecution.Work): Consequence[Int] =
       if (work == original && work.kind == "Repair")
-        Consequence.success(original.state.automaticCount + 1)
+        Consequence.success(limit)
       else Consequence.stateConflict("Scoped repair allowance crosses its original Task work state")
   }
 
@@ -83,10 +83,37 @@ private[smworkflow] object BoundedWorkRepairAllowance {
             (!run.delegation && _goal_task_no_send(payload, value, work.session, revision)))) Consequence.unit
           else run.invalid("Scoped repair completion crosses its admitted original source, candidate or generation")
         _ <- _original_c(run, storage, work.session, value, core)
-      } yield Some(new Allowance(work))
+      } yield Some(new Allowance(work, work.state.automaticCount + 1))
       case _ => Consequence.success(Option.empty[Allowance])
     }
   } yield allowance
+
+  /** A renewal is checked for each exact native semantic completion. */
+  def windowCompletionC(run: BoundedWorkNativeRun, storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core, work: StandaloneFixExecution.Work): Consequence[Option[Allowance]] = for {
+    revision <- work.sourceRevision.toLongOption.map(Consequence.success)
+      .getOrElse(GoalTaskNativeRun.invalid("Window completion has no source revision"))
+    instances <- storage.bindInstancesC()(using core.executionContext)
+    canonical <- instances.loadC(current.identity)(using core.executionContext).flatMap(
+      _.map(Consequence.success).getOrElse(GoalTaskNativeRun.invalid("Window completion has no native frontier")))
+    expected <- WorkflowInstanceRecordJsonV1.encodeC(current)
+    observed <- WorkflowInstanceRecordJsonV1.encodeC(canonical)
+    _ <- if (expected == observed && current.identity.value == work.session &&
+      current.lifecycle == Lifecycle.Active && current.suspension.isEmpty &&
+      current.revision.value == revision + 2L &&
+      current.causation.value.startsWith("standalone-completed:" + revision + ":") && work.kind == "Repair")
+      Consequence.unit else GoalTaskNativeRun.invalid("Window completion crosses its exact native work frontier")
+    _ <- WorkflowForceClosure.requireOpenC(current)
+    payload <- run.loadPayloadC(storage, work.session, revision, core)
+    _ <- if (payload.state == work.state) Consequence.unit
+      else GoalTaskNativeRun.invalid("Window completion differs from its retained work")
+    limit <- if (run.delegation) DelegateTaskRepairContinuation.retainedWindowLimitC(storage, current, payload,
+      core.component.get.core.instanceId.canonicalKey, core)
+      else GoalTaskRepairContinuation.retainedWindowLimitC(storage, current, payload,
+        core.component.get.core.instanceId.canonicalKey, core, run)
+    _ <- if (work.state.automaticCount < limit) Consequence.unit
+      else GoalTaskNativeRun.invalid("Renewed Task repair window is exhausted")
+  } yield Some(new Allowance(work, limit))
 
   private def _original_c(run: BoundedWorkNativeRun, storage: WorkflowComponentStorage, session: String,
     basis: Basis, core: ActionCall.Core): Consequence[Unit] =

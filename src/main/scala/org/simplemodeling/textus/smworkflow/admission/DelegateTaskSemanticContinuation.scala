@@ -20,8 +20,9 @@ import StandaloneFixExecution.given
 
 /** Read the original semantic stop from native issued and completion records.
   * The description and admission operations must never infer it from a summary.
-  * @since Nov. 12, 2026
-  * @version Nov. 20, 2026
+  * @since   Nov. 12, 2026
+  *  version Nov. 20, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object DelegateTaskSemanticContinuation {
   final case class Original(continuationId: String, sourceRevision: Long,
@@ -85,7 +86,10 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
               direction.choice == DelegateTaskRepairContinuation.choicesFor(target).head &&
               before.selected == current.selected && (metadata ||
                 DelegateTaskRepairContinuation.eligible(payload.copy(state = current.copy(stage = "Wait"))))
-          case Some(_) => false
+          case Some(_) if direction.choice == DelegateTaskRepairContinuation.renewWindowChoice =>
+            DelegateTaskRepairContinuation.decodeTarget(direction.target).isRight &&
+              DelegateTaskRepairContinuation.windowLimit(payload).exists(current.automaticCount < _)
+          case _ => false
         }
         target.asJson == direction.target &&
           Vector(target.componentInstance, target.sessionId, target.participant).forall(_exact) &&
@@ -104,7 +108,8 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
     */
   private def _historical_trend_c(storage: WorkflowComponentStorage, current: InstanceRecord,
     payload: Payload, original: Original, core: ActionCall.Core): Consequence[Unit] =
-    if (payload.state.repairControl.stop.isEmpty && !_covered_trend(payload, metadata = false)
+    if (payload.state.repairControl.stop.isEmpty && !payload.delegateRepairContinuation.exists(
+        _.choice == DelegateTaskRepairContinuation.renewWindowChoice) && !_covered_trend(payload, metadata = false)
         .exists(_.source.contains(DelegateTaskRepairContinuation.Source.RecordedIncomplete))) Consequence.unit else for {
       target <- _covered_trend(payload, metadata = false).map(Consequence.success)
         .getOrElse(N.invalid("Current repair policy stop has no covering historical direction"))
@@ -117,8 +122,8 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
       source <- N.loadPayloadC(storage, current.identity.value, original.sourceRevision, core)
       expected = before.copy(state = before.state.copy(stage = "Repair"),
         delegateRepairContinuation = payload.delegateRepairContinuation,
-        validationRecovery = if (target.source.nonEmpty) None else before.validationRecovery,
-        validationCaptureReservation = if (target.source.nonEmpty) None else before.validationCaptureReservation)
+        validationRecovery = if (target.source.contains(DelegateTaskRepairContinuation.Source.RecordedIncomplete)) None else before.validationRecovery,
+        validationCaptureReservation = if (target.source.contains(DelegateTaskRepairContinuation.Source.RecordedIncomplete)) None else before.validationCaptureReservation)
       _ <- if (DelegateTaskRepairContinuation.eligible(before) && before.asJson == target.business.asJson &&
         admitted.asJson == expected.asJson &&
         source.delegateRepairContinuation == payload.delegateRepairContinuation &&
@@ -254,7 +259,7 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
     s.input.task.nonEmpty && s.input.delegation.exists(_.role == "destination") && s.input.kind != "validation" &&
       s.stage == "Human" && s.generation > 0 && s.generation < Long.MaxValue &&
       s.automaticCount >= 0 && s.ordinaryCount >= 0 && s.ordinaryCount <= s.automaticCount &&
-      s.automaticCount < s.effectiveRepairLimit &&
+      s.automaticCount < DelegateTaskRepairContinuation.windowLimit(p).getOrElse(s.effectiveRepairLimit) &&
       s.repairControl.policy == GoalPhaseRuntimeRepairControl.version && s.repairControl.selectedLimit == s.input.repairLimit &&
       s.repairControl.effectiveLimit > 0 && (s.repairControl.stop.isEmpty || covered.nonEmpty) &&
       s.repairControl.observations.forall(o => o.scope == s.input.requestIdentity && _exact(o.reference)) &&

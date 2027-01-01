@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct.  8, 2026
   *  version Oct. 24, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -50,7 +50,131 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
   private def _source_inputs(paths: Vector[String]) = RepositorySyncDocumentInputs.Assessment(paths, paths,
     Vector.empty, Vector.empty, "Known source inputs")
 
+  "An examined merge without registered product checks" should {
+    "retain an ordinary skipped input and refuse incomplete observations or newly applicable checks" in {
+      val path = "tools/sync.py"
+      val inputs = RepositorySyncDocumentInputs.Assessment(Vector(path), Vector.empty, Vector(path),
+        Vector.empty, "Observed ordinary input outside the registered program", ordinaryUnknownPaths = Some(Vector(path)))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val skipped = V.ordinarySelection(configured, inputs).get
+      val retained = V.State(configured.mode, skipped.reason, Vector.empty, "3", receipts.take(2),
+        Some(inputs), Some(skipped))
+      val assessment = RepositorySyncMergeAssessment
+      assessment.examinedUnregisteredApplicable(retained, configured) shouldBe true
+      assessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        ordinaryUnknownPaths = Some(Vector.empty)))), configured) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        binaryPaths = Vector(path)))), configured) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained, configured.copy(
+        impact = Some(_merge_policy.copy(fullPaths = Vector("tools"))))) shouldBe false
+      assessment.examinedUnregisteredApplicable(retained, configured.copy(skipUnregistered = false)) shouldBe false
+      domain.statemachine.RepositorySyncBoundaryLifecycle.permits(
+        "ReviewDecisionRequired", "native-merge-admitted", "MergeAdmitted") shouldBe true
+    }
+  }
+
+  "Registered validation after independent review" should {
+    "preserve the applicable checks and skip only unregistered inputs in a mixed candidate" in {
+      val registered = "src/main/scala/App.scala"
+      val unregistered = ".gitignore"
+      val inputs = RepositorySyncDocumentInputs.Assessment(Vector(unregistered, registered), Vector(registered),
+        Vector(unregistered), Vector.empty, "Ordinary candidate inputs", ordinaryUnknownPaths = Some(Vector(unregistered)))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val chosen = V.ordinarySelection(configured, inputs).get
+      chosen.checks.map(_.identity) shouldBe Vector("compile", "source-test")
+      chosen.skippedInputs shouldBe Some(Vector(unregistered))
+      val retained = V.State(configured.mode, chosen.reason, chosen.checks, "3", Vector.empty, Some(inputs), Some(chosen))
+      val revised = inputs.copy(consumedPaths = inputs.changedPaths, unknownPaths = Vector.empty,
+        ordinaryUnknownPaths = Some(Vector.empty))
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained, configured) shouldBe true
+      val assessment = RepositorySyncReviewInputContinuation
+      assessment.eligibilityIssues(inputs, revised, configured, chosen.checks, ordinary = true) shouldBe empty
+      V.ordinarySelection(configured, revised, Some(chosen.checks)).get.skippedInputs shouldBe Some(Vector(unregistered))
+      val registeredLater = configured.copy(impact = Some(_merge_policy.copy(fullPaths = Vector("build.sbt", unregistered))))
+      assessment.eligibilityIssues(inputs, revised, registeredLater, chosen.checks, ordinary = true) should
+        contain("Proposed impact selects different ordered checks from the original successful selection")
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained, registeredLater) shouldBe false
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(retained.copy(inputs = Some(inputs.copy(
+        ordinaryUnknownPaths = Some(Vector.empty)))), configured) shouldBe false
+      val setup = "Selected product check has no registered executable"
+      assessment.eligibilityIssues(inputs, revised, configured.copy(setupRequired = Some(setup)), chosen.checks,
+        ordinary = true) should contain(setup)
+    }
+
+    "keep a fully registered candidate in its normal validation and acceptance path" in {
+      val inputs = _source_inputs(Vector("src/main/scala/App.scala"))
+      val configured = policy.copy(checks = _merge_policy.coverage.map(_.check) ++ _merge_policy.fullChecks,
+        impact = Some(_merge_policy), skipUnregistered = true)
+      val selected = V.ordinarySelection(configured, inputs).get
+      selected.checks.map(_.identity) shouldBe Vector("compile", "source-test")
+      selected.skippedInputs shouldBe None
+      RepositorySyncMergeAssessment.examinedUnregisteredApplicable(
+        V.State(configured.mode, selected.reason, selected.checks, "3", Vector.empty, Some(inputs), Some(selected)),
+        configured) shouldBe false
+    }
+  }
+
   "Validation before synchronizing newly committed Purposes" should {
+    "select the present Scala edit from a staged deletion and edit" in {
+      val root = java.nio.file.Files.createTempDirectory("merge-format-selection")
+      try {
+        def git(args: String*): String = {
+          val process = new ProcessBuilder((Vector("git", "-C", root.toString) ++ args)*).redirectErrorStream(true).start()
+          val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+          assert(process.waitFor() == 0, output)
+          output
+        }
+        val dir = root.resolve("src/main/scala")
+        java.nio.file.Files.createDirectories(dir)
+        val deleted = dir.resolve("Deleted.scala")
+        val edited = dir.resolve("Edited.scala")
+        java.nio.file.Files.writeString(deleted, "object Deleted\n")
+        java.nio.file.Files.writeString(edited, "object Edited\n")
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        java.nio.file.Files.delete(deleted)
+        java.nio.file.Files.writeString(edited, "object Edited { val n = 1 }\n")
+        git("add", "-A")
+        val rows = git("diff", "--cached", "--name-status", "--no-renames").linesIterator.filter(_.nonEmpty).map(_.split("\t").toVector).toVector
+        rows.map(_.head).toSet shouldBe Set("D", "M")
+        val oid = take(GitObjectId.parseC("a" * 40))
+        val changes = rows.map { row =>
+          val removed = row.head == "D"
+          GitTreeChange("100644", if (removed) "000000" else "100644", Some(oid),
+            if (removed) None else Some(oid), row.head, take(GitPath.parseC(row(1))))
+        }
+        val paths = rows.map(_(1))
+        take(V.formatterCandidatePathsC(paths, changes)) shouldBe Vector("src/main/scala/Edited.scala")
+        V.formatterCandidatePathsC(paths, changes.filterNot(_.path.value.endsWith("Deleted.scala"))).isSuccess shouldBe false
+      } finally {
+        import scala.jdk.CollectionConverters.*
+        val paths = java.nio.file.Files.walk(root)
+        try paths.iterator().asScala.toVector.reverse.foreach(java.nio.file.Files.delete)
+        finally paths.close()
+      }
+    }
+    "retain formatter intent and effect evidence under the RepositorySync lifecycle" in {
+      val lifecycle = domain.statemachine.RepositorySyncBoundaryLifecycle
+      lifecycle.permits("PendingMergePrepared", "native-format-started", "MergeFormatting") shouldBe true
+      lifecycle.permits("MergeFormatting", "native-format-prepared", "MergeFormattingIntent") shouldBe true
+      lifecycle.permits("MergeFormattingIntent", "native-format-prepared", "MergeFormattingIntent") shouldBe false
+      lifecycle.permits("MergeFormattingIntent", "native-format-recorded", "MergeFormatting") shouldBe true
+      lifecycle.permits("MergeFormatting", "native-format-stage-prepared", "MergeFormattingStageIntent") shouldBe true
+      lifecycle.permits("MergeFormattingStageIntent", "native-format-stage-prepared", "MergeFormattingStageIntent") shouldBe false
+      lifecycle.permits("MergeFormattingStageIntent", "native-format-stage-recorded", "MergeFormatting") shouldBe true
+      lifecycle.permits("MergeFormatting", "native-format-candidate-observed", "PendingMergePrepared") shouldBe true
+      val progress = BoundedWorkRuntime.FormattingProgress("d" * 40, "sm-workflow-repository",
+        Vector("src/main/scala/A.scala"), 0,
+        Vector(BoundedWorkRuntime.FormattingEffect("src/main/scala/A.scala", "changed", Some("YmVmb3Jl"),
+          Some("a" * 64), Some("b" * 64), Some("diff"), None)), Some("src/main/scala/A.scala"),
+        Some("a" * 64), Some("c" * 64))
+      val payload = N.Payload("MergeFormattingStageIntent", "/repository", before,
+        indexTree = Some("d" * 40), mergeHead = Some("c" * 40), formatting = Some(progress))
+      N.codec.decode(N.codec.encode(payload)) shouldBe Right(payload)
+    }
     "record an uncovered Purpose without inventing a product check or passing a failed registered check" in {
       val assessment = _source_inputs(Vector("machines/workbench.el"))
       val policy = StandardWorkflowRuntime.normalRepositoryValidation(None)
@@ -187,6 +311,15 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
       lifecycle.permits("PurposeInstalled", "purpose-progress", "PurposeAdmissionChecking") shouldBe true
       lifecycle.permits("PurposeAdmissionChecking", "purpose-progress", "FetchAdmitted") shouldBe false
       lifecycle.permits("PurposeAdmissionChecked", "purpose-progress", "FetchAdmitted") shouldBe true
+    }
+  }
+
+  "Candidate reference applicability" should {
+    "permit formatted references for new initial, repair and push candidates" in {
+      N.pendingKeys("") shouldBe Vector("pending-merge", "format-pending-merge")
+      N.pendingKeys("repair-7") shouldBe Vector("repair-7-pending-merge", "repair-7-format-pending-merge")
+      N.pendingKeys("push-continuation-7") shouldBe Vector("push-continuation-7-pending-merge", "push-continuation-7-format-pending-merge")
+      N.pendingKeys("required-lint-7") shouldBe Vector("required-lint-7-pending-merge")
     }
   }
 

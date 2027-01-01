@@ -15,7 +15,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Consumer binding over explicitly scoped synthetic inventory; no build or merge coverage claim.
  * @since   Nov.  6, 2026
  *  version Nov.  8, 2026
- * @version Dec. 22, 2026
+ * @version Dec. 24, 2026
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])

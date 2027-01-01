@@ -1,6 +1,19 @@
 # Phase 17 acceptance checklist
 
-Status: in progress. Owner: [Phase 17](phase-17.md).
+Status: closed on 2026-12-24 at `99772926`; the whole-Phase test and independent
+review passed. The unchecked items below are not confirmed. The user removed them
+from the required acceptance of this Phase, and Phase 22 owns them. The unconfirmed
+cases of P17-06, P17-12, P17-13, P17-16 and P17-18 moved to
+[P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases)
+on 2026-12-24, by decision of the user. These items stay unchecked, because
+the move is not passing evidence.
+P17-07 is a committed Step. Its [five open review issues](phase-17.md#carried-p17-07-evidence)
+moved to [P22-25](phase-22.md#p22-25--carried-p17-07-qualification)
+on 2026-12-24 without the missing evidence, by decision of the user.
+The heavy specification runs of P17-06 moved to
+[P22-24](phase-22.md#p22-24--heavy-specification-qualification) on 2026-12-24
+without a pass, by decision of the user.
+Owner: [Phase 17](phase-17.md). See the [evidence and open conditions](phase-17.md#evidence-and-open-conditions).
 Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 
 All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
@@ -12,8 +25,9 @@ centralizes delegated delivery and continuation. [Phase 36](phase-36.md)
 then measures diagnostic enrichment before Phase 35 optimizes routing.
 
 Apply [verification reuse](phase-17.md#reusing-verification-across-workflows)
-from P17-16 onward. Reuse completed P17-07 controller and routing evidence
-in later Steps. Cite shared results once and link them from dependent IDs.
+from P17-16 onward. In later Steps reuse only the controller and routing
+observations that P17-07 recorded; its missing evidence moved to P22-25.
+Cite shared results once and link them from dependent IDs.
 Record the covered version, effective settings and outcome. For each caller
 retain one representative installed trace showing the input, shared path,
 returned result and owner transition. Exercise caller-specific conditions
@@ -21,21 +35,26 @@ separately. After a merge or repair, identify which evidence still applies
 and run only the missing or affected cases. Keep successes on their original
 candidates. Leave uncovered conditions open.
 
-- [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
+- [x] P17-01 (GTASK-A02 remainder, completed at `a7840073`): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.
-- [ ] P17-02 (SFIX-A06 remainder): Dirty selection preserves unrelated changes;
+- [x] P17-02 (SFIX-A06 remainder, completed at `75731257`): Dirty selection preserves unrelated changes;
   focused/full requests keep their actual selected validation obligations.
-- [ ] P17-03 (GTASK-3): A multi-unit Task honors dependencies and shared
+- [x] P17-03 (GTASK-3, completed at `f6463d79`): A multi-unit Task honors dependencies and shared
   counters/history and reaches one integrated review/closure without nested resets.
-- [ ] P17-04 (X4): Use a recorded investigation proposal or controlled
+- [x] P17-04 (X4, completed at `a7840073`): Use a recorded investigation proposal or controlled
   equivalent. Preserve read-only scope until authorized, then verify Task/FIX
   consumes the approved scope. Leave live producer confirmation to Phase 14.
-- [ ] P17-05: Related-repository delivery reuses available Phase 7 operations,
+- [x] P17-05 (completed at `f6463d79`): Related-repository delivery reuses available Phase 7 operations,
   reports partial outcomes and does not claim atomic multi-repository commits.
 - [ ] P17-06 (GTASK-4 / SFIX-4 remainder): Extended installed contracts and skills
   agree, preserve active work and applicable evidence, and are proven through
   representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
+  The heavy specification runs moved to P22-24 and count as not passed. The
+  carried P17-07 evidence moved to P22-25 and counts as not supplied. The run
+  through the installed skills, the installed `sm-workflow` command and MCP
+  moved to P22-26 and counts as unconfirmed. The functional gaps are
+  [corrected in this Phase](phase-17.md#corrected-functional-gaps).
 
 - [x] P17-07 (X6, completed at `2fdfb544`): After P17-15, prove from installed execution records that
   GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
@@ -72,28 +91,12 @@ candidates. Leave uncovered conditions open.
   Verify the installed adapter delivers the complete generated instructions
   on first launch. Exercise a missing read-only line and preserve the actual
   mismatch without recording a successful dispatch.
-  **GoalPhase launch fidelity.** Exercise implementation, repair, review and
-  re-review through the installed adapter. Pass generated launch arguments
-  without AI transcription. Substitute a nonexistent path and remove the
-  read-only directive in separate cases. Reject both before worker launch
-  and retain the discrepancy. Verify normal delivery uses the issued path.
-  **Work start acknowledgement.** Exercise Prepared → Launched → WorkStarted
-  → Completed → Accepted for implementation, repair, review and re-review.
-  Verify that launch alone grants no work start and completion alone grants
-  no acceptance. Drop the acknowledgement response, read back the recorded
-  decision and redeliver it once. Verify one start, rejection of a crossed
-  worker, attempt or candidate, and no work on a superseded attempt.
-  **Reviewer result delivery (Cozy P98-03-views).** Exercise review and
-  re-review through the installed adapter. Confirm that each worker receives
-  the correct result contract and that its verdict, findings, summary and
-  evidence references reach the owner without parent AI transcription.
-  Exercise both acceptance and a request for repair. Replay a passing summary
-  with `outcome=completed` and verify no automatic conversion to `accept`,
-  parent rewrite or duplicate review. Route correction to the same reviewer
-  and verify the original and corrected submissions remain attributable.
-  Confirm exactly one acceptance under
-  [P22-20](phase-22.md#work-specific-result-validation-and-correction).
-- [ ] P17-08 (X7): In a controlled installed environment, verify delegate
+  The launch fidelity, work start acknowledgement and reviewer result delivery
+  requirements were planned in the `sm-workflow` repository without evidence from
+  this Step. They are tracked in
+  [P22-27](phase-22.md#p22-27--p17-07-requirements-planned-separately) and count as
+  not verified.
+- [x] P17-08 (X7, completed at `bbfa711c`): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
   effects. Verify standalone FIX remains uncommitted and Task retains its
@@ -136,7 +139,7 @@ candidates. Leave uncovered conditions open.
   effects or results. A lost acknowledgement, a legacy worker with unknown
   activity or a started worker requires reconciliation before reassignment.
 
-- [ ] P17-09 (X8, `sm-review-commit`): Review the exact selected uncommitted
+- [x] P17-09 (X8, `sm-review-commit`, completed at `75731257`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible
   review and required checks. Bind review to the committed candidate; repeat
   the controlled case with a blocking/inconclusive review, an unavailable
@@ -149,14 +152,14 @@ candidates. Leave uncovered conditions open.
   no eligible reviewer under that policy leaves the candidate uncommitted,
   without downgrading it to direct commit. Retain the actual route or no-call
   reason, available usage, reviewer independence and commit outcome.
-- [ ] P17-10 (X8, `sm-commit`): Explicitly commit the authorized existing
+- [x] P17-10 (X8, `sm-commit`, completed at `75731257`): Explicitly commit the authorized existing
   diff with no new review or implicit AI dispatch when the message is
   supplied. Exercise required-policy refusal and preserve unrelated
   staged/unstaged/untracked changes. Across both routes verify no empty or
   duplicate commit on re-entry, report actual checks and the commit ID, and
   perform no push, synchronization or publication.
 
-- [ ] P17-11 (X9, single file): Through `sm-test-fix`, verify a bounded
+- [x] P17-11 (X9, single file, completed at `91507f86`): Through `sm-test-fix`, verify a bounded
   independent compiler failure goes to eligible local inference with only
   necessary context, while a deterministic control requires no AI. Exercise
   an eligible configured OpenAI fallback when local is unavailable or
@@ -171,6 +174,8 @@ candidates. Leave uncovered conditions open.
   serialized cap/refusal, and nonprogress or regression that stops ordinary
   repair with evidence and counters intact. Record all attempts, checks,
   observed usage and timing; full comparative measurement stays in P256-10–13.
+  Unconfirmed and moved to P22-26: the size refusal with a compiler-cause
+  packet, and the observed usage and timing.
 
 - [ ] P17-13 (X9, shared path): Exercise the ordinary compiler-failure entry
   points of `sm-test-fix`, `sm-review-fix`, `sm-goal-phase`, `sm-goal-task`,
@@ -198,6 +203,9 @@ candidates. Leave uncovered conditions open.
   diagnostic and available source references for the same cause. Verify
   ordinary repair continues with missing evidence and preserve a baseline
   case for [P36-04 and P36-05](phase-36-checklist.md).
+  Unconfirmed and moved to P22-26: a packaged compiler failure through
+  `sm-review-fix`, `sm-delegate-task`, `sm-goal-phase` and
+  `sm-repository-sync`.
 
 - [x] P17-14 (X10, completed at `a3aab891`): Verify the four packaged family IDs, absent and partial
   Home overrides, conf/JSON conflicts and invalid values across projects.
@@ -214,13 +222,20 @@ candidates. Leave uncovered conditions open.
     for small, >16 MiB and >64 MiB output. Measure bounded transition size
     under the default. Check the exact configured limit and one byte over,
     legacy inline data, capture loss, missing references, interruption and retry.
+    The size, exact-limit and damaged-record cases exist but have no accepted
+    run. Their rerun belongs to
+    [P22-24](phase-22.md#p22-24--heavy-specification-qualification).
   - [ ] **Shared retrieval.** In one connected case verify intact external
     files after cleanup, range reads, failed-test selection and review.
-  - [ ] **GoalPhase.** Verify recovery by execution ID and the Step's
+    This case is unconfirmed and moved to P22-26.
+
+  The three caller items below passed on `4c5878b6`.
+
+  - [x] **GoalPhase.** Verify recovery by execution ID and the Step's
     validation outcome.
-  - [ ] **RepositorySync.** Verify recovery of the merge check and the
+  - [x] **RepositorySync.** Verify recovery of the merge check and the
     resulting integration decision.
-  - [ ] **DelegateTask.** Verify recovery of the managed test result and
+  - [x] **DelegateTask.** Verify recovery of the managed test result and
     diagnostics on the merged candidate with `BoundedWorkDurableSbtOperationSpec`
     if still missing. Preserve applicable Compile and ADMISSION results.
 
@@ -228,7 +243,7 @@ candidates. Leave uncovered conditions open.
   after acknowledgement loss, zero SBT relaunches and the expected next
   state. Expand only for a
   caller-specific difference or an observed failure.
-- [ ] P17-17 (X12): Reproduce development-workstation with pyproject.toml
+- [x] P17-17 (X12, completed at `a31075e1`): Reproduce development-workstation with pyproject.toml
   and distributed skill tests. Check docs-only, affected Python scripts,
   standard discovery, missing/duplicate/wrong bindings and zero collected
   tests. Resolve inputs in place. After successful SBT checks, register
@@ -241,6 +256,7 @@ candidates. Leave uncovered conditions open.
   validation or approval. With matching tips but missing intended changes,
   divergent tips, wrong target, uncertain effects or incomplete proof,
   report the gap and keep the objective open. Use controlled repositories.
+  Unconfirmed and moved to P22-26: one packaged trace of this flow.
 
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

@@ -63,6 +63,51 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
       completed = Vector(O.ClosedStep("S1", O.Commit("d" * 40, _base.head, _candidate.tree), "review-first-resolved")))
   }
 
+  "The repair file WorkOrder result schema" should {
+    "serialize the completion contract for both issued-issue and no-issue repairs" in {
+      import GoalPhaseAcceptanceBoundary as A
+      val plan = _take(A.captureC(None, _plan.copy(acceptance = Some(A.Adoption("Selected usage",
+        Vector(A.Condition("repair-quality", "step", true, "Selected behavior")))))))
+      val assessment = GoalPhaseFixAssessment.Report(
+        GoalPhaseFixAssessment.Change("SIMPLE_LOGIC", Vector("selected behavior"), false, true,
+          "The existing conditional was inverted", false, false),
+        GoalPhaseFixAssessment.Convergence("PROGRESSING", "HIGH", "The owned conditional was corrected"))
+      Vector(None, Some(_test_state)).foreach { state =>
+        val request = _request(state = state).copy(selectedPlan = if (state.isEmpty) _plan else plan)
+        val schemaText = _take(GoalPhaseNativeProgramRepair.directResultSchema(request).toJsonStringC)
+        val schema = io.circe.parser.parse(schemaText).fold(error => fail(error.message), identity).hcursor
+        val properties = schema.downField("properties")
+        val required = Vector("outcome", "summary", "findings") ++
+          (if (state.isEmpty) Vector.empty else Vector("acceptance", "issueReport"))
+        schema.get[Vector[String]]("required").toOption shouldBe Some(required)
+        properties.downField("outcome").get[String]("type").toOption shouldBe Some("string")
+        properties.downField("outcome").get[Vector[String]]("enum").toOption shouldBe Some(Vector("completed"))
+        properties.downField("fixAssessment").get[Vector[String]]("required").toOption shouldBe
+          Some(Vector("change", "convergence"))
+
+        val issues = assigned(request)
+        val result = W.Result("completed", "Corrected the selected conditional", Vector.empty,
+          acceptance = state.map(_ => A.Report(
+            Vector(A.Observation("repair-quality", "satisfied", "The selected conditional covers the issued behavior")),
+            Vector.empty)),
+          fixAssessment = Some(assessment), issueReport = state.map(_ => Report(issues.map(i => _claim(i.identity)))))
+        if (state.isDefined) {
+          properties.downField("acceptance").get[Vector[String]]("required").toOption shouldBe
+            Some(Vector("conditions", "advisories"))
+          val report = properties.downField("issueReport")
+          report.get[Vector[String]]("required").toOption shouldBe Some(Vector("dispositions"))
+          val item = report.downField("properties").downField("dispositions").downField("items")
+          item.downField("properties").downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe
+            Some(issues.map(_.identity))
+          item.downField("properties").downField("disposition").get[Vector[String]]("enum").toOption shouldBe
+            Some(completedRepairDispositions)
+        }
+        val decoded = W.resultCodec.decode(W.resultCodec.encode(result)).fold(error => fail(error), identity)
+        _take(W.admitSemanticResultC(request, decoded))
+      }
+    }
+  }
+
   "Native accumulated Phase deferrals" should {
     "retain two adopted findings across a later checked candidate and reject altered attribution" in {
       import GoalPhaseAcceptanceBoundary as A
@@ -466,6 +511,33 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
   }
 
   "Explicit independent review coverage" should {
+    "derive ordered allowed and required issue identities from the actual review scope" in {
+      Given("current TEST and REVIEW issues alongside earlier and unrelated REVIEW issues")
+      val original = _review_state.issues.head
+      val test = _test_state.issues.head.copy(identity = "issue-2")
+      val earlier = original.copy(identity = "issue-3", step = "S0", status = "RESOLVED")
+      val foreign = original.copy(identity = "issue-4", repository = "foreign")
+      val state = _review_state.copy(issues = Vector(earlier, test, foreign, original))
+      val step = _request("ReviewStep", Some(state))
+      val phase = step.copy(kind = "ReviewPhase", stepIdentity = None)
+      val repair = step.copy(kind = "RepairStep")
+      val verdict = _result(Vector(_claim("issue-3", "RESOLVED"), _claim("issue-4", "RESOLVED")), "decision-needed")
+
+      When("the issued scope supplies the contract and validates a result that crosses it")
+      val stepcoverage = reviewCoverage(step)
+      val phasecoverage = reviewCoverage(phase)
+      val refusal = reviewCoverageRefusal(step, verdict).getOrElse(fail("Expected scoped coverage refusal"))
+
+      Then("only relevant REVIEW rows are required and optional TEST rows are still allowed")
+      stepcoverage.knownIdentities shouldBe Vector("issue-2", "issue-1")
+      stepcoverage.requiredIdentities shouldBe Vector("issue-1")
+      phasecoverage.knownIdentities shouldBe Vector("issue-3", "issue-2", "issue-1")
+      phasecoverage.requiredIdentities shouldBe Vector("issue-3", "issue-1")
+      refusal should include ("Missing required issue IDs [\"issue-1\"]")
+      refusal should include ("Unknown issue IDs [\"issue-3\",\"issue-4\"]")
+      reviewCoverageRefusal(repair, verdict) shouldBe None
+    }
+
     "preserve NOT_REVIEWED and reject accept until explicit relevant resolution" in {
       Given("one existing REVIEW issue with unknown cross-observation source correspondence")
       val req = _request("ReviewStep", Some(_review_state))
@@ -517,16 +589,40 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
       val resolved = _completed(_request("ReviewStep", Some(both)), _result(Vector(
         _claim("issue-1", "RESOLVED"), _claim("issue-2", "NOT_REVIEWED")), "decision-needed"))
       val req = _request("ReviewStep", Some(resolved))
-      val invalid = Vector(Vector(_claim("issue-2", "NOT_REVIEWED")),
-        Vector(_claim("unknown", "RESOLVED")), Vector(_claim("issue-1", "FIXED"), _claim("issue-2", "RESOLVED")),
-        Vector(_claim("issue-1", "RECURRING"), _claim("issue-2", "NOT_REVIEWED")),
-        Vector(_claim("issue-1", "RESOLVED", Some(1)), _claim("issue-2", "NOT_REVIEWED")),
-        Vector(_claim("issue-1", "RECURRING", Some(3)), _claim("issue-2", "NOT_REVIEWED")),
-        Vector(_claim("issue-1", "RECURRING", Some(1)), _claim("issue-2", "RECURRING", Some(1))))
+      val invalid = Vector(
+        Vector(_claim("issue-2", "NOT_REVIEWED")) -> "Missing required issue IDs [\"issue-1\"]",
+        Vector(_claim("unknown", "RESOLVED")) -> "Unknown issue IDs [\"unknown\"]",
+        Vector(_claim("issue-1", "FIXED"), _claim("issue-2", "RESOLVED")) -> "Invalid review dispositions [\"issue-1=FIXED\"]",
+        Vector(_claim("issue-1", "RECURRING"), _claim("issue-2", "NOT_REVIEWED")) -> "Invalid finding ordinals [\"issue-1=absent\"]",
+        Vector(_claim("issue-1", "RESOLVED", Some(1)), _claim("issue-2", "NOT_REVIEWED")) -> "Invalid finding ordinals [\"issue-1=1\"]",
+        Vector(_claim("issue-1", "RECURRING", Some(3)), _claim("issue-2", "NOT_REVIEWED")) -> "Invalid finding ordinals [\"issue-1=3\"]",
+        Vector(_claim("issue-1", "RECURRING", Some(1)), _claim("issue-2", "RECURRING", Some(1))) -> "Reused recurrence ordinals [\"1\"]")
       When("each malformed report attempts to cover the actual findings")
-      val rejected = invalid.map(entries => completedC(req, _result(entries, "repair", Vector("One", "Two")), "review"))
+      val rejected = invalid.map { (entries, detail) =>
+        val result = _result(entries, "repair", Vector("One", "Two"))
+        (completedC(req, result, "review"), reviewCoverageRefusal(req, result), detail)
+      }
       Then("coverage cannot omit resolved REVIEW IDs invent correspondence or reuse findings")
-      rejected.foreach(_ shouldBe a[Consequence.Failure[?]])
+      rejected.foreach { (admission, refusal, detail) =>
+        admission shouldBe a[Consequence.Failure[?]]
+        refusal.getOrElse(fail("Expected an actionable coverage refusal")) should include (detail)
+      }
+    }
+
+    "keep sampled refusal details small with an explicit omitted count" in {
+      Given("a verdict with fourteen unissued IDs including one long Unicode ID")
+      val ids = ("🙂" * 97 + "hidden-tail") +: (1 to 13).toVector.map(n => s"foreign-$n")
+      val req = _request("ReviewStep", None)
+      val verdict = _result(ids.map(id => _claim(id, "NOT_REVIEWED")), "decision-needed")
+
+      When("the retained rejection describes the unissued IDs")
+      val refusal = reviewCoverageRefusal(req, verdict).getOrElse(fail("Expected bounded coverage refusal"))
+
+      Then("the detail preserves exact short IDs in report order and signals truncation")
+      refusal should include ("🙂" * 96 + "…")
+      refusal should include ("\"foreign-11\"] (2 more)")
+      refusal should not include "foreign-12"
+      refusal should not include "hidden-tail"
     }
 
     "leave omitted TEST issues unresolved and guard all Steps in ReviewPhase" in {

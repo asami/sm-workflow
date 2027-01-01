@@ -18,7 +18,7 @@ import NativeWorkflowCliFixture as F
   * @since   Oct. 17, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  1, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with GivenWhenThen { this: AnyWordSpec =>
@@ -29,7 +29,7 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
   val ruleKey = "sm-workflow.source.history.rule"
   val historyFormatter = DateTimeFormatter.ofPattern("MMM. ppd, uuuu", Locale.forLanguageTag("en-US"))
   private val _ai_runtime_component_declaration =
-    "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+    "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n"
   private val _document = Json.obj(
     "schemaVersion" -> Json.fromString("sm-workflow.source-history-rule.v1"),
     "identity" -> Json.fromString("native-cli-external-goldenport-v1"),

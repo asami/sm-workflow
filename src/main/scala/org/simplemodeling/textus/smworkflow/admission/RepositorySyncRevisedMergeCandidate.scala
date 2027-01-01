@@ -9,14 +9,14 @@ import RepositorySyncNativeMergeValidation as C
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncPurposeContentContinuation.exact
 
-/** Staged amendments after a settled FixCheck timeout or stopped repair.
+/** Staged amendments after confirmed FixCheck nonexecution, timeout or stopped repair.
   * @since   Dec. 14, 2026
   *  version Dec. 14, 2026
   * @version Dec. 16, 2026
   */
 private[smworkflow] object RepositorySyncRevisedMergeCandidate {
   val revisedChoice = "AuthorizeRevisedMergeValidation"
-  private val _revised_message = "The FixCheck invocation ended at its deadline. The current index contains a revised candidate. " +
+  private val _revised_message = "The selected FixCheck cannot produce a result for the previous candidate. The current index contains a revised candidate. " +
     "Authorize this exact tree and its listed amendments to run fresh validation in the same Session. Defer writes nothing."
 
   final case class RevisedCandidate(actual: G.Native, indexTree: String, paths: Vector[String])
@@ -45,13 +45,13 @@ private[smworkflow] object RepositorySyncRevisedMergeCandidate {
 
   def valid(target: M.Target, resolved: G.Observed => Boolean): Boolean =
     Option(target.revised).exists(values => values.forall(value => Option(value).exists(revised =>
-      _eligible_revision(target.timedOut || target.repairStopped, target.check, target.context) &&
+      _eligible_revision(target.timedOut || target.repairStopped || target.preparationRefusal.nonEmpty, target.check, target.context) &&
         _valid_revision(target.actual, target.indexTree, revised, resolved))))
 
   def observeC(store: N.Store, pending: N.Stage, original: G.Native, originalTree: String, actual: G.Native,
-    tree: String, endedFixCheck: Boolean, check: C.Check, resolved: G.Observed => Boolean): Consequence[Option[RevisedCandidate]] =
+    tree: String, settledFixCheck: Boolean, check: C.Check, resolved: G.Observed => Boolean): Consequence[Option[RevisedCandidate]] =
     if (tree == originalTree) C.preconditionsC(store, pending).map(_ => None)
-    else if (_eligible_revision(endedFixCheck, check, store.context) && _same_merge(original, actual) && resolved(actual.observed)) for {
+    else if (_eligible_revision(settledFixCheck, check, store.context) && _same_merge(original, actual) && resolved(actual.observed)) for {
       before <- GitObjectId.parseC(originalTree)
       after <- GitObjectId.parseC(tree)
       changes <- WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
@@ -59,7 +59,7 @@ private[smworkflow] object RepositorySyncRevisedMergeCandidate {
       value = RevisedCandidate(actual, tree, paths)
       _ <- C.preconditionsC(store, pending.copy(payload = _revised_payload(pending.payload, value)))
     } yield Some(value)
-    else N.invalid("a changed index requires an actual ended FixCheck and the same fully staged Full State merge")
+    else N.invalid("a changed index requires a confirmed FixCheck outcome or nonexecution and the same fully staged Full State merge")
 
   private def _eligible_revision(ended: Boolean, check: C.Check, context: F.StartContext): Boolean =
     (ended, check.kind, context.syncMode) match {

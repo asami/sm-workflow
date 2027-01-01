@@ -715,7 +715,7 @@ final class NativeGoalStepTestReportRepairCliSpec extends AnyWordSpec with Match
     collected.status shouldBe "published"
     val actualpublication = take(GoalPhasePrerequisitePublicationUnknownRecovery.jsonC(collected.publication.get))
       .as[LocalPublication.Result].toOption.get
-    val observation = target.canonicalOrigin.get.selection.publication
+    val observation = target.canonicalOrigin.get.selection.localPublication.get
     observation.result.publication shouldBe actualpublication
     observation.recollectionReference.identity shouldBe collectionpath.toUri.toASCIIString
     val retainedpaths = (logpaths ++ Vector(resume, answerpath, referencepath, executionpath, deliverypath,

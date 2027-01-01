@@ -14,7 +14,8 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
   * Parameter data selects storage/targets/policies, never independent authority ports.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowLauncherAssembly {
@@ -57,10 +58,13 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "GoalTaskService.describeGoalTaskScopeCorrection", "GoalTaskService.correctGoalTaskScope",
     "GoalTaskService.describeGoalTaskValidationContinuation", "GoalTaskService.adoptGoalTaskValidationContinuation",
     "GoalTaskService.describeGoalTaskRepairContinuation", "GoalTaskService.resumeGoalTaskRepair",
+    "GoalTaskService.describeGoalTaskRelatedDelivery",
     "GoalTaskService.describeGoalTaskMalformedIssuedWorkRecovery", "GoalTaskService.recoverGoalTaskMalformedIssuedWork",
-    "StandaloneFixService.startStandaloneReviewFix",
+    "StandaloneFixService.startStandaloneReviewFix", "StandaloneFixService.startReviewedCommit",
+    "StandaloneFixService.startDirectCommit",
     "StandaloneFixService.startStandaloneFix", "StandaloneFixService.advanceStandaloneFix",
     "StandaloneFixService.submitStandaloneFixWorkResult", "StandaloneFixService.resolveStandaloneFixDiagnosticInformation",
+    "StandaloneFixService.describeStandaloneFixRepairContinuation", "StandaloneFixService.resumeStandaloneFixRepair",
     "StandaloneFixService.describeStandaloneFixValidationRecovery", "StandaloneFixService.recoverStandaloneFixValidation",
     "ManagedDevelopmentService.publishDevelopmentArtifact", "ManagedDevelopmentService.selectDevelopmentArtifact",
     "ManagedDevelopmentService.compileDevelopmentConsumer", "ManagedDevelopmentService.readDevelopmentArtifactStatus",
@@ -163,7 +167,7 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     strategicSources: Option[GoalPhaseStrategicTaskDesign.HostSources] = None): Component.BundleFactory = {
     require(host != null, "Three-workflow factory requires a trusted host decoder")
     val common = Vector(WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step,
-      RepositorySyncPolicies.fixCheck, WorkflowConfigurationRecovery.key)
+      RepositorySyncPolicies.fixCheck, WorkflowConfigurationRecovery.key, CommitExisting.reviewPolicy)
     val keys = declarations ++ common.filterNot(declarations.contains) :+ DelegateTaskDeliveryService.captureReadDeclaration
     new SmWorkflowConfiguredComponentFactory(keys, routes, (creation, parameters, context) => for {
       selected <- host.decodeC(creation, parameters, context)
@@ -211,8 +215,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         creation, host.split, host.splitCatalog.definition),
       NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, repositoryDefinition),
         creation, repository.declaration, repositoryDefinition),
-      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, _) =>
-        prepareDelegateDestinationC(host.goal, input)),
+      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, core) =>
+        prepareDelegateDestinationC(host.goal, input, core)),
       DevelopmentJournalService.bind(host.goal.journalPolicy),
       CommonEvidenceService.bind(host.goal.evidencePolicy, host.goal.journalPolicy),
       DevelopmentObservationService.bind(host.goal, goalCatalog.definition),
@@ -222,7 +226,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
           if (compactResponse) NativeWorkflowCompactResponse.bind(service) else service) :+ WorkflowRetainedWork.bind
 
   private[admission] def prepareDelegateDestinationC(goal: GoalPhaseNativeRun.Declaration,
-    input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput): Consequence[Unit] =
+    input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput,
+    core: org.goldenport.cncf.action.ActionCall.Core): Consequence[Unit] =
     if (input.delegation.role != "destination" || input.delegation.providerPhase.nonEmpty ||
         goal.managedDevelopment.exists(policy => policy.definition.edges.exists(edge =>
           policy.dependencyWorkEdge.contains(edge.identity) && edge.provider.repository == input.repositoryIdentity))) Consequence.unit
@@ -231,7 +236,12 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         " does not match the configured repository " + goal.input.repositoryIdentity)
     else {
       val missing = input.ownedPaths.toVector.filterNot(goal.candidatePaths.contains)
-      if (missing.isEmpty) Consequence.unit
+      if (missing.isEmpty) for {
+        _ <- DelegateTask.preparePublicationC(input, goal.localPublication, goal.target.root.toString)(
+          RepositorySyncPurposeMaterializationContinuation.hostPlanC(core))
+        _ <- StandardWorkflowRuntime.extendSuitePlanC(core, goal.target.root.toString, input.checks.toVector,
+          goal.validationPolicy.toVector.flatMap(_.checks))
+      } yield ()
       else Consequence.configurationInvalid("DelegateTask destination setup is missing explicit candidate paths: " + missing.mkString(", "))
     }
 }

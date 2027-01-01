@@ -25,3 +25,6 @@ Plan: [Phase 29](phase-29.md)
   do not hide the warning, reset the budget or claim successful repair.
 - [ ] P29-07: Test Scala 2.12/3, false positives, regression and bounded focused verification.
 - [ ] P29-08: Confirm producer ownership, independent review, measured results and normal local closure.
+- [ ] P29-09: [Standardize source on request](phase-29.md#source-standardization-on-request), for single
+  files and for a whole repository. Verify that `OrganizeImports` and `RemoveUnused` never run in
+  ordinary work, that the result compiles and passes its tests, and that a failed rewrite leaves no change.

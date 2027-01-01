@@ -646,6 +646,23 @@ Repository child pair. A Goal-owned child uses the actual distinct child Submit
 ID while its following Goal Advance uses the retained outer ID. Other issued
 operations are unsupported by this action; presentation never selects a route.
 
+`submit` and `complete` stage generated projection and evidence-preparation JSON
+under the existing `<runtime-root>/target/sm-workflow/host/inputs` directory.
+For a host with a different registered input directory, supply `--input-root`
+as an absolute, normalized path to that existing directory. Both selections
+require symlink-free paths. When the conventional directory is absent and no
+override is supplied, the caller uses the task output as before. The caller
+checks an explicit override before creating output and opens the conventional
+directory only for a route that generates material. An unusable selected
+directory stops the call.
+
+Within the selected input root, generated files use
+`<task-name>/<output-relative-to-task>/<stage>/` with a fresh `projection` or
+`preparation` directory. An explicit or compact `resultResource` URI passes to
+projection unchanged, and a legacy full-body Request still submits directly.
+Projection and preparation logs, including retained importer detail and the
+importer file passed to Submit, stay in the original task output.
+
 The raw Submit `response.json` and `stderr.log` remain in the selected empty
 output directory. Before Submit, `complete` exclusively creates and opens its
 `advance` child directory; the following call retains its raw files there.
@@ -1653,6 +1670,11 @@ reapproval, semantic work or same-call retry. An unresolved clean precheck,
 unknown intent/result or interrupted acknowledgement remains Wait; missing
 success or a generic exit never establishes nonexecution or replay permission.
 
+An earlier actual check that reported trailing whitespace can permit its removal
+from the reported lines of those owned paths. Checks and review of the original
+candidate stay applicable; whole-Phase checks later run on the committed content.
+The EOF rule below also applies to blank last lines that such a check reported.
+
 An earlier actual EOF-only failure can permit only removal of extra terminal
 LF bytes from the same reported owned paths. Complete ordinary UTF8 typed blob
 bytes without NUL must establish unchanged regular mode `100644`/`100755`,
@@ -1694,3 +1716,42 @@ Markdown tables in response progress when the terminal completed response carrie
 structured metrics. The tables use those same counts and preserve unknown values and
 coverage; they are a presentation projection and never alter the response or route.
 The full native response remains available for details and omitted rows.
+
+### Returning unfinished Step work
+
+A worker should continue while it can finish its issued work. When it must hand
+off safely within the same scope, an ordinary GoalPhase `ImplementStep` or
+`RepairStep` may return this result through the existing projection and Submit
+commands.
+
+```json
+{
+  "outcome": "partial",
+  "summary": "Implementation has a usable initial edit.",
+  "findings": [],
+  "partialProgress": {
+    "done": ["Added the existing selection to the input reader."],
+    "remaining": ["Complete validation of the input shape in the reader."],
+    "changedPaths": ["src/main/scala/example/Selection.scala"],
+    "reason": "Handing off before the assigned implementation is complete."
+  }
+}
+```
+
+The caller supplies `partialWorkReference` from the issued continuation and its
+expected revision. The standard adapter adds it during projection. For delegated
+work, attach the actual RETURNED dispatch snapshot with
+`submission_with_caller_route` and preserve the complete returned progress body.
+The worker returns the bounded body inline. The adapter can stage that exact body
+as a result Resource for Submit. Old returns
+cannot complete the newer assignment. After response loss, use ordinary Advance
+and retained work readback to collect the current state. The runtime checks the
+scoped worktree and keeps the result against the issued WorkOrder. Ordinary Advance can issue a fresh generation for the same Step with
+the retained `partialResume` result reference and progress. Continue from the
+actual current files. Repeated handoffs with unchanged observed edits remain at
+Wait. Its output directs the caller to make or restore a genuine in-scope edit,
+then call Advance once. A partial return leaves the repair allowance, adopted Plan, successful
+checks and failure history intact. Validation and independent review begin only
+through the existing completed-result progression. Pending runtime-owned checks
+do not call for a decision. Use `decision-needed` for a genuine requirement,
+authority or scope decision. Historical decisions keep their original meaning.

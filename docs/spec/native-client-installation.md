@@ -272,11 +272,13 @@ mkdir -p "$skill_parent"
 mkdir "$skill_destination" && unzip "$bundle" -d "$skill_destination"
 ```
 
-The bundle contains six skills (`sm-goal-phase`, `sm-split-phase`,
-`sm-repository-sync`, `sm-goal-task`, `sm-test-fix`, `sm-review-fix`), seventeen
-shared contracts under `docs/spec/`, the finite command/authority callers and
-explicit offline migration script under `scripts/`, five `sm_workflow_*` agent
-TOMLs under `agents/`, and `install-sm-workflow.py`: 32 regular files in total.
+The bundle contains nine skills (`sm-goal-phase`, `sm-split-phase`,
+`sm-repository-sync`, `sm-goal-task`, `sm-test-fix`, `sm-review-fix`,
+`sm-delegate-task`, `sm-review-commit`, `sm-commit`), thirty shared contracts under
+`docs/spec/`, the finite command/authority callers, the logical dispatch adapter
+and the explicit offline migration script under `scripts/`, two dispatch mappings
+under `skills/sm-goal-phase/`, six `sm_workflow_*` agent TOMLs under `agents/`,
+`sm-workflow-metals-bridge.py` and `install-sm-workflow.py`: 53 regular files in total.
 The component JAR retains the same source bytes under `META-INF/sm-workflow/`.
 The installer source is `scripts/sm-workflow-tools.py`; the archive root name
 makes the extracted installer independently usable, without a source checkout.

@@ -6,6 +6,7 @@ import io.circe.syntax.*
 import org.goldenport.cncf.workflow.ContextReference
 import GoalPhaseDependencySourceRevision as R
 import GoalPhaseNativeCandidate as C
+import WorkflowStructuralJsonCodecs.contextReferenceCodec
 
 /** One source selector value derived from an authenticated canonical capture.
   * Policy and Direction references express causality, not tamper-proof evidence.

@@ -34,7 +34,7 @@ import SplitPhaseExplicitPartitionFixture.take
   *  version Oct. 27, 2026
   *  version Nov. 21, 2026
   *  version Dec. 11, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -65,11 +65,12 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     "The extension is outside the selected requirement")
   private def _root(): Path = Files.createTempDirectory(Files.createDirectories(
     Path.of("target/sm-workflow/work/finding-recording").toAbsolutePath), "episode-").toRealPath()
-  private def _host(directory: Path): ThreeWorkflowRuntimeParameters.Definition = {
+  private def _host(directory: Path, third: Boolean = false): ThreeWorkflowRuntimeParameters.Definition = {
     val original = ThreeWorkflowNormalHostFixture.definition(directory)
-    original.copy(goal = original.goal.copy(input = _input, candidatePaths = _paths,
-      closure = original.goal.closure.copy(programs = Vector(
-        GoalPhaseNativeClosure.StepProgram("step-1", 1), GoalPhaseNativeClosure.StepProgram("step-2", 2)))))
+    val programs = Vector(GoalPhaseNativeClosure.StepProgram("step-1", 1), GoalPhaseNativeClosure.StepProgram("step-2", 2)) ++
+      Option.when(third)(GoalPhaseNativeClosure.StepProgram("step-3", 3))
+    original.copy(goal = original.goal.copy(input = _input,
+      candidatePaths = _paths ++ Option.when(third)("step-3.txt"), closure = original.goal.closure.copy(programs = programs)))
   }
   private def _document_plan: O.Plan = {
     val selected = _plan(two = true)
@@ -167,7 +168,7 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       completionPolicy.map(ThreeWorkflowRuntimeParameters.completionPolicy.name -> _) ++
       retainedObservations.map(p => GoalPhaseRetainedObservations.declaration.name -> p.asJson.noSpaces) ++
       recordingStageRefusal.map(p => GoalPhaseNativeRecordingCandidate.stageRefusalProperty -> p.asJson.noSpaces)
-    val basehost = _host(directory)
+    val basehost = _host(directory, selected.steps.exists(_.identity == "step-3"))
     val initialhost = if (releaseRecords) basehost.copy(goal = basehost.goal.copy(closure = basehost.goal.closure.copy(
       programs = basehost.goal.closure.programs :+ GoalPhaseNativeClosure.StepProgram(GoalPhaseNativeReleaseClosure.programIdentity, 3)))) else basehost
     val host = if (hygiene) initialhost.copy(goal = initialhost.goal.copy(candidatePaths = initialhost.goal.candidatePaths :+ "model.cml")) else initialhost
@@ -506,11 +507,53 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       val redisplayed = e.advance(id)
       // Closure reports its correction once; redisplay retains the same pending work.
       next.message shouldBe redisplayed.message +
-        " Commit hygiene mode=auto-fix; corrected: Supported CML or docs Markdown correction rechecked cleanly."
+        " Commit hygiene mode=auto-fix; corrected: Supported whitespace correction rechecked cleanly."
       redisplayed.copy(message = next.message) shouldBe next
       e.work(id) shouldBe pending
       _checks(directory) shouldBe checks
       e.observe().head shouldBe committed
+    }
+  }
+
+  private[admission] def qualifyTrailingWhitespace(): Unit = _qualify_trailing(corrected = false)
+  private[admission] def qualifyCorrectedTrailingWhitespace(): Unit = _qualify_trailing(corrected = true)
+
+  /** The hand-corrected form starts from the retained diagnostic of mode=error. */
+  private def _qualify_trailing(corrected: Boolean): Unit = {
+    Given("a normal two-Step episode whose reviewed source has trailing whitespace")
+    val directory = _root()
+    _episode(directory, initialize = true, selected = _plan(two = true), selectedPolicy = None, hygiene = true,
+      hygieneMode = Some(if (corrected) "error" else "auto-fix")) { e =>
+      val id = e.start()
+      e.advance(id)
+      val implementation = e.work(id)
+      val file = directory.resolve("repository/step-1.txt")
+      Files.writeString(file, "Assigned source.  \nSecond line\t\nThird line\n \n")
+      e.submit(implementation)
+      val review = e.advance(id)
+      e.submit(e.work(id), Some(review), "accept")
+      val waiting = e.advance(id)
+      e.authority(id, waiting)
+      val before = e.observe().head
+      val checks = _checks(directory)
+      if (corrected) {
+        val refused = e.advance(id)
+        refused.condition shouldBe Some("phase.Closing")
+        refused.message should include ("step-1.txt:1: trailing whitespace")
+        e.observe().head shouldBe before
+        Files.writeString(file, "Assigned source.\nSecond line\nThird line\n")
+        new ProcessBuilder("git", "add", "--", "step-1.txt").directory(directory.resolve("repository").toFile)
+          .inheritIO().start().waitFor() shouldBe 0
+      }
+      When("ordinary Advance closes the reviewed Step")
+      val next = e.advance(id)
+      Then("one commit holds the text without trailing whitespace and starts the next Step without another check or review")
+      next.work.get.kind shouldBe "ImplementStep"
+      next.work.get.stepIdentity shouldBe Some("step-2")
+      e.commit(e.observe().head).parents shouldBe Vector(before)
+      Files.readString(file) shouldBe "Assigned source.\nSecond line\nThird line\n"
+      e.observe().dirty.map(_.path) should not contain "step-1.txt"
+      _checks(directory) shouldBe checks
     }
   }
 
@@ -1373,6 +1416,117 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
   }
 
   "Automatic native Finding recording" should {
+    "continue after a Step whose actual admitted parent follows independent planning commits" in {
+      Given("a real three-Step managed Phase with an automatic Journal and two independently committed planning documents")
+      val directory = _root()
+      val repository = directory.resolve("repository")
+      val initial = _plan(two = true)
+      val selected = initial.copy(steps = initial.steps :+ O.Step("step-3", "Finish the ordered Phase",
+        Vector("step-3.txt", _hygiene, _candidates), Vector("step-2"), Vector("test")))
+      val journal = Some(NativeWorkflowCliFixture.JournalHost(_journal))
+      var id = ""
+      var key = ""
+      var baseline = Option.empty[InstanceRecord]
+      var entry = Option.empty[V.JournalEntry]
+      var tip = ""
+      var checks = 0
+      _episode(directory, initialize = true, selected = selected, journal = journal) { e =>
+        id = e.start()
+        e.advance(id)
+        Files.writeString(repository.resolve("step-1.txt"), "First assigned implementation.\n")
+        e.submit(e.work(id))
+        val firstreview = e.advance(id)
+        e.submit(e.work(id), Some(firstreview), "accept")
+        e.authority(id, e.advance(id))
+        e.advance(id)
+        val second = e.work(id)
+        val first = _business(second).completed.head.commit
+        _business(second).stepIdentity shouldBe Some("step-2")
+        val git = Vector("-C", repository.toString)
+        Vector("docs/phase/README.md", "docs/phase/phase-future.md").zipWithIndex.foreach { (path, index) =>
+          val file = repository.resolve(path)
+          Files.createDirectories(file.getParent)
+          Files.writeString(file, "# Independent planning input " + index + "\n")
+          take(_run_setup_command_(git ++ Vector("add", "--", path)))
+          take(_run_setup_command_(git ++ Vector("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-m", "Prepare future planning input " + index)))
+        }
+        val parent = e.observe()
+        val middle = e.commit(parent.head).parents.head
+        e.commit(middle).parents shouldBe Vector(first.identity)
+        Files.writeString(repository.resolve("step-2.txt"), "Second assigned implementation.\n")
+        e.submit(second)
+        val display = e.advance(id)
+        val review = e.submit(e.work(id), Some(display), "accept", Some(R.Observations(Vector(_observation))))
+        key = DevelopmentJournalFinding.identity(review.resultReference, _observation.identity)
+        val waiting = e.advance(id)
+        waiting.findingRecording.get.pending.map(_.observation.identity) shouldBe Vector(_observation.identity)
+        e.readJournal(V.JournalReadInput(key, None)).status shouldBe "absent"
+        e.authority(id, waiting)
+        checks = _checks(directory)
+
+        When("ordinary Advance closes the checked second Step, records its Finding and issues Step three")
+        val next = e.advance(id)
+        val third = _business(e.work(id))
+        val closed = third.completed.last.commit
+        baseline = Some(e.current(id))
+        entry = e.readJournal(V.JournalReadInput(key, Some("1"))).entry
+        tip = e.observe().head
+
+        Then("the retained Finding separates the accepted first Step from the literal second-Step parent")
+        third.stepIdentity shouldBe Some("step-3")
+        third.completed.head.commit shouldBe first
+        closed.identity shouldBe tip
+        closed.parent shouldBe parent.head
+        closed.parent should not be first.identity
+        e.commit(closed.identity).parents shouldBe Vector(parent.head)
+        entry.get.finding.get.completed.map(_.commit.identity) shouldBe Vector(first.identity, closed.identity)
+        entry.get.finding.get.completed.last.commit.parent shouldBe parent.head
+        next.findingRecording.get.journaled.flatMap(_.items).map(_.status) shouldBe Vector("recorded")
+        _checks(directory) shouldBe checks
+      }
+
+      Given("the same durable Phase reopened with both previous Steps and the pending third assignment")
+      _episode(directory, selected = selected, journal = journal) { e =>
+        val prior = baseline.get
+        When("ordinary Advance walks the durable history again")
+        val repeated = e.advance(id)
+        val current = e.current(id)
+        Then("it retains the same third assignment and neither repeats the checks or review nor appends or commits again")
+        repeated.work.flatMap(_.stepIdentity) shouldBe Some("step-3")
+        _same_instance(current, prior)
+        current.history.count(_.causation.value == "ordered-journal-findings-intent") shouldBe 1
+        current.history.count(_.causation.value == "ordered-journal-findings-result") shouldBe 1
+        current.history.count(_.causation.value.startsWith("ordered-review-issued:")) shouldBe 2
+        e.readJournal(V.JournalReadInput(key, None)).entry shouldBe entry
+        e.observe().head shouldBe tip
+        _checks(directory) shouldBe checks
+
+        When("Step three closes and ordinary Phase review returns its own separate observation")
+        Files.writeString(repository.resolve("step-3.txt"), "Third assigned implementation.\n")
+        e.submit(e.work(id))
+        val stepreview = e.advance(id)
+        e.submit(e.work(id), Some(stepreview), "accept")
+        e.authority(id, e.advance(id))
+        val phasereview = e.advance(id)
+        val reviewed = e.work(id)
+        _business(reviewed).kind shouldBe "ReviewPhase"
+        val phase = e.submit(reviewed, Some(phasereview), "accept", Some(R.Observations(Vector(_idea))))
+        val phasekey = DevelopmentJournalFinding.identity(phase.resultReference, _idea.identity)
+        val acceptedchecks = _checks(directory)
+        val phaseclosure = e.advance(id)
+        val phasefinding = e.readJournal(V.JournalReadInput(phasekey, Some("1"))).entry.get
+
+        Then("Phase recording uses the same ordered accepted prefix and neither repeats checks nor alters the Step Finding")
+        phaseclosure.findingRecording.get.journaled.flatMap(_.items).map(_.status) shouldBe Vector("recorded", "recorded")
+        phasefinding.stepIdentity shouldBe None
+        phasefinding.finding.get.completed.map(_.commit.identity) shouldBe _business(reviewed).completed.map(_.commit.identity)
+        phasefinding.finding.get.completed(1).commit.parent shouldBe entry.get.finding.get.completed.last.commit.parent
+        e.readJournal(V.JournalReadInput(key, None)).entry shouldBe entry
+        _checks(directory) shouldBe acceptedchecks
+      }
+    }
+
     "record an actual accepted Phase review through normal Advance and publicly read its full original context" in {
       Given("a normal managed Phase, a configured Journal and specification-owned accepted Phase review observations")
       val directory = _root()

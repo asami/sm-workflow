@@ -1,8 +1,11 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.syntax.*
 import org.goldenport.cncf.workflow.ContextReference
 import GoalPhaseWorkClassification.given
 import GoalPhaseRuntimeRepairControl as R
@@ -14,7 +17,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 27, 2026
+  * @version Dec. 31, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -92,6 +95,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       value.lineage.zipWithIndex.forall { (commit, index) =>
         !commit.parents.exists(value.lineage.take(index).map(_.identity).contains)
       }
+
+  private[admission] def protectedStepContinuationValid(anchor: Snapshot, value: CandidateContinuation): Boolean =
+    continuationValid(anchor, value) && value.lineage.zip(value.lineage.drop(1)).forall { (next, previous) =>
+      next.parents == Vector(previous.identity) && next.tree != previous.tree
+    }
   final case class Commit(identity: String, parent: String, tree: String)
   object Commit {
     given Encoder[Commit] = deriveEncoder
@@ -120,14 +128,81 @@ private[smworkflow] object GoalPhaseOrderedProgression {
 
   final case class ReplanBase(prefix: Int, anchor: Snapshot)
 
-  private[admission] def acceptedStepPredecessor(state: State, index: Int): Snapshot =
-    state._replan_bases.find(_.prefix == index).map(_.anchor).getOrElse {
-      if (index == 0) state.base
-      else Snapshot(state.completed(index - 1).commit.identity, state.completed(index - 1).commit.tree)
+  /** Only the closure transition creates deviations from the legacy prefix. */
+  final case class AcceptedStepBase(index: Int, effectiveAnchor: Snapshot, admittedParent: Snapshot)
+  object AcceptedStepBase {
+    given Encoder[AcceptedStepBase] = deriveEncoder
+    private val _decoder: Decoder[AcceptedStepBase] = deriveDecoder
+    given Decoder[AcceptedStepBase] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
+      if (value.asJson == cursor.value) Right(value)
+      else Left(io.circe.DecodingFailure("Accepted Step base is not canonical", cursor.history))))
+  }
+
+  final case class AcceptedStep(closed: ClosedStep, logicalPredecessor: Snapshot,
+    effectiveAnchor: Snapshot, admittedParent: Snapshot, checkedTree: Option[String] = None)
+  private final case class AcceptedStepClosure(checkedTree: String, sparseBase: Option[AcceptedStepBase])
+
+  private def _logical_predecessor(base: Snapshot, completed: Vector[ClosedStep], index: Int): Snapshot =
+    if (index == 0) base
+    else {
+      val previous = completed(index - 1).commit
+      Snapshot(previous.identity, previous.tree)
     }
 
+  private def _default_parent(closed: ClosedStep, logical: Snapshot): Snapshot =
+    closed.qualifiedCheckpoint.fold(logical)(_.parent)
+
+  private[admission] def acceptedStepPredecessor(state: State, index: Int): Snapshot =
+    state._replan_bases.find(_.prefix == index).map(_.anchor)
+      .getOrElse(_logical_predecessor(state.base, state.completed, index))
+
+  private[admission] def resolveAcceptedPrefixC(base: Snapshot, completed: Vector[ClosedStep],
+    sparse: Vector[AcceptedStepBase]): Consequence[Vector[AcceptedStep]] = {
+    if (!validSnapshot(base) || completed == null || !completed.forall(closed =>
+        validStepAcceptance(closed) && text(closed.step) && validCommit(closed.commit)) ||
+        completed.map(_.step).distinct.size != completed.size ||
+        (base.head +: completed.map(_.commit.identity)).distinct.size != completed.size + 1 ||
+        sparse == null || !sparse.forall(value => value != null && completed.indices.contains(value.index)) ||
+        sparse.map(_.index) != sparse.map(_.index).distinct.sorted)
+      invalid("accepted Step prefix or sparse closure bases are malformed or out of order")
+    else {
+      val bases = sparse.map(value => value.index -> value).toMap
+      val prefix = completed.zipWithIndex.map { (closed, index) =>
+        val logical = _logical_predecessor(base, completed, index)
+        val parent = _default_parent(closed, logical)
+        val retained = bases.get(index)
+        AcceptedStep(closed, logical, retained.fold(logical)(_.effectiveAnchor), retained.fold(parent)(_.admittedParent))
+      }
+      if (prefix.forall(value => _admitted_step_valid(value)) && sparse.forall { value =>
+          val accepted = prefix(value.index)
+          value.effectiveAnchor != accepted.logicalPredecessor ||
+            value.admittedParent != _default_parent(accepted.closed, accepted.logicalPredecessor)
+        }) Consequence.success(prefix)
+      else invalid("accepted Step prefix differs from its admitted closure bases")
+    }
+  }
+
+  private def _admitted_step_valid(value: AcceptedStep): Boolean = {
+    val closed = value.closed
+    val parent = value.admittedParent
+    validSnapshot(value.effectiveAnchor) && validSnapshot(parent) &&
+      (parent.head != value.effectiveAnchor.head || parent == value.effectiveAnchor) &&
+      (closed.qualifiedCheckpoint match {
+      case Some(proof) => parent == proof.parent && qualifiedCheckpointValid(value.effectiveAnchor, proof, closed.commit)
+      case None => closed.commit.identity != parent.head &&
+        closed.partialCompletion.fold(closed.commit.parent == parent.head)(_.originalParent == parent)
+    })
+  }
+
+  private[admission] def acceptedPrefixC(state: State): Consequence[Vector[AcceptedStep]] = for {
+    prefix <- resolveAcceptedPrefixC(state.base, state.completed, state.acceptedStepBases)
+    closures = state._accepted_step_closures
+    _ <- if (closures.size == prefix.size && closures.forall(closure => oid(closure.checkedTree)))
+      Consequence.unit else invalid("accepted Step prefix lacks the exact checked candidate trees")
+  } yield prefix.zip(closures).map((accepted, closure) => accepted.copy(checkedTree = Some(closure.checkedTree)))
+
   private[admission] def acceptedPredecessorsValid(state: State): Boolean =
-    state.completed.indices.forall(i => acceptedPredecessorValid(state.completed(i), acceptedStepPredecessor(state, i)))
+    acceptedPrefixC(state).toOption.exists(_.forall(value => acceptedPredecessorValid(value.closed, value.effectiveAnchor)))
   final case class StepCommitChain(originalParent: Snapshot, partial: Commit, completion: Commit)
   object StepCommitChain {
     given Encoder[StepCommitChain] = deriveEncoder
@@ -170,8 +245,10 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   }
   enum WorkKind { case ImplementStep, RepairStep, TriageStep, ReviewStep, ReviewPhase }
   final case class WorkKey(plan: String, revision: String, phase: String, repository: String, step: Option[String],
-    kind: WorkKind, generation: Long)
+    kind: WorkKind, generation: Long) derives io.circe.Codec.AsObject
   sealed trait Next
+  private[admission] final case class PreparedValidationInputs(workspace: String, files: Vector[(String, String)],
+    selection: Vector[GoalPhaseNativeValidation.Check])
   final case class RepairDirective(reason: String, findings: Vector[String])
   final case class Semantic(key: WorkKey, purpose: String, completed: Vector[ClosedStep],
     selectedPlan: Plan, originalBase: Snapshot, candidate: Option[Snapshot],
@@ -184,6 +261,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class Terminal(steps: Vector[ClosedStep], repositoryReceipt: Option[String]) extends Next
 
   sealed trait Event
+  final case class SemanticPartial(key: WorkKey) extends Event
   /** Assigned AI work only. Review is deliberately a separate host-admitted event. */
   final case class SemanticCompleted(key: WorkKey, summary: String,
     ordinaryCountExempt: Boolean = false) extends Event
@@ -199,11 +277,29 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class StepAssessed(assessment: GoalPhaseStepAssessment.Result) extends Event
   /** Native precommit request only; retained checks remain historical facts. */
   final case class StepReviewRequested(snapshot: Snapshot, checksReceipt: String) extends Event
+  sealed trait OwnerFindingEvidence
+  final case class FindingDependencyExecution(check: String, attempt: Int, workspace: String, operation: String)
+  final case class ValidationFindingEvidence(reference: String, planRevision: String, sourceRevision: String,
+    candidate: Snapshot, selected: Vector[String], failedCheck: String, blockerCount: Int,
+    compilerSidecars: Vector[String], attempt: Option[Int] = None, attemptReference: Option[String] = None,
+    checkDependency: Option[String] = None, dependencyExecutions: Vector[FindingDependencyExecution] = Vector.empty,
+    requiredCriteria: Vector[String] = Vector.empty,
+    blockerIndices: Option[Vector[Int]] = None) extends OwnerFindingEvidence
+  final case class ReviewFindingOccurrence(ordinal: Int, issueIdentity: Option[String])
+  final case class ReviewFindingEvidence(reference: String, instanceIdentity: Option[String],
+    issuedRevision: Option[String], observationIdentities: Option[Vector[String]], resultOutcome: String,
+    key: WorkKey, snapshot: Snapshot, checksReceipt: String,
+    occurrences: Option[Vector[ReviewFindingOccurrence]] = None) extends OwnerFindingEvidence
+  final case class ReviewAcceptanceBinding(instanceIdentity: String, sourceRevision: String,
+    effective: Option[GoalPhaseAcceptanceBoundary.Effective], report: Option[GoalPhaseAcceptanceBoundary.Report])
   final case class RepairableChecksObserved(snapshot: Snapshot, selected: Vector[String],
-    receipt: String, directive: RepairDirective, comparableFindings: Boolean = true) extends Event
+    receipt: String, directive: RepairDirective, comparableFindings: Boolean = true,
+    findingEvidence: Option[ValidationFindingEvidence] = None) extends Event
   final case class ReviewAdmitted(key: WorkKey, snapshot: Snapshot, checksReceipt: String,
     evidence: String, outcome: ReviewOutcome, repairDirective: Option[RepairDirective] = None,
-    allowPhaseRepair: Boolean = false, decisionQuestion: Option[String] = None) extends Event
+    allowPhaseRepair: Boolean = false, decisionQuestion: Option[String] = None,
+    findingEvidence: Option[ReviewFindingEvidence] = None,
+    acceptanceBinding: Option[ReviewAcceptanceBinding] = None) extends Event
   /** Mechanical admission by the native completion owner; this event grants no effect authority. */
   final case class CoveredReviewCompletionObserved(snapshot: Snapshot, checksReceipt: String,
     originalGeneration: Long, originalCandidate: Snapshot, originalReviewReference: String,
@@ -237,6 +333,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class DecisionResumptionAdmitted(evidence: String) extends Event
   /** Host-verified consent for one exhausted positive Step repair window only. */
   final case class RepairContinuationAdmitted(evidence: String) extends Event
+  /** A separately attested alternative uses the original remaining allowance;
+    * unlike renewal this event never resets observations or counters. */
+  final case class SelectedRepairAdmitted(evidence: String, original: RepairDirective,
+    selected: RepairDirective, candidate: Snapshot, expectedGeneration: Long,
+    expectedRepairs: Int, expectedOrdinaryRepairs: Int) extends Event
   final case class RepairWindowHoldAdmitted(evidence: String) extends Event
   private[admission] val repairWindowHeldMessage =
     "The Release repair window is renewed at zero. The pending repair remains held until explicit direction."
@@ -270,7 +371,54 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     val stepFixCheckSuppression: Option[Vector[String]] = None,
     val phaseFixCheckSuppression: Option[Vector[String]] = None,
     val heldPhaseRepair: Option[RepairDirective] = None,
-    private[GoalPhaseOrderedProgression] val _replan_bases: Vector[ReplanBase] = Vector.empty) {
+    private[GoalPhaseOrderedProgression] val _replan_bases: Vector[ReplanBase] = Vector.empty,
+    private[GoalPhaseOrderedProgression] val _accepted_step_closures: Vector[AcceptedStepClosure] = Vector.empty,
+    private val _reserved_validation_check: Option[String] = None,
+    private[admission] val preparedValidationInputs: Option[PreparedValidationInputs] = None,
+    val ownerFindingEvidence: Vector[OwnerFindingEvidence] = Vector.empty) {
+    private[admission] val acceptedStepBases: Vector[AcceptedStepBase] = _accepted_step_closures.flatMap(_.sparseBase)
+    /** Reconstruct from admitted owner inputs. A missing structured identity is
+      * deliberately not promoted from a check name or from display text. */
+    def findingInventory: WorkflowDevelopmentController.FindingInventory = {
+      val c = WorkflowDevelopmentController
+      val observations = ownerFindingEvidence.flatMap {
+        case e: ValidationFindingEvidence =>
+          def incomplete(occurrence: String, index: Option[Int]) = c.FindingEvidence(None,
+            c.OccurrenceKey(e.reference, e.sourceRevision, occurrence, Some(e.failedCheck), e.attempt.map(_.toString)),
+            Some(c.Candidate(e.candidate.head, e.candidate.tree)), Some(e.planRevision), None,
+            Vector(e.reference) ++ e.attemptReference.toVector ++ e.compilerSidecars, Vector.empty, Vector.empty,
+            Some(c.CheckProvenance(e.requiredCriteria, e.checkDependency,
+              e.dependencyExecutions.map(x => c.CheckDependencyExecution(x.check, x.attempt, x.workspace, x.operation)),
+              index.map(i => e.reference + " receipt[" + e.selected.indexOf(e.failedCheck) + "].process.stdout parsed CAR lint JSON findings[" + i + "]"))))
+          if (e.blockerCount == 0) Vector(incomplete("failed-receipt", None))
+          else (0 until e.blockerCount).toVector.map(index =>
+            incomplete("lint-blocker:" + index, e.blockerIndices.flatMap(_.lift(index))))
+        case e: ReviewFindingEvidence =>
+          val ReviewFindingEvidence(reference, instance, issuedRevision, identities, _, key, snapshot, checksReceipt, occurrences) = e
+          occurrences match {
+            case Some(items) => items.map { item =>
+              c.FindingEvidence(for { owner <- instance; id <- item.issueIdentity }
+                yield c.FindingKey("GoalPhase", owner + ":" + key.repository, id),
+                c.OccurrenceKey(reference, issuedRevision.getOrElse(""), "findings[" + item.ordinal + "]", None, None),
+                Some(c.Candidate(snapshot.head, snapshot.tree)), Some(key.revision), None,
+                Vector(reference, checksReceipt) ++ instance.toVector.zip(issuedRevision.toVector).map { case (id, rev) => id + "@" + rev }, Vector.empty, Vector.empty)
+            }
+            case None => identities match {
+            case Some(items) => items.map { identity =>
+              c.FindingEvidence(instance.map(id => c.FindingKey("GoalPhase", id, identity)),
+                c.OccurrenceKey(reference, issuedRevision.getOrElse(""), identity, None, None),
+                Some(c.Candidate(snapshot.head, snapshot.tree)), Some(key.revision), None,
+                Vector(reference, checksReceipt) ++ instance.toVector.zip(issuedRevision.toVector).map { case (id, rev) => id + "@" + rev }, Vector.empty, Vector.empty)
+            }
+            case None => Vector(c.FindingEvidence(None, c.OccurrenceKey(reference, issuedRevision.getOrElse(""), "unavailable", None, None),
+              Some(c.Candidate(snapshot.head, snapshot.tree)), Some(key.revision), None,
+              Vector(reference, checksReceipt), Vector.empty, Vector.empty))
+            }
+          }
+      }
+      c.findingInventory(observations)
+    }
+
     private[admission] def canHoldPhaseRepair: Boolean =
       stage == Stage.Decision && decisionSource.contains(Stage.PhaseReview) && phaseWide &&
         !documentDecision && !policyRepairPending && effectiveRepairLimit > 0 &&
@@ -310,6 +458,30 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
+    /** The native owner proves the issued repair and its independent review predecessor. */
+    private[admission] def reviewEvidenceResubmissionC(snapshot: Snapshot, receipt: String,
+      previousReviewGeneration: Long, continuation: Option[CandidateContinuation] = None): Consequence[State] =
+      GoalPhaseNativeCandidateBoundary.parentC(tipSnapshot, continuation).flatMap { parent =>
+        if (stage == Stage.Repair && !phaseWide && !policyRepairPending && pendingRepair.isEmpty &&
+            !documentDecision && decision.isEmpty && decisionSource.isEmpty && releaseCommit.isEmpty &&
+            closureIntent.isEmpty && repositoryReceipt.isEmpty && heldPhaseRepair.isEmpty &&
+            reviewEvidence.isEmpty && stepAdmission.isEmpty && repairDirective.exists(_valid_directive) &&
+            validSnapshot(snapshot) && snapshot.head == parent.head && candidateParent.forall(_ == parent) &&
+            candidate.forall(_ == snapshot) && text(receipt) && checksReceipt.forall(_ == receipt) &&
+            previousReviewGeneration > 0L && previousReviewGeneration == generation - 1L && generation < Long.MaxValue)
+          success(Stage.Review, newCandidate = Some(snapshot), newChecks = Some(receipt), newDirective = None,
+            newGeneration = generation + 1L, newstepreviewrequired = true,
+            newcandidateparent = Option.when(parent != tipSnapshot)(parent))
+        else invalid("evidence re-review requires the original checked Step and its ordinary review-origin repair")
+      }
+
+    /** Returns the original successful checks to independent review without the unresolved supplemental tests. */
+    private[admission] def deferReviewTestsC(snapshot: Snapshot, original: String): Consequence[State] =
+      if (stage == Stage.Validation && !phaseWide && stepReviewRequired && candidate.contains(snapshot) && text(original) &&
+          checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Review, newChecks = Some(original))
+      else invalid("Review test deferral requires the unresolved follow-up of its exact checked Step candidate")
+
     private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =
       if (!phaseWide && step.identity == stepIdentity && validSnapshot(snapshot) &&
           candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head &&
@@ -321,6 +493,30 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newDirective = None, newPendingRepair = None, newpolicypending = false, newstepreviewrequired = true)
       else invalid("Toolchain retry requires the original stopped Step and unchanged candidate")
 
+    /** The retained setup changed build inputs before this reserved repair could edit source. */
+    private[admission] def resumeReservedCheckValidationC(snapshot: Snapshot, stepIdentity: String,
+      check: String, inputs: Option[PreparedValidationInputs] = None): Consequence[State] =
+      if (!phaseWide && stage == Stage.Repair && !policyRepairPending && pendingRepair.isEmpty &&
+          repairDirective.nonEmpty && repairs > 0 && ordinaryRepairs > 0 && !documentDecision &&
+          repairControl.flatMap(_.stop).isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && step.identity == stepIdentity && stepValidationChecks.contains(check) &&
+          validSnapshot(snapshot) && candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head)
+        success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
+          newDirective = None, newstepreviewrequired = true, reservedValidationCheck = Some(check),
+          preparedInputs = inputs)
+      else invalid("Prepared check retry requires the original reserved Step repair and unchanged candidate")
+
+    private[admission] def hasReservedCheckValidation(check: String): Boolean =
+      stage == Stage.Validation && _reserved_validation_check.contains(check)
+
+    private[admission] def returnToReservedCheckRepairC(snapshot: Snapshot, selected: Vector[String],
+      check: String, directive: RepairDirective, findingEvidence: Option[ValidationFindingEvidence] = None): Consequence[State] =
+      if (hasReservedCheckValidation(check) && candidate.contains(snapshot) && selected == stepValidationChecks &&
+          _valid_directive(directive))
+        success(Stage.Repair, reason = None, newDirective = Some(directive), clear = true)
+          .flatMap(_.retainFindingEvidenceC(findingEvidence.toVector))
+      else invalid("A refreshed failure can only reuse its actual original check reservation")
+
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
     private[admission] def reconstructionStoppedRepairReservation: Boolean =
@@ -329,6 +525,27 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     private def _has_repair_scope: Boolean = repairs > 0 || ordinaryRepairs > 0 || heldPhaseRepair.nonEmpty ||
       repairObservations.nonEmpty || reconstructionStoppedRepairReservation || stage == Stage.Repair ||
       (stage == Stage.Decision && decisionSource.contains(Stage.Repair))
+
+    private[admission] def adoptProtectedHistoryCompatibilityC(original: Snapshot, successor: Snapshot): Consequence[State] =
+      if (stage == Stage.Implementation && cursor == completed.size && cursor < plan.steps.size &&
+          candidateBase == original && validSnapshot(original) && validSnapshot(successor) &&
+          successor.head != original.head && successor.tree != original.tree && candidateParent.isEmpty &&
+          candidate.isEmpty && checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          decision.isEmpty && decisionSource.isEmpty && !documentDecision && repositoryReceipt.isEmpty &&
+          repairDirective.isEmpty && pendingRepair.isEmpty && heldPhaseRepair.isEmpty && !policyRepairPending &&
+          stepAdmission.isEmpty && releaseCommit.isEmpty && phaseReviewedCandidate.isEmpty && phaseRecordingPaths.isEmpty)
+        success(Stage.Implementation, newcandidateparent = Some(successor))
+      else invalid("Protected history compatibility requires the original unissued Implementation base and distinct successor")
+
+    /** The native candidate owner binds the anchor to the retained compatibility review. */
+    private[admission] def protectedCandidateObservedC(value: Snapshot, anchor: Snapshot,
+      proof: CandidateContinuation): Consequence[State] =
+      if (stage == Stage.InspectCandidate && !phaseWide && cursor == completed.size && candidate.isEmpty &&
+          validSnapshot(value) && protectedStepContinuationValid(anchor, proof) &&
+          value.head == proof.parent.head && value.tree != proof.parent.tree && value.tree != anchor.tree)
+        success(Stage.Validation, newCandidate = Some(value), newcandidateparent = Some(proof.parent),
+          newreplanbases = _replan_bases.filterNot(_.prefix == cursor) :+ ReplanBase(cursor, anchor))
+      else invalid("Protected Step candidate differs from its qualified anchor, checkpoint or pending delta")
 
     /** A new execution schedule may retire applicability without erasing commit ancestry.
       * The native owner proves the withdrawn WorkOrder, participant direction and source admission.
@@ -347,7 +564,23 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     } yield new State(proposed, Stage.Implementation, prefix, generation + 1, repairs, base, selected.reused,
       None, None, None, None, None, None, None, None,
       ordinaryRepairs = ordinaryRepairs, repairControl = repairControl,
-      repairObservations = repairObservations, _replan_bases = anchors)
+      repairObservations = repairObservations, _replan_bases = anchors,
+      _accepted_step_closures = _accepted_step_closures.take(prefix), ownerFindingEvidence = ownerFindingEvidence)
+
+    private[admission] def activateStepDeferralC(proposed: Plan, anchor: Snapshot): Consequence[State] = for {
+      _ <- validatePlanC(proposed, allowEmptySteps = true)
+      _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
+      _ <- if (stage != Stage.Closed && closureIntent.isEmpty && releaseCommit.isEmpty && repositoryReceipt.isEmpty &&
+          cursor == completed.size && generation < Long.MaxValue && validSnapshot(anchor) &&
+          proposed.revision != plan.revision && proposed.identity == plan.identity && proposed.repository == plan.repository &&
+          proposed.phase == plan.phase && proposed.steps.take(cursor) == plan.steps.take(cursor))
+        Consequence.unit else invalid("Step deferral cannot replace committed closure or its accepted Step prefix")
+      next = if (proposed.steps.size == cursor) Stage.PhaseInspection else Stage.Implementation
+      anchors = _replan_bases.filter(_.prefix < cursor) :+ ReplanBase(cursor, anchor)
+    } yield new State(proposed, next, cursor, generation + 1, repairs, base, completed,
+      None, None, None, None, None, None, None, None,
+      ordinaryRepairs = ordinaryRepairs, repairControl = repairControl, repairObservations = repairObservations,
+      _replan_bases = anchors, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     private[admission] def reconstructionMovesRepairScope(proposed: Plan): Boolean = {
       val current = if (cursor == plan.steps.size) ("Release", plan.phase) else ("Step", plan.steps(cursor).identity)
@@ -361,7 +594,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       */
     private[admission] def reconstructDevelopmentC(proposed: Plan, changed: Boolean,
       sourceTargetGeneration: Option[Long], concerns: Vector[String] = Vector.empty,
-      adoptDecision: Boolean = false, technicalReassessment: Boolean = false): Consequence[State] = for {
+      adoptDecision: Boolean = false, technicalReassessment: Boolean = false,
+      terminatedCheck: Boolean = false): Consequence[State] = for {
       _ <- validatePlanC(proposed)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
       _ <- if (!awaitingHeldPhaseDeferral) Consequence.unit
@@ -382,10 +616,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           cursor < plan.steps.size && (stage == Stage.InspectCandidate ||
             (stage == Stage.Decision && decisionSource.contains(Stage.InspectCandidate))))) Consequence.unit
         else invalid("technical reassessment requires the exact unresolved inspection without another obligation")
+      _ <- if (!terminatedCheck || (changed && concerns.isEmpty && !adoptDecision && !technicalReassessment && !stopped &&
+          !documentDecision && candidate.exists(validSnapshot) && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && cursor < plan.steps.size && stage == Stage.Decision &&
+          decisionSource.contains(Stage.Validation))) Consequence.unit
+        else invalid("a new candidate after a terminated check requires its exact stopped Step validation")
       _ <- if (!stopped || proposed == plan) Consequence.unit
         else invalid("development reconstruction cannot amend a stopped repair reservation")
       uncertain = concerns.nonEmpty
-      origin = if ((adoptDecision || technicalReassessment) && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
+      resolved = adoptDecision || technicalReassessment || terminatedCheck
+      origin = if (resolved && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
       reserved = origin == Stage.Repair || stopped || origin == Stage.Decision
       clear = changed && !reserved && origin != Stage.Implementation && closureIntent.isEmpty
       nextstage = if (uncertain) Stage.Decision else if (clear)
@@ -405,13 +645,13 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     } yield new State(proposed, nextstage, cursor, nextgeneration, repairs, base, completed,
       if (clear) None else candidate, if (clear) None else checksReceipt,
       if (clear) None else reviewEvidence, closureIntent,
-      if (uncertain) Some(concerns.mkString("; ")) else if (adoptDecision || technicalReassessment) None else decision, repositoryReceipt, repairDirective,
-      if (uncertain) Some(origin) else if (adoptDecision || technicalReassessment) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
+      if (uncertain) Some(concerns.mkString("; ")) else if (resolved) None else decision, repositoryReceipt, repairDirective,
+      if (uncertain) Some(origin) else if (resolved) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
       if (clear) None else phaseReviewedCandidate, if (clear) Vector.empty else phaseRecordingPaths,
       if (clear) None else candidateParent, if (clear) None else stepAdmission, releaseCommit,
       repairControl, policyRepairPending, repairObservations, stepReviewRequired, repairscope,
       stepFixCheckSuppression = if (clear) None else stepFixCheckSuppression, heldPhaseRepair = heldPhaseRepair,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** The native walker authenticates the exact canonical Direction. Source
       * selection keeps the semantic stage and every repair reservation intact.
@@ -432,7 +672,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           decisionSource, documentDecision, ordinaryRepairs, pendingRepair, phaseReviewedCandidate,
           phaseRecordingPaths, candidateParent, stepAdmission, releaseCommit, repairControl,
           policyRepairPending, repairObservations, stepReviewRequired, _reconstruction_repair_scope,
-          _replan_bases = _replan_bases))
+          _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence))
       else invalid("canonical source continuation requires an unstarted current Implementation, Repair or reconstructed InspectCandidate")
 
     /** Native prerequisite source adoption preserves the already accepted work.
@@ -449,7 +689,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           documentDecision, ordinaryRepairs, pendingRepair, phaseReviewedCandidate, phaseRecordingPaths,
           candidateParent, stepAdmission, releaseCommit, repairControl, policyRepairPending, repairObservations, stepReviewRequired,
           _reconstruction_repair_scope, stepFixCheckSuppression = stepFixCheckSuppression,
-          _replan_bases = _replan_bases))
+          _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence))
       else invalid("prerequisite source revision requires an unstarted ordinary Validation candidate")
     private def _repair_scope: String = _reconstruction_repair_scope.getOrElse(Json.arr(Json.fromString(plan.identity), Json.fromString(plan.revision),
       Json.fromString(if (cursor == plan.steps.size) "Release" else "Step"),
@@ -501,6 +741,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           "selected=" + c.selectedLimit + "; effective=" + c.effectiveLimit + "; evidence=" + reference).getOrElse(legacyreason))))
     }
 
+    /** Replace guidance only inside the owner's already reserved repair batch.
+      * The native owner authenticates the review and the selected proposal. */
+    private[admission] def _admit_reserved_alternative_c(original: RepairDirective,
+        selected: RepairDirective): Consequence[State] =
+      if (stage == Stage.Repair && generation > 0 && repairs > 0 && repairs <= effectiveRepairLimit &&
+          repairDirective.contains(original) && _valid_directive(original) && _valid_directive(selected) &&
+          selected.findings == original.findings && pendingRepair.isEmpty && !policyRepairPending &&
+          closureIntent.isEmpty && decision.isEmpty)
+        success(Stage.Repair, newDirective = Some(selected))
+      else invalid("selected alternative requires the original reserved repair")
+
     /** Policy adoption neither reserves a batch nor opens a continuation window. */
     private[admission] def adoptRepairPolicyC(choice: String, evidence: String,
       restoration: Option[R.RestorationLink] = None): Consequence[State] = for {
@@ -522,7 +773,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         pendingRepair.nonEmpty && repairs < context.effectiveLimit && context.stop.isEmpty,
         repairObservations, stepReviewRequired, _reconstruction_repair_scope, phaseFixCheckDeferral,
         stepFixCheckSuppression, phaseFixCheckSuppression,
-          _replan_bases = _replan_bases)
+        _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
       resumed <- if (stage == Stage.Decision && pendingRepair.isEmpty && decisionSource.contains(Stage.Repair))
         adopted.acceptC(DecisionResumptionAdmitted(evidence)) else Consequence.success(adopted)
     } yield resumed
@@ -553,7 +804,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
 
     /** The native owner authenticates the configured suppression and the absence of a check attempt. */
     private[admission] def suppressStepFixCheckC(removed: Vector[String]): Consequence[State] =
-      if (stage == Stage.Validation && !phaseWide && candidate.exists(validSnapshot) &&
+      if (stage == Stage.Validation && _reserved_validation_check.isEmpty && !phaseWide && candidate.exists(validSnapshot) &&
           stepFixCheckSuppression.isEmpty && checksReceipt.isEmpty && reviewEvidence.isEmpty &&
           closureIntent.isEmpty && stepAdmission.isEmpty && decision.isEmpty &&
           !documentDecision && pendingRepair.isEmpty && !policyRepairPending &&
@@ -737,7 +988,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       stepAdmission = None, releaseCommit = releaseCommit, repairControl = repairControl, repairObservations = repairObservations,
       stepReviewRequired = stepReviewRequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Separate explicit remaining-work adoption. Historical accepted Step
       * contracts stay in their original retained native requests and results;
@@ -770,14 +1021,14 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       stepAdmission = None, releaseCommit = releaseCommit, repairControl = repairControl, repairObservations = repairObservations,
       stepReviewRequired = stepReviewRequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Direction only: the native owner authenticates the actual original-purpose
       * execution and complete semantic inventory-only result, or the retained
       * manual authority/Human contract. This method performs no file effects.
       */
     private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String,
-      fromCheckedReview: Boolean = false): Consequence[State] = for {
+      fromCheckedReview: Boolean = false, reconstructed: Option[State] = None): Consequence[State] = for {
       origin <- Consequence.success(if (fromCheckedReview) decisionSource.contains(Stage.Review) &&
         candidate.exists(validSnapshot) && checksReceipt.exists(text) && phaseRecordingPaths.isEmpty &&
         !policyRepairPending && repairControl.flatMap(_.stop).isEmpty
@@ -787,12 +1038,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue && origin) Consequence.unit
         else invalid("Current inventory adoption requires its actual current implementation, repair or checked Review Decision")
       _ <- currentInventoryPathsC(plan, proposed, step.identity)
+      _ <- if (reconstructed.forall(value => value.plan == proposed && value.stage == stage &&
+          value.cursor == cursor && value.generation == generation && value.base == base &&
+          value.completed == completed)) Consequence.unit
+        else invalid("Current inventory continuation crosses the selected reconstruction")
     } yield new State(proposed, Stage.Implementation, cursor, generation + 1, repairs, base, completed,
       None, None, None, None, None, repositoryReceipt, None, None,
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       stepAdmission = None, releaseCommit = releaseCommit, repairControl = repairControl, repairObservations = repairObservations,
-      stepReviewRequired = stepReviewRequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
-          _replan_bases = _replan_bases)
+      stepReviewRequired = stepReviewRequired,
+      _reconstruction_repair_scope = reconstructed.fold(_reconstruction_repair_scope)(_._reconstruction_repair_scope),
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Explicit direction changes only the outstanding adopted Phase boundary.
       * Successful checks and the immutable accepted prefix remain actual evidence.
@@ -816,7 +1072,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       candidateParent, stepAdmission, releaseCommit, repairControl, policyRepairPending, repairObservations, stepReviewRequired,
       _reconstruction_repair_scope, phaseFixCheckDeferral, phaseFixCheckSuppression = phaseFixCheckSuppression,
       heldPhaseRepair = heldPhaseRepair,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Continue the already reserved phase repair with an exact inventory append.
       * No additional repair batch is consumed and no past acceptance is changed.
@@ -837,7 +1093,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       repairControl = repairControl, repairObservations = repairObservations, stepReviewRequired = stepReviewRequired,
       _reconstruction_repair_scope = _reconstruction_repair_scope,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Eligibility only. The native owner binds the actual Review finding and
       * new condition to an independently admitted Human directive. This consumes
@@ -870,7 +1126,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         repairObservations = repairObservations, stepReviewRequired = stepReviewRequired,
         _reconstruction_repair_scope = _reconstruction_repair_scope,
         stepFixCheckSuppression = stepFixCheckSuppression,
-          _replan_bases = _replan_bases)
+        _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
       next <- selected._reserve_repair_c(directive, evidence, "Review repair allowance exhausted")
     } yield next
 
@@ -946,7 +1202,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       documentDecision = false, ordinaryRepairs = ordinaryRepairs, pendingRepair = None,
       stepAdmission = None, releaseCommit = releaseCommit, repairControl = repairControl, repairObservations = repairObservations,
       stepReviewRequired = stepReviewRequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
-          _replan_bases = _replan_bases)
+      _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence)
 
     /** Compare already captured effective contracts; the declaration owner captures them. */
     def refreshedC(proposed: Plan, issued: Boolean): Consequence[Either[Vector[String], State]] = for {
@@ -997,7 +1253,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           stepFixCheckSuppression = if (clear) None else stepFixCheckSuppression,
           phaseFixCheckSuppression = if (keepphasefixcheck) phaseFixCheckSuppression else None,
           heldPhaseRepair = heldPhaseRepair,
-          _replan_bases = _replan_bases))
+          _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence))
       }
     }
 
@@ -1048,6 +1304,10 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Implementation, newGeneration = generation + 1, clear = true,
           newDirective = Some(RepairDirective("Human-requested reconciliation: " + direction.identity + "@" + direction.revision,
             Vector(rationale))))
+      case SemanticPartial(value) if !phaseWide && generation < Long.MaxValue &&
+          ((stage == Stage.Implementation && value == key(WorkKind.ImplementStep)) ||
+            (stage == Stage.Repair && value == key(WorkKind.RepairStep))) =>
+        success(stage, newGeneration = generation + 1)
       case SemanticCompleted(value, summary, exempt) if summary != null && summary.trim.nonEmpty &&
           ((stage == Stage.Implementation && value == key(WorkKind.ImplementStep)) ||
             (stage == Stage.Repair && value == key(WorkKind.RepairStep))) &&
@@ -1078,12 +1338,20 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           plan.steps.forall(step => paths.forall(p => StandaloneFixExecution.owned(p, step.ownedPaths))) =>
         success(Stage.PhaseClosing, newCandidate = Some(value), newPhaseReviewed = Some(reviewed), newPhasePaths = paths)
       case IncompleteChecksObserved(value, selected, receipt) if candidate.contains(value) &&
-          selected == checks && text(receipt) && (stage == Stage.Validation || stage == Stage.PhaseValidation) =>
+          selected == checks && text(receipt) && (stage == Stage.Validation || stage == Stage.PhaseValidation) &&
+          WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              WorkflowDevelopmentController.ValidationVerdict.Incomplete)).toOption.contains(WorkflowDevelopmentController.Next.Decision) =>
         success(Stage.Decision, reason = Some("Selected native checks incomplete: " + receipt))
       case ChecksObserved(value, selected, receipt, passed) if candidate.contains(value) &&
           selected == checks && text(receipt) &&
           (stage == Stage.PhaseValidation || (stage == Stage.Validation && (!passed || step.actionPolicy.isEmpty))) =>
-        if (passed) success(if (phaseWide) Stage.PhaseReview else Stage.Review,
+        if (WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              if (passed) WorkflowDevelopmentController.ValidationVerdict.Passed else WorkflowDevelopmentController.ValidationVerdict.Failed))
+            .toOption.contains(WorkflowDevelopmentController.Next.Review)) success(if (phaseWide) Stage.PhaseReview else Stage.Review,
           newChecks = Some(receipt))
         else success(Stage.Decision, reason = Some("Selected native checks failed: " + receipt))
       case StepAssessed(assessment) if stage == Stage.Validation && !phaseWide && GoalPhaseStepAssessment.validResult(assessment) &&
@@ -1122,9 +1390,20 @@ private[smworkflow] object GoalPhaseOrderedProgression {
             a.assessment.candidate == snapshot && a.assessment.validationReference == validation &&
             a.assessment.checks == checks && a.assessment.review == "not-executed") =>
         success(Stage.Review, newadmission = None, newstepreviewrequired = true)
-      case RepairableChecksObserved(value, selected, receipt, directive, comparable) if
+      case RepairableChecksObserved(value, selected, receipt, directive, comparable, findingEvidence) if
           (stage == Stage.Validation || (stage == Stage.PhaseValidation && releaseRepairActive)) && candidate.contains(value) &&
-          selected == checks && text(receipt) && _valid_directive(directive) =>
+          selected == checks && text(receipt) && _valid_directive(directive) &&
+          findingEvidence.forall(e => e != null && e.reference == receipt && e.planRevision == plan.revision &&
+            e.candidate == value && e.selected.nonEmpty && selected.take(e.selected.size) == e.selected &&
+            text(e.failedCheck) && text(e.sourceRevision) && e.blockerCount >= 0 &&
+            e.requiredCriteria.distinct == e.requiredCriteria && e.requiredCriteria.forall(text) &&
+            e.checkDependency.forall(text) && e.dependencyExecutions.forall(x =>
+              text(x.check) && x.check == e.failedCheck && x.attempt >= 0 && text(x.workspace) && text(x.operation)) &&
+            e.blockerIndices.forall(xs => xs.size == e.blockerCount && xs.distinct == xs && xs.forall(_ >= 0))) &&
+          WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              WorkflowDevelopmentController.ValidationVerdict.Failed)).toOption.contains(WorkflowDevelopmentController.Next.Repair) =>
         _reserve_repair_c(directive, receipt, "Selected repair window requires a Human decision: " + receipt, comparable)
           .map(state => if (state.stage == Stage.Decision) new State(state.plan, state.stage, state.cursor,
             state.generation, state.repairs, state.base, state.completed, state.candidate, Some(receipt),
@@ -1134,7 +1413,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
             state.releaseCommit, state.repairControl, state.policyRepairPending, state.repairObservations,
             state.stepReviewRequired, state._reconstruction_repair_scope,
             stepFixCheckSuppression = state.stepFixCheckSuppression,
-          _replan_bases = state._replan_bases) else state)
+            _replan_bases = state._replan_bases, _accepted_step_closures = state._accepted_step_closures, ownerFindingEvidence = state.ownerFindingEvidence) else state)
+          .flatMap(state => state.retainFindingEvidenceC(findingEvidence.toVector))
       case CoveredReviewCompletionObserved(snapshot, validation, originalgeneration, originalcandidate,
           originalreview, completion) if stage == Stage.Review && !phaseWide &&
           candidate.contains(snapshot) && checksReceipt.contains(validation) && text(validation) &&
@@ -1143,24 +1423,50 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           originalcandidate.head == snapshot.head && snapshot.head == candidateBase.head &&
           originalcandidate.tree != snapshot.tree && text(originalreview) && text(completion) &&
           closureIntent.isEmpty && !stepReviewRequired => success(Stage.Closing, newReview = Some(originalreview))
-      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question) if
+      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question, findingEvidence, acceptanceBinding) if
           candidate.contains(snapshot) && checksReceipt.contains(validation) && text(evidence) &&
+          acceptanceBinding != null && acceptanceBinding.forall(b => b != null && text(b.instanceIdentity) &&
+            text(b.sourceRevision) && b.effective == plan.effectiveAcceptance && b.report != null &&
+            findingEvidence.exists(e => e.instanceIdentity.contains(b.instanceIdentity) && e.issuedRevision.contains(b.sourceRevision))) &&
+          findingEvidence.forall(e => e != null && e.reference == evidence && e.key == value && e.snapshot == snapshot &&
+            e.checksReceipt == validation && e.occurrences.forall(xs => xs != null &&
+              xs.map(_.ordinal) == (1 to xs.size).toVector && xs.forall(x => x != null &&
+                x.issueIdentity != null && x.issueIdentity.forall(text))) && (outcome match {
+              case ReviewOutcome.Accept => e.resultOutcome == "accept"
+              case ReviewOutcome.Repair => e.resultOutcome == "repair"
+              case ReviewOutcome.Human | ReviewOutcome.Followup => e.resultOutcome == "decision-needed"
+            })) &&
           ((stage == Stage.Review && value == key(WorkKind.ReviewStep)) ||
-            (stage == Stage.PhaseReview && value == key(WorkKind.ReviewPhase))) => outcome match {
-        case ReviewOutcome.Accept => success(if (phaseWide) Stage.PhaseClosing else Stage.Closing,
+            (stage == Stage.PhaseReview && value == key(WorkKind.ReviewPhase))) =>
+        WorkflowDevelopmentController.reviewC(WorkflowDevelopmentController.Stage.Review,
+          WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree), checksReceipt.get,
+          WorkflowDevelopmentController.ReviewFinding(WorkflowDevelopmentController.Candidate(snapshot.head, snapshot.tree),
+            validation, evidence, outcome match {
+              case ReviewOutcome.Accept => WorkflowDevelopmentController.ReviewVerdict.Accept
+              case ReviewOutcome.Repair => WorkflowDevelopmentController.ReviewVerdict.Repair
+              case ReviewOutcome.Human => WorkflowDevelopmentController.ReviewVerdict.Human
+              case ReviewOutcome.Followup => WorkflowDevelopmentController.ReviewVerdict.Followup
+              case _ => WorkflowDevelopmentController.ReviewVerdict.Human
+            })).flatMap {
+        case WorkflowDevelopmentController.Next.Accept => success(if (phaseWide) Stage.PhaseClosing else Stage.Closing,
           newReview = Some(evidence))
-        case ReviewOutcome.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
+        case WorkflowDevelopmentController.Next.Repair if plan.effectiveAcceptance.exists(boundary =>
+            GoalPhaseAcceptanceBoundary.applicable(boundary, value.kind.toString).exists(_.required)) &&
+            !acceptanceBinding.exists(b => WorkflowDevelopmentController.assessDecisionCoverage(plan.effectiveAcceptance,
+              b.effective, value.kind.toString, b.report) == WorkflowDevelopmentController.DecisionCoverage.Covered) =>
+          success(Stage.Decision, reason = Some("Required acceptance evidence is unavailable for the admitted repair: " + evidence))
+        case WorkflowDevelopmentController.Next.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             repairs < effectiveRepairLimit && !directive.exists(_valid_directive) =>
           invalid("repair requires the independent review's assigned reason and findings")
-        case ReviewOutcome.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
+        case WorkflowDevelopmentController.Next.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             (effectiveRepairLimit > 0 || repairControl.nonEmpty) && directive.exists(_valid_directive) =>
           _reserve_repair_c(directive.get, evidence, "Independent review exhausted the selected repair window: " + evidence)
-        case ReviewOutcome.Followup if stage == Stage.Review && generation < Long.MaxValue =>
+        case WorkflowDevelopmentController.Next.Followup if stage == Stage.Review && generation < Long.MaxValue =>
           success(Stage.Review, newGeneration = generation + 1, newstepreviewrequired = true)
-        case ReviewOutcome.Followup => invalid("bounded review follow-up requires a current Step Review")
+        case WorkflowDevelopmentController.Next.Followup => invalid("bounded review follow-up requires a current Step Review")
         case _ => success(Stage.Decision, reason = Some(question.filter(text).fold(
           "Independent review requires a Human decision: " + evidence)(_ + " (" + evidence + ")")))
-      }
+      }.flatMap(state => state.retainFindingEvidenceC(findingEvidence.toVector))
       case ClosureIntentSaved(value, identity) if candidate.contains(value) && text(identity) &&
           closureIntent.isEmpty && (stage == Stage.Closing || stage == Stage.PhaseClosing) =>
         success(stage, newIntent = Some(identity))
@@ -1228,7 +1534,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           _reconstruction_repair_scope = _reconstruction_repair_scope,
           phaseFixCheckDeferral = phaseFixCheckDeferral, stepFixCheckSuppression = stepFixCheckSuppression,
           phaseFixCheckSuppression = phaseFixCheckSuppression,
-          _replan_bases = _replan_bases))
+          _replan_bases = _replan_bases, _accepted_step_closures = _accepted_step_closures, ownerFindingEvidence = ownerFindingEvidence))
       case PhaseValidationRetryAdmitted(snapshot, selected, failed, direction) if stage == Stage.Decision &&
           decisionSource.contains(Stage.PhaseValidation) && !documentDecision && pendingRepair.isEmpty &&
           closureIntent.isEmpty && phaseWide && completed.map(_.step) == plan.steps.map(_.identity) &&
@@ -1241,6 +1547,18 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newDirective = pendingRepair, newPendingRepair = None, newHeldPhaseRepair = pendingRepair,
           reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty)
+      case SelectedRepairAdmitted(evidence, original, selected, selectedCandidate, expectedGeneration,
+          expectedRepairs, expectedOrdinaryRepairs) if stage == Stage.Decision && text(evidence) &&
+          !documentDecision && !policyRepairPending && !phaseWide && pendingRepair.contains(original) &&
+          _valid_directive(original) && _valid_directive(selected) && selected.findings == original.findings &&
+          candidate.contains(selectedCandidate) && checksReceipt.nonEmpty && closureIntent.isEmpty &&
+          decisionSource.contains(Stage.Review) && repairControl.flatMap(_.stop).nonEmpty &&
+          generation == expectedGeneration && repairs == expectedRepairs && ordinaryRepairs == expectedOrdinaryRepairs &&
+          repairs < effectiveRepairLimit && generation < Long.MaxValue =>
+        R.admitBatchC(repairs, ordinaryRepairs, effectiveRepairLimit).flatMap(counts =>
+          success(Stage.Repair, newGeneration = generation + 1, newRepairs = counts.automatic,
+            newOrdinaryRepairs = counts.ordinary, newDirective = Some(selected), newPendingRepair = None,
+            newpolicypending = false, reason = None, clear = true))
       case RepairContinuationAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           !documentDecision && effectiveRepairLimit > 0 &&
           (repairs >= effectiveRepairLimit || repairControl.flatMap(_.stop).nonEmpty) &&
@@ -1261,16 +1579,26 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       case _ => invalid("event differs from the Workflow-assigned ordered Phase frontier")
     }
 
+    private def retainFindingEvidenceC(values: Vector[OwnerFindingEvidence]): Consequence[State] =
+      if (values.forall(ownerFindingEvidence.contains)) Consequence.success(this)
+      else success(stage, newOwnerFindingEvidence = (ownerFindingEvidence ++ values).distinct)
+
     private def _close_step_c(commit: Commit, chain: Option[StepCommitChain] = None,
       checkpoint: Option[CandidateContinuation] = None): Consequence[State] = {
-      val closed = completed :+ ClosedStep(step.identity, commit, reviewEvidence, stepAdmission, chain, checkpoint)
+      val closed = ClosedStep(step.identity, commit, reviewEvidence, stepAdmission, chain, checkpoint)
+      val logical = _logical_predecessor(base, completed, cursor)
+      val anchor = tipSnapshot
+      val parent = candidateBase
+      val sparse = Option.when(anchor != logical || parent != _default_parent(closed, logical))(
+        AcceptedStepBase(cursor, anchor, parent))
+      val closures = _accepted_step_closures :+ AcceptedStepClosure(candidate.get.tree, sparse)
       val nextcursor = cursor + 1
       Consequence.success(new State(plan,
         if (nextcursor == plan.steps.size) Stage.PhaseInspection else Stage.Implementation,
-        nextcursor, generation + 1, 0, base, closed, None, None, None, None, None, None, None, None,
+        nextcursor, generation + 1, 0, base, completed :+ closed, None, None, None, None, None, None, None, None,
         stepAdmission = None, releaseCommit = releaseCommit,
         repairControl = repairControl.map(_.copy(observations = Vector.empty)), stepReviewRequired = false,
-          _replan_bases = _replan_bases))
+        _replan_bases = _replan_bases, _accepted_step_closures = closures, ownerFindingEvidence = ownerFindingEvidence))
     }
 
     private def success(nextStage: Stage, newCandidate: Option[Snapshot] = candidate,
@@ -1294,7 +1622,10 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       newstepsuppression: Option[Vector[String]] = stepFixCheckSuppression,
       newphasesuppression: Option[Vector[String]] = phaseFixCheckSuppression,
       newHeldPhaseRepair: Option[RepairDirective] = heldPhaseRepair,
-      clear: Boolean = false): Consequence[State] = Consequence.success(new State(plan, nextStage,
+      newreplanbases: Vector[ReplanBase] = _replan_bases,
+      newOwnerFindingEvidence: Vector[OwnerFindingEvidence] = ownerFindingEvidence,
+      clear: Boolean = false, reservedValidationCheck: Option[String] = None,
+      preparedInputs: Option[PreparedValidationInputs] = None): Consequence[State] = Consequence.success(new State(plan, nextStage,
       cursor, newGeneration, newRepairs, base, completed, if (clear) None else newCandidate,
       if (clear) None else newChecks, if (clear) None else newReview,
       if (clear) None else newIntent, reason, newRepository, newDirective,
@@ -1309,11 +1640,12 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral,
       stepFixCheckSuppression = if (clear) None else newstepsuppression,
       phaseFixCheckSuppression = if (clear) None else newphasesuppression, heldPhaseRepair = newHeldPhaseRepair,
-          _replan_bases = _replan_bases))
+      _replan_bases = newreplanbases, _accepted_step_closures = _accepted_step_closures,
+      _reserved_validation_check = reservedValidationCheck, preparedValidationInputs = preparedInputs, ownerFindingEvidence = newOwnerFindingEvidence))
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {
-    _ <- validatePlanC(plan)
+    _ <- validatePlanC(plan, allowEmptySteps = false)
     _ <- if (plan.phaseRepairInventory.isEmpty) Consequence.unit
       else invalid("A new Plan cannot start with unadmitted Phase repair inventory")
     _ <- if (validSnapshot(initial)) Consequence.unit else invalid("native initial Git snapshot is missing")
@@ -1350,6 +1682,14 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       else invalid("Review continuation requires one fresh required Step condition; exclusions cannot be promoted")
   } yield condition
 
+  /** Compare the two optional permissions by their effective, enabled value. */
+  private[admission] def sameCurrentInventoryPlan(left: Plan, right: Plan): Boolean =
+    _current_inventory_plan(left) == _current_inventory_plan(right)
+
+  private def _current_inventory_plan(value: Plan): Plan =
+    value.copy(allowDependencyRepair = value.allowDependencyRepair.filter(identity),
+      allowSharedCliUpdate = value.allowSharedCliUpdate.filter(identity))
+
   /** Literal append only; no directory expansion or overlapping additions. */
   private[admission] def currentInventoryPathsC(current: Plan, proposed: Plan, stepIdentity: String):
       Consequence[Vector[String]] = for {
@@ -1364,7 +1704,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     next = proposed.steps(index)
     added = next.ownedPaths.drop(prior.ownedPaths.size)
     _ <- if (added.nonEmpty && next.ownedPaths.take(prior.ownedPaths.size) == prior.ownedPaths &&
-        proposed.copy(revision = current.revision, steps = proposed.steps.updated(index, prior)) == current &&
+        sameCurrentInventoryPlan(proposed.copy(revision = current.revision, steps = proposed.steps.updated(index, prior)), current) &&
         next.copy(ownedPaths = prior.ownedPaths) == prior &&
         added.forall(value => RepositorySyncNativeConflictInput.relative(value) &&
           !value.exists(c => c.isControl || "*?[]{}".contains(c)) &&
@@ -1423,12 +1763,15 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     values.distinct == values && values.forall(value => path(value) && value.trim == value &&
       !value.exists(c => c.isControl || "*?[]{}".contains(c)))
 
-  def validatePlanC(plan: Plan): Consequence[Unit] = {
+  // Retained plans may contain only Phase work after authorized Step deferral.
+  def validatePlanC(plan: Plan): Consequence[Unit] = validatePlanC(plan, allowEmptySteps = true)
+
+  private[admission] def validatePlanC(plan: Plan, allowEmptySteps: Boolean): Consequence[Unit] = {
     if (plan == null || !Vector(plan.identity, plan.revision, plan.phase, plan.repository).forall(text) ||
         plan.allowDependencyRepair == null || plan.allowSharedCliUpdate == null ||
         plan.deliverySynchronization == null || plan.deliverySynchronization.exists(_ != "after-scoped-publication") ||
         plan.dependencyWorktreeEdge == null || !plan.dependencyWorktreeEdge.forall(ManagedDevelopment.id) ||
-        plan.steps == null || plan.steps.isEmpty || plan.steps.size > 64 || !_valid_phase_inventory(plan.phaseRepairInventory) ||
+        plan.steps == null || (!allowEmptySteps && plan.steps.isEmpty) || plan.steps.size > 64 || !_valid_phase_inventory(plan.phaseRepairInventory) ||
         !identities(plan.phaseChecks) || plan.phaseChecks.isEmpty || plan.repairLimit < 0 || plan.repairLimit > 64 ||
         plan.phaseReviewClassification == null || plan.phaseReviewClassification.exists(value =>
           value == null || value.kind != GoalPhaseWorkClassification.Kind.REVIEW || value.validateC.toOption.isEmpty))
@@ -1452,7 +1795,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   private def path(value: String) = text(value) && !value.startsWith("/") && !value.contains("\\") &&
     value.split("/", -1).forall(p => p.nonEmpty && p != "." && p != ".." && p != ".git")
   private def oid(value: String) = value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")
-  private def validSnapshot(value: Snapshot) = value != null && oid(value.head) && oid(value.tree)
+  private[admission] def validSnapshot(value: Snapshot): Boolean = value != null && oid(value.head) && oid(value.tree)
   private def _valid_directive(value: RepairDirective) = value != null && text(value.reason) &&
     value.findings != null && value.findings.nonEmpty && value.findings.forall(text)
   private def validCommit(value: Commit) = value != null && oid(value.identity) && oid(value.parent) && oid(value.tree)

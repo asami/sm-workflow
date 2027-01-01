@@ -27,7 +27,8 @@ import GoalPhaseSourceHistoryRecovery as R
 /** Append-only adoption of existing comment authority. Neither description nor
   * adoption answers the old Human question or performs a File effect.
   * @since   Oct. 26, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseSourceHistoryNormalization {
@@ -295,7 +296,8 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
   def retainedC(session: F.Session, d: F.Declaration, core: ActionCall.Core, original: InstanceRecord,
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload], human: Option[H.Source] = None,
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Option[Saved]] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None,
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource] = None): Consequence[Option[Saved]] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     mechanical <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(original.identity.value +
       ":ordered-source-history-normalization:" + original.revision.value, "1"))(using core.executionContext)
@@ -313,7 +315,7 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
               Consequence.unit else F.invalid("Normalization supersession crosses the actual pending revision")
             next <- GoalPhaseNativeHistory.prefixC(session.current, value.receipt.nextRevision)
             saved <- _retained_c(session, d, core, original, controller, documentPolicy, recordingPaths,
-              completedCandidates, pending, next, value.receipt.payload, human, primaryRepair)
+              completedCandidates, pending, next, value.receipt.payload, human, primaryRepair, protectedStep)
           } yield Some(saved)
         }
       } yield selected
@@ -322,7 +324,7 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
         case Some(value) => for {
           previous <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(value.receipt.payload.value.target.frontierRevision.toLong))
           saved <- _retained_c(session, d, core, original, controller, documentPolicy, recordingPaths,
-            completedCandidates, previous, value.receipt.next, value.receipt.payload.value, None, primaryRepair)
+            completedCandidates, previous, value.receipt.next, value.receipt.payload.value, None, primaryRepair, protectedStep)
         } yield Some(saved)
       }
     }
@@ -331,10 +333,11 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload], previous: InstanceRecord, next: InstanceRecord,
     payload: Direction, human: Option[H.Source],
-    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Saved] = for {
+    primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved],
+    protectedStep: Option[GoalPhaseProtectedHistoryReview.StepSource]): Consequence[Saved] = for {
     direction <- codec.decode(codec.encode(payload)).fold(F.invalid, Consequence.success)
     recovery <- R._captured_target_c(session, d, core, original, controller, documentPolicy, recordingPaths,
-      completedCandidates, direction.target.recovery, primaryRepair)
+      completedCandidates, direction.target.recovery, primaryRepair, protectedStep)
     captured = direction.target
     _ <- requireQuestionC(session, core, captured, human)
     _ <- if (captured.recovery == recovery && captured.frontierRevision == previous.revision.value.toString &&

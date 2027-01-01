@@ -15,11 +15,13 @@ import GoalPhaseNativeWork as W
 import GoalPhaseOrderedProgression as O
 import GoalPhaseOrderedHumanDecision as H
 import GoalPhasePlanRevision as R
+import GoalPhaseDevelopmentReconstruction as X
 
 /** Automatic inventory under the retained original-purpose execution. A decoded
   * proposal is data; only the native issue/completion walker constructs Source.
   * @since   Nov.  3, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
@@ -32,17 +34,34 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     "Original acceptance, base, accepted Steps and repair counts remain; fresh candidate checks and independent review remain required."
   private val _namespace = ":ordered-current-inventory:"
 
+  final class Reconstruction private[GoalPhaseCurrentInventoryContinuation](
+    val from: InstanceRecord, val controller: O.State, val selected: X.Saved)
+
   final class Source private[GoalPhaseCurrentInventoryContinuation](val session: F.Session,
     val from: InstanceRecord, val controller: O.State, val input: W.Request,
-    val result: ContinuationResult[W.Result], val human: Option[H.Source]) {
+    val result: ContinuationResult[W.Result], val human: Option[H.Source],
+    val reconstruction: Option[Reconstruction] = None) {
     lazy val captured: R.Captured = {
-      val effective = _effective_proposal(controller.plan, result.result.value.planRevision.get,
-        from.identity.value + "-" + from.revision.value.toString)
-      R.Captured(effective, effective.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance), input.documents)
+      val proposal = result.result.value.planRevision.get
+      reconstruction match {
+        case Some(value) =>
+          val selected = value.selected.payload.documents.captured
+          R.Captured(proposal.copy(plan = selected.plan.copy(effectiveAcceptance = None)), selected.plan, selected.documents)
+        case None =>
+          val effective = proposal.copy(plan = R.currentInventoryPlan(controller.plan, proposal.plan,
+            from.identity.value + "-" + from.revision.value.toString))
+          R.Captured(effective, effective.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance), input.documents)
+      }
     }
-    def frontierC: Consequence[InstanceRecord] = human.fold(Consequence.success(from))(_pending_c)
+    def frontierC: Consequence[InstanceRecord] =
+      human.fold(Consequence.success(reconstruction.fold(from)(_.selected.record)))(_pending_c)
     def reference: WorkflowMechanicalTransition.Reference =
-      WorkflowMechanicalTransition.Reference(from.identity.value + _namespace + from.revision.value, "1")
+      WorkflowMechanicalTransition.Reference(from.identity.value + _namespace +
+        reconstruction.fold(from.revision)(_.selected.record.revision).value, "1")
+
+    def continueC: Consequence[O.State] =
+      controller.adoptCurrentInventoryRevisionC(captured.plan, result.resultReference.identity,
+        reconstructed = reconstruction.map(_.selected.controller))
   }
 
   /** A negative assessment is an ordinary concern, not an adopted business delta. */
@@ -65,7 +84,7 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       _absent(result.repairFindingSources) && _absent(result.reviewObservations) && _absent(result.reviewFollowup) &&
       result.planRevision != null && result.planRevision.exists { proposal =>
         R.validateProposalC(proposal).isSuccess && O.currentInventoryPathsC(controller.plan,
-          _effective_proposal(controller.plan, proposal, "qualification").plan.copy(
+          R.currentInventoryPlan(controller.plan, proposal.plan, "qualification").copy(
             effectiveAcceptance = controller.plan.effectiveAcceptance), controller.step.identity).isSuccess
       }
 
@@ -77,6 +96,39 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
           pureProposal(controller, input, result.result.value) => sourceC(session, from, controller, input, result, human).map(Some(_))
       case _ => Consequence.success(None)
     }
+
+  /** The native walker supplies an authenticated reconstruction and its actual Decision predecessor. */
+  private[admission] def reconstruction(from: InstanceRecord, controller: O.State, selected: X.Saved,
+    last: Option[(W.Request, ContinuationResult[W.Result])]): Option[Reconstruction] = for {
+    (input, result) <- last
+    next = selected.controller
+    payload = selected.payload
+    if from.lifecycle == Lifecycle.Active && from.suspension.isEmpty &&
+      selected.record.suspension.isEmpty && selected.record.revision == from.revision.next &&
+      from.appendC(from.revision, F.history(from, "phase.Decision", X.causation)).toOption.contains(selected.record) &&
+      payload.semanticResult.contains(result.resultReference) && payload.assessment.reasons.isEmpty &&
+      payload.humanAnswer.isEmpty && payload.prefixSelection.isEmpty && payload.stagedPrimary.isEmpty &&
+      payload.terminatedCheck.isEmpty &&
+      next.stage == O.Stage.Decision && next.decision == controller.decision &&
+      next.decisionSource == controller.decisionSource && next.cursor == controller.cursor &&
+      next.base == controller.base && next.completed == controller.completed && next.generation == controller.generation &&
+      GoalPhaseRepairProgress.snapshot(next) == GoalPhaseRepairProgress.snapshot(controller) &&
+      next.plan == payload.documents.captured.plan && pureProposal(controller, input, result.result.value)
+    proposal <- result.result.value.planRevision
+    if O.sameCurrentInventoryPlan(next.plan, proposal.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance))
+  } yield new Reconstruction(from, controller, selected)
+
+  private[admission] def selectReconstructedC(session: F.Session, frontier: InstanceRecord, reconstruction: Reconstruction,
+    last: Option[(W.Request, ContinuationResult[W.Result])]): Consequence[Option[Source]] = for {
+    retained <- GoalPhaseNativeHistory.prefixC(session.current, frontier.revision)
+    _ <- _check(retained == frontier && frontier == reconstruction.selected.record,
+      "reconstruction is outside its actual adjacent Decision history")
+    pair <- last.map(Consequence.success).getOrElse(F.invalid("reconstructed inventory has no actual semantic result"))
+    (input, result) = pair
+    original <- sourceC(session, reconstruction.from, reconstruction.controller, input, result)
+    _ <- _check(reconstruction.selected.payload.semanticResult.contains(result.resultReference),
+      "reconstruction has a different requesting result")
+  } yield Some(new Source(session, original.from, original.controller, input, result, None, Some(reconstruction)))
 
   private[admission] def sourceC(session: F.Session, from: InstanceRecord, controller: O.State,
     input: W.Request, result: ContinuationResult[W.Result], human: Option[H.Source] = None): Consequence[Source] = for {
@@ -114,11 +166,6 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
   } yield new Source(session, from, controller, input, result, human)
 
   final case class RevisionCorrection(original: String, effective: String)
-  private def _effective_proposal(current: O.Plan, proposal: R.Proposal, suffix: String): R.Proposal =
-    if (proposal.plan.revision == current.revision)
-      proposal.copy(plan = proposal.plan.copy(revision = current.revision + "-inventory-" + suffix))
-    else proposal
-
   /** Resolve the same effective revision at host preflight, coverage and capture.
     * The accepted result remains the original proposal in native history.
     */
@@ -130,15 +177,17 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     completed: Vector[O.ClosedStep], generation: Long, repairProgress: GoalPhaseRepairProgress.Snapshot,
     requestingWork: ContextReference, requestingResult: ContextReference, stepIdentity: String,
     questionIdentity: Option[String], candidatePaths: Vector[String], appendedPaths: Vector[String], captured: R.Captured,
-    revisionCorrection: Option[RevisionCorrection] = None)
+    revisionCorrection: Option[RevisionCorrection] = None, reconstructionRevision: Option[String] = None)
   final case class Payload(target: Target, decision: String, participant: String, rationale: String)
   object Payload {
     private val _encoder: Encoder[Payload] = deriveEncoder
     given Encoder[Payload] = Encoder.instance { value =>
       val json = _encoder(value)
-      if (value.target.revisionCorrection.nonEmpty) json
-      else json.mapObject(obj => obj("target").fold(obj)(target =>
-        obj.add("target", target.mapObject(_.remove("revisionCorrection")))))
+      json.mapObject(obj => obj("target").fold(obj)(target =>
+        obj.add("target", target.mapObject(_.filter {
+          case ("revisionCorrection" | "reconstructionRevision", field) => !field.isNull
+          case _ => true
+        }))))
     }
     private val _decoder: Decoder[Payload] = deriveDecoder
     given Decoder[Payload] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
@@ -174,7 +223,10 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       value.requestingWork.identity == value.sessionId + kind + value.requestingWork.revision) &&
     BigInt(value.sourceRevision) == BigInt(value.requestingWork.revision) + 2 &&
     value.questionIdentity != null && value.questionIdentity.forall(_ == value.sessionId + ":ordered-human:" + value.sourceRevision) &&
-    BigInt(value.frontierRevision) == BigInt(value.sourceRevision) + (if (value.questionIdentity.nonEmpty) 1 else 0) &&
+    value.reconstructionRevision != null && value.reconstructionRevision.forall(revision =>
+      value.questionIdentity.isEmpty && value.revisionCorrection == None && revision == value.frontierRevision) &&
+    BigInt(value.frontierRevision) == BigInt(value.sourceRevision) +
+      (if (value.questionIdentity.nonEmpty || value.reconstructionRevision.nonEmpty) 1 else 0) &&
     _paths(value.candidatePaths) && value.appendedPaths != null &&
     value.revisionCorrection != null && value.revisionCorrection.forall(correction => correction != null &&
       correction.original == value.plan.revision && correction.effective == value.captured.plan.revision &&
@@ -188,7 +240,8 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     proposal <- source.result.result.value.planRevision.map(Consequence.success).getOrElse(F.invalid("inventory proposal is absent"))
     captured = source.captured
     effective = captured.proposal
-    correction = if (effective == proposal) None else Some(RevisionCorrection(proposal.plan.revision, effective.plan.revision))
+    correction = Option.when(effective.plan.revision != proposal.plan.revision)(
+      RevisionCorrection(proposal.plan.revision, effective.plan.revision))
     _ <- R.validateCapturedC(captured)
     added <- O.currentInventoryPathsC(source.controller.plan, captured.plan, source.controller.step.identity)
     _ <- _check(d.input.repositoryIdentity == source.controller.plan.repository && _paths(d.candidatePaths) &&
@@ -198,7 +251,8 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       source.from.revision.value.toString, frontier.revision.value.toString, source.controller.plan, source.controller.base,
       source.controller.completed, source.controller.generation, GoalPhaseRepairProgress.snapshot(source.controller),
       ContextReference(source.result.continuationId.value, source.input.sourceRevision), source.result.resultReference,
-      source.controller.step.identity, source.human.map(H.identity(_).value), d.candidatePaths, added, captured, correction)
+      source.controller.step.identity, source.human.map(H.identity(_).value), d.candidatePaths, added, captured, correction,
+      source.reconstruction.map(_.selected.record.revision.value.toString))
     _ <- _check(targetValid(target), "captured target is invalid")
   } yield target
 
@@ -206,7 +260,10 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     target <- targetForC(source, d, core)
     frontier <- source.frontierC
     _ <- _check(frontier == source.session.current, "source is stale or an old work/answer remains ongoing")
-    _ <- source.controller.adoptCurrentInventoryRevisionC(target.captured.plan, source.result.resultReference.identity)
+    state <- source.continueC
+    previous = source.reconstruction.fold(source.controller.plan)(_.selected.controller.plan)
+    parent = source.reconstruction.fold(source.controller.candidateBase.head)(_.selected.payload.observation.head)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(previous), state.plan, parent)
     payload = Payload(target, decision, source.session.participantIdentity, target.captured.proposal.reason)
     _ <- _check(domain.statemachine.GoalPhaseRunLifecycle.permits("Decision", event, "Implementation"),
       "CML current inventory continuation edge is absent")
@@ -262,7 +319,7 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
     _ <- if (fresh) _check(source.session.current == frontier, "fresh source omits later history")
       else GoalPhaseNativeHistory.prefixC(source.session.current, next.revision).flatMap(retained =>
         _check(retained == next, "successor is outside actual native history"))
-    state <- source.controller.adoptCurrentInventoryRevisionC(expected.captured.plan, source.result.resultReference.identity)
+    state <- source.continueC
   } yield Saved(next, state, value)
 
   private def _question_c(source: Source, core: ActionCall.Core): Consequence[Unit] = for {
@@ -299,7 +356,10 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       retained <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(
         session.current.identity.value + _namespace + before.revision.value, "1"))(using core.executionContext)
       receipt <- retained.map(Consequence.success).getOrElse(F.invalid("runtime current inventory receipt is absent"))
-      _ <- _check(receipt.receipt.next.revision == entry.revision, "runtime current inventory crosses its successor")
+      reconstructed = Option.when(before.causation.value == X.causation)(before.revision.value.toString)
+      _ <- _check(receipt.receipt.next.revision == entry.revision &&
+        receipt.receipt.payload.value.target.reconstructionRevision == reconstructed,
+        "runtime current inventory crosses its predecessor or successor")
     } yield receipt.receipt.payload.value
     else for {
       identity <- before.suspension.map(value => Consequence.success(org.goldenport.cncf.workflow.ContinuationIdentity(value.continuationIdentity.value)))

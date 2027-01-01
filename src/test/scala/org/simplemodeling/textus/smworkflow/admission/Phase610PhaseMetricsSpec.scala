@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real managed current-workspace acquisition plus retained-native completion
   * and passive caller-resource fixtures. Numeric fixtures are not live usage.
   * @since   Oct. 29, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(

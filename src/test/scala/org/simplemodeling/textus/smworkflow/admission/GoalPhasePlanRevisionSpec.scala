@@ -21,7 +21,8 @@ import GoalPhaseDocumentPlan as P
   * Native persistence, providers, Human admission and effects are not proved.
   * @since   Oct. 18, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -458,9 +459,14 @@ final class GoalPhasePlanRevisionSpec extends AnyWordSpec with Matchers with Giv
       A.Condition("closure", "phase", true, "Explicit adopted Phase verification"))))
     val initial = _take(O.startC(_take(A.captureC(Some(_project), raw)), _base))
     val reviewed = _review_phase(_close_step(_close_first(initial), "f" * 40, "e" * 40))
-    val repair = _take(reviewed.acceptC(O.ReviewAdmitted(_key(reviewed), reviewed.candidate.get,
-      reviewed.checksReceipt.get, "SPECIFICATION-OWNED independent Phase repair", O.ReviewOutcome.Repair,
-      Some(O.RepairDirective("Correct integration", Vector("Unmet Phase verification"))), allowPhaseRepair = true)))
+    val request = _review_request(reviewed).copy(releaseRepairContract = Some(S.RELEASE_REPAIR_CONTRACT))
+    val report = A.Report(A.applicable(reviewed.plan.effectiveAcceptance.get, "ReviewPhase").map { condition =>
+      if (condition.identity == "closure") A.Observation(condition.identity, "unsatisfied", "Unmet Phase verification")
+      else A.Observation(condition.identity, "satisfied", "Verified fixture behavior")
+    }, Vector.empty)
+    val result = S.Result("repair", "Correct integration", Vector("Unmet Phase verification"), Some(report))
+    val repair = _take(GoalPhaseNativeReview.completedRequestC(request, result,
+      "SPECIFICATION-OWNED independent Phase repair", reviewed, request.review))
     val implemented = _take(repair.acceptC(O.SemanticCompleted(_key(repair), "SPECIFICATION-OWNED phase repair")))
     _review_phase(implemented)
   }
@@ -673,6 +679,30 @@ final class GoalPhasePlanRevisionSpec extends AnyWordSpec with Matchers with Giv
       val carry = recurrence.copy(issueReport = Some(I.Report(Vector(disposition))))
       val carriedLedger = _take(I.completedC(repeatedRequest, carry, recurrenceReference.identity))
       finish(carry, carriedLedger).isSuccess shouldBe false
+
+      Given("an open finding carried from a Step review, observed again or not by the Phase review")
+      def carried(step: String, decision: S.Result): Consequence[Option[I.State]] = {
+        val before = state.map(value => value.copy(issues = value.issues.map(_.copy(step = step))))
+        val issued = request.copy(issues = before)
+        for {
+          after <- I.completedC(issued, decision, recurrenceReference.identity)
+          prior <- GoalPhaseNativeReview.retainPriorC(Vector.empty, issued,
+            _submitted(issued, decision).copy(resultReference = recurrenceReference))
+          adoption <- I.adoptedDeferralC(issued, decision, recurrenceReference, paused, adopted, after)
+          accepted <- I.completedC(successor.copy(issues = after,
+            review = successor.review.map(_.copy(priorReviews = prior))), acceptance, "fresh-review", Some(adoption))
+        } yield accepted
+      }
+      When("the deferral of its conditions is adopted and a fresh review accepts")
+      Then("every accepted Step's observed finding stays open in its own scope and nothing else is carried")
+      paused.completed.map(_.step) should not be empty
+      paused.completed.map(_.step).foreach { step =>
+        _take(carried(step, recurrence)).get.issues shouldBe Vector(issue.copy(step = step,
+          summary = recurrence.findings.head, evidenceReference = recurrenceReference.identity,
+          latestDisposition = Some("NOT_REVIEWED")))
+        carried(step, carry).isSuccess shouldBe false
+      }
+      carried("unknown-step", recurrence).isSuccess shouldBe false
     }
 
     "admit 64-character candidate Git object IDs and refuse malformed head or tree IDs" in {

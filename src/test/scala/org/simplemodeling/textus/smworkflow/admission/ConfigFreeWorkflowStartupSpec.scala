@@ -104,7 +104,8 @@ final class ConfigFreeWorkflowStartupSpec extends AnyWordSpec with Matchers with
         def isGrantedC(core: org.goldenport.cncf.action.ActionCall.Core, input: GoalPhaseNativeClosure.Input) =
           org.goldenport.Consequence.success(false)
       }
-      val installation = GoalPhaseNativeClosure.Installation(StandardWorkflowRuntime.stepClosurePolicy(initial), authority)
+      val installation = GoalPhaseNativeClosure.Installation(StandardWorkflowRuntime.stepClosurePolicy(initial), authority,
+        planOrdered = true)
 
       When("the standard runtime reads history at the adopted Plan cursor")
       val actual = StandardWorkflowRuntime.stepClosureForHistory(Some(installation), adopted).get

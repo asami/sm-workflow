@@ -1,7 +1,9 @@
 import json
 import runpy
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,6 +59,33 @@ class LiveAiProfileCheckerSpec(unittest.TestCase):
         self.assertIn('conditions', acceptance['required'])
         condition = acceptance['properties']['conditions']['items']
         self.assertEqual(condition['properties']['identity']['enum'], ['hours-to-minutes'])
+
+    def test_reads_the_profile_and_diagnostic_files_next_to_the_checker(self):
+        source = Path(__file__).resolve().parents[1] / 'check-live-ai-profile.py'
+        examples = source.parents[1] / 'examples' / 'ai-profiles'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copied = root / 'examples' / 'ai-profiles'
+            copied.mkdir(parents=True)
+            (root / 'scripts').mkdir()
+            script = Path(shutil.copy(source, root / 'scripts'))
+
+            def run(*arguments):
+                return subprocess.run([sys.executable, str(script), *arguments], capture_output=True, text=True)
+
+            configuration = ('configuration', 'mini-local', '--origin-context', 'fixture-caller')
+            for name, arguments in (
+                ('live-review-profiles.json', configuration),
+                ('live-review-diagnostic.json', ('diagnostic-request',)),
+            ):
+                with self.subTest(name=name):
+                    self.assertNotEqual(run(*arguments).returncode, 0)
+                    document = json.loads((examples / name).read_text(encoding='utf-8'))
+                    (document['mini-local'] if arguments is configuration else document)['fixture-marker'] = name
+                    (copied / name).write_text(json.dumps(document), encoding='utf-8')
+                    response = run(*arguments)
+                    self.assertEqual(response.returncode, 0, response.stderr)
+                    self.assertEqual(json.loads(response.stdout)['fixture-marker'], name)
 
     def test_joins_provider_completion_and_admission_across_responses(self):
         launch = self.event('local-ollama', 'launched', self.provider_attempt, self.provider_result)

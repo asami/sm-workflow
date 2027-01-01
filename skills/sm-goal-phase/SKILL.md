@@ -90,8 +90,11 @@ and expected return. Preserve the issued disposition and any retained continuati
 
 Follow the [standard-annotation policy](../../docs/spec/native-host-execution.md#validation-cadence-with-standard-annotations).
 ADMISSION is the sole custom label; FULL/focused are run scopes. Use standard
-Slow for heavy selection and DoNotDiscover for explicit-only suites. Preserve
-captured checks/results and use the runtime's supported selection route.
+Slow for heavy selection. Verify broad-run exclusion and exact named selection
+with the configured runner before relying on DoNotDiscover. Use task-specific
+SBT filters or an explicit opt-in before host setup when a discoverable suite
+must stay out of broad test, testOnly or testQuick runs. A named TestOnly with
+zero executed tests is unverified. Preserve its receipt and use ordinary Advance.
 
 ## Waiting for another chat
 
@@ -1679,18 +1682,19 @@ payload. If the caller has no actual snapshot, omit the observation honestly; do
 manufacture one or require a user-supplied property. Retain the launch/result artifact
 under the existing evidence owner; no new workflow loop.
 
-When an exact claimed launch is recorded as STARTED and the same worker is
-confirmed interrupted before returning a result or submitting, reread the
-currently issued Request through the normal public route. Pass it, the
-original STARTED state, and the observed stop to `retry_interrupted_launch`.
-For a historical PREPARED implementation that stopped on the known omitted
-read-only instruction, pass the original PREPARED state and the retained
-launch-and-collision observation instead. The adapter requires the same
-issued scope and a clean checkout matching the issued source. It retains
-the prior observations and prepares the assignment once under a new name.
-Use only the returned `launch` with `launched` and continue with the original
-WorkOrder. If a worker may still be running or a launch or Submit outcome is
-unknown, collect its existing state before taking further action.
+For an interrupted pinned WorkOrder, reconcile the original claim and actual
+launch, a fresh matching public Request, the retained stop and terminal worker
+evidence. Confirm there is no completed result or duplicate active work. Use
+`retry_interrupted_launch` only when its recorded stop and state satisfy the
+adapter's eligibility checks; execute its returned launch exactly once and
+pass its exact arguments and genuine return to `launched`. Retain both attempts
+against the original WorkOrder and bind `complete` to the actual returned
+worker and result. Preserve an original mismatch as unsuccessful: a missing
+directive, altered message, unmatched identity or ambiguous outcome is not a
+successful dispatch, and a later retry cannot establish first-launch fidelity.
+Unknown or possibly active effects require observation and the applicable
+admission route, not a blind retry; confirmed nonstart remains distinct.
+
 
 For an exact claimed `ImplementStep` that received a task-name collision
 before starting, use `retry_launch_name_collision` with the saved claimed
@@ -1786,16 +1790,20 @@ a genuine nonblank trimmed caller identity of at most 1,024 characters without
 controls. If the legacy concrete origin is also supplied, its context must
 agree. Issued requests retain their original bindings.
 
-For large public Requests pass `request_artifact` to `prepare`/`dispatch`: the
-caller-supplied absolute path of the exact retained public Request JSON file.
-The adapter compares its decoded value with the original Request before emitting
-launch arguments. Requests above 131,072 serialized characters require this
-reference; smaller Requests may use it too. The bounded launch message points to
-that exact file and instructs the semantic worker to read needed fields. The
-whole unchanged Request remains in adapter state for binding/restoration. The
-reference grants no private workflow-store access and must stay available to the
-worker. Never guess a path, rewrite the WorkOrder or paste full logs into a tool
-message to replace the verified reference.
+Pinned reference-only work always requires `request_artifact` in
+`prepare`/`dispatch`. Otherwise, when `supplied_review` is absent, it is required
+if `len(json.dumps(request, ensure_ascii=False)) > 131072`; at or below that
+threshold it is optional. An artifact-backed claim also requires it. Supply an
+accessible absolute regular non-symlink file containing the exact retained
+public Request JSON. The adapter decodes it and compares the selected Request
+with the unchanged issued Request, including selection from an explicit native
+detail response; missing, changed or symlink artifacts are rejected. The retained
+instructions refer to that public Request, which must remain available to the worker. Preserve
+the whole original Request in caller state for binding and restoration. A direct
+supplied-package review remains self-contained even above the threshold and
+must receive the complete package without instructions to inspect a checkout or
+open an artifact. The reference grants no private workflow-store access. Never
+guess a path, rewrite the WorkOrder or paste logs in place of the verified reference.
 
 `launched` preserves the raw tool return and accepts its canonical `task_name`
 or legacy `agent_id`; if both occur, they must agree. Use that actual identity in

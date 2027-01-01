@@ -15,7 +15,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Selected-window projections only; no external Human or review execution.
   * @since   Oct. 18, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -34,6 +35,14 @@ final class GoalPhaseRepairProgressSpec extends AnyWordSpec with Matchers with G
   }
 
   "R1 strict selected repair progress" should {
+    "reject validation for a different candidate before reserving repair" in {
+      val initial = take(O.startC(_plan, _base))
+      val implemented = take(initial.acceptC(O.SemanticCompleted(_key(initial), "Implemented")))
+      val inspected = take(implemented.acceptC(O.CandidateObserved(_candidate)))
+      val stale = _candidate.copy(tree = "d" * 40)
+      inspected.acceptC(O.RepairableChecksObserved(stale, _plan.steps.head.checks, "failed-check", _directive)).isSuccess shouldBe false
+      inspected.acceptC(O.RepairableChecksObserved(_candidate, _plan.steps.head.checks, "failed-check", _directive)).isSuccess shouldBe true
+    }
     Vector(P.Snapshot(0, 0, 0), P.Snapshot(0, 0, 2), P.Snapshot(2, 1, 2), P.Snapshot(64, 64, 64)).foreach { value =>
       s"roundtrip the valid snapshot $value without changing values" in {
         Given("a valid selected-window snapshot from spec:goal-phase-repair-progress R1")
@@ -90,6 +99,26 @@ final class GoalPhaseRepairProgressSpec extends AnyWordSpec with Matchers with G
   }
 
   "R2 saved current-window assignment context" should {
+    "reserve exactly one pending repair on an admitted exhausted-window continuation" in {
+      val first = _repair
+      val completed = take(first.acceptC(O.SemanticCompleted(_key(first), "First repair completed")))
+      val inspected = take(completed.acceptC(O.CandidateObserved(_candidate)))
+      val stopped = take(inspected.acceptC(O.RepairableChecksObserved(_candidate, _plan.steps.head.checks,
+        "second-failure", _directive)))
+      stopped.stage shouldBe O.Stage.Decision
+      stopped.pendingRepair shouldBe Some(_directive)
+      P.snapshot(stopped) shouldBe P.Snapshot(1, 1, 1)
+
+      val resumed = take(stopped.acceptC(O.RepairContinuationAdmitted("human-direction")))
+      resumed.stage shouldBe O.Stage.Repair
+      resumed.generation shouldBe stopped.generation + 1
+      resumed.repairDirective shouldBe Some(_directive)
+      resumed.pendingRepair shouldBe None
+      P.snapshot(resumed) shouldBe P.Snapshot(1, 1, 1)
+      resumed.acceptC(O.RepairContinuationAdmitted("human-direction")).isSuccess shouldBe false
+      stopped.acceptC(O.RepairContinuationAdmitted("")).isSuccess shouldBe false
+    }
+
     "admit exact retained predecessor counts after refresh while leaving absent legacy counts unknown" in {
       Given("the actual selected controller after its first failed check")
       val controller = _repair

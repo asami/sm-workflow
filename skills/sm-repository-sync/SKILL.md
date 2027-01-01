@@ -64,13 +64,36 @@ The user's intended scope takes precedence over a convenient entry mode.
 to commit that work or silently select broader FULL_STATE behavior. Use only an
 actually supported runtime contract for that intent. If the installed public
 route cannot represent it, report that precise product/setup gap once and retain
-existing state; do not create a COMMITTED_ONLY flag, switch to direct Git or
-`cncf-repository-sync`, or copy a prior host's authority/workspace/process plan
-to construct a replacement standalone validation Task. A clean/dirty distinction,
+existing state; do not create a COMMITTED_ONLY flag, infer a switch to direct
+Git or `cncf-repository-sync`, or copy a prior host's authority/workspace/process
+plan to construct a replacement standalone validation Task. A clean/dirty distinction,
 simple push, missing binding or failed setup does not transfer ownership to AI.
 Routine runtime resolution is not a reason to load CNCF executor/commit/review
 skills, prepare runner requests or dispatch agents. Use the later semantic and
 recovery sections only for the actual returned assignment or condition.
+
+## Explicit manual Git synchronization
+
+The user's explicit choice of manual Git selects this separate action for the
+current scope. Preserve existing Session history and any requested hold.
+Reconcile any actual in-flight or uncertain native Git effect before writing to
+the same checkout or ref.
+
+Keep the requested commit groups and unrelated changes. Integrate the selected
+local and remote histories, validate the resulting candidate at the requested
+scope, and push without force. If the user requested checkout alignment, verify
+the source checkout, canonical local main and a fresh observation of GitHub
+main. Report that Git outcome separately from the held native Session and its
+checks. The exception applies only to the user's selected scope.
+
+After the push, update the tracking ref and run ordinary Advance once on the
+Session that held the merge candidate for a review or repair decision. An
+`externally-reconciled` Terminal means that the Session verified the actual tips
+and the retained changes. Report its unresolved obligations. It is not review
+acceptance. `ExternalReconciliationIncomplete` names the missing facts and keeps
+the objective open. Correct them only within the user's scope, then Advance
+again. Do not Start a replacement Session or resubmit the review to close it.
+See [external reconciliation](../../docs/spec/repository-sync-native-convergence.md#external-reconciliation-after-explicit-manual-git).
 
 ## Compact runtime responses
 
@@ -134,8 +157,11 @@ reference alone does not require restart, re-review or another approval.
 
 Follow the [standard-annotation policy](../../docs/spec/native-host-execution.md#validation-cadence-with-standard-annotations).
 ADMISSION is the sole custom label; FULL/focused are run scopes. Use standard
-Slow for heavy selection and DoNotDiscover for explicit-only suites. Preserve
-captured checks/results and use the runtime's supported selection route.
+Slow for heavy selection. Verify broad-run exclusion and exact named selection
+with the configured runner before relying on DoNotDiscover. Use task-specific
+SBT filters or an explicit opt-in before host setup when a discoverable suite
+must stay out of broad test, testOnly or testQuick runs. A named TestOnly with
+zero executed tests is unverified. Preserve its receipt and use ordinary Advance.
 Both merge stages use structural checks for declared non-consumed documents,
 ADMISSION for proven source carry-through or ordinary Scala comment changes,
 and declared FULL checks for combined logic, broader consumed inputs or
@@ -241,6 +267,9 @@ to `FULL_STATE` and resolves existing workspace/Git bindings to the exact
 source and destination branches. It deduplicates and executes the list in one
 call. Keep the returned aggregate Session and `resultReference`. No per-directory caller loop, periodic
 monitoring or added semantic call is needed for normal clean synchronization.
+To continue a resumable batch through this same CLI entry, pass its existing
+`--sessionId` alongside `--input '{"syncMode":"FULL_STATE"}'`. Leave its
+captured business policies in place.
 
 For a working checkout targeting GitHub main, `local-first` integrates its
 accepted contribution into the admitted local `main` checkout before syncing
@@ -323,7 +352,7 @@ selection, history, candidates and successful results; do not Start again to
 apply setup. For a later validation-workspace or other setup gap, reuse existing
 admitted bindings and the returned public continuation; directory refresh is
 not a general failure-retry operation. Other actual failures and uncertain
-effects keep their existing explicit recovery. Continue the batch with
+effects keep their existing explicit recovery. Continue a resumable batch with
 `syncRepositoryDirectories` and the same aggregate Session after an accepted
 child submission. Read an exact historical result with
 `readRepositoryDirectoryResult`. Assess completion from the aggregate and its
@@ -437,17 +466,20 @@ delta. For a changed Git submodule reference, distinguish an unavailable
 referenced commit from a clean submodule checkout at its previous commit. Any
 separately authorized checkout refresh must match the exact staged reference
 and preserve the parent index. Then follow the child Session's continuation.
-If the aggregate reports `Indeterminate`, retain that result and report the
-child's observed state separately. Continue the aggregate through a supported
-recovery operation.
+If the aggregate reports `Indeterminate` after an unobserved child result,
+retain that result and inspect the owning child through its public operations.
+Re-invoking the directory-list entry returns the retained aggregate. Use the
+child's actual continuation if it offers one. Report any later child Terminal
+and its verified convergence separately from the historical aggregate state.
 
 For a known completed merge check failure, use ordinary
 `advanceRepositorySync --sessionId <childSessionId>` on that child. Re-reading
 the aggregate can return its existing same-revision Wait. The child Advance
 reuses the recorded results and can issue the normal repair Request. Follow
-its actual `submitOperation` and issued context, then continue the original
-aggregate. If it returns Wait or a refusal, report the actual condition and
-retained reference. Keep the failed receipt and checks that already succeeded.
+its actual `submitOperation` and issued context. Continue the original
+aggregate if it is resumable. If the child returns Wait or a refusal, report
+the actual condition and retained reference. Keep the failed receipt and checks
+that already succeeded.
 
 When a formally released Phase retained a failed or deferred check that appears
 again during synchronization, report the original Phase disposition and the
@@ -466,12 +498,44 @@ The same public operations describe several conditions with different lifecycle
 assertions. Present the actual choices when a new Human decision is required.
 Reuse existing direction only when it covers that target and effect.
 
+For a resultless pending-merge check, distinguish the process termination
+from the saved validation receipt. For example, a terminal `Exited(0)` event
+followed by a mechanical receipt encoding error shows the process ended while
+the native check result remains absent. For that exact target, when the runtime
+offers `AuthorizeNewMergeValidation`, obtain independent Human direction
+confirming `priorExecutionEnded=true` and `acceptOriginalUncertainty=true`.
+After adoption, ordinary Advance on the same child reuses the authenticated
+successful prefix and runs the unfinished check on the same candidate.
+
+If receipt capacity caused the failure, size
+`workflow.mechanical-receipt.max-bytes` in the sm-workflow host that owns this
+Session. The default is 16 MiB and the ceiling is 64 MiB. Use the normal
+component configuration route, including a scoped invocation override where
+appropriate. This bound covers the serialized mechanical envelope. Process
+capture and artifact acquisition have separate limits. Use sufficient capacity
+on subsequent reads and advances that consume the larger row. See
+`docs/spec/workflow-mechanical-receipt-capacity.md` in the product repository.
+
 For a resultless integration-validation intent, `AuthorizeNewValidation` and
 `AdoptCurrentFullState` require independently verified prior termination or
 nonstart and explicit acceptance of the original uncertainty. A changed
 FULL_STATE candidate requires fresh checks. A completed Purpose batch missing
 a required TestOnly or a review missing selected input coverage uses its own
 described target and retained successful checks.
+
+For a retained decision-needed review with uncovered consumed inputs, compare
+the recorded check coverage with the inputs actually consumed. A separate
+focused check is evidence of that execution and does not extend an old
+receipt's coverage. If Describe offers only `Defer`, retain the result and
+identify the uncovered inputs. The host can declare a post-review Git ignore
+observation with a scoped FixCheck, registered test checks such as Python
+unittest, or both. Describe then offers
+`AuthorizeAdditionalValidationAndContinueReview`; after adoption, ordinary
+Advance runs only the added checks. A `validation-not-started` or
+`validation-setup-required` result calls for a host or environment correction
+and another Advance. A `validation-failed` result needs its failure examined.
+See [review input classification](../../docs/spec/repository-sync-validation-continuation.md#retained-review-input-classification-continuation-v3)
+and [supplemental input validation](../../docs/spec/repository-sync-validation-continuation.md#post-review-supplemental-input-validation).
 
 For a pending, unsubmitted detailed review with an incomplete parent diff, use
 [the review refresh target](../../docs/spec/repository-sync-validation-continuation.md#refresh-an-incomplete-pending-detailed-review)

@@ -22,6 +22,26 @@ Ordinary Advance then assesses the saved state and saves the resulting state.
 An assessment failure therefore leaves the successful observation available.
 Candidate reuse follows the same ordering.
 
+## Retry a conclusive validation-only failure
+
+After correcting a prerequisite, the authenticated participant can call
+`advanceStandaloneFix` with the same `sessionId` and `resumeFailedValidation`.
+This parameter is a JSON object encoded as text:
+
+```json
+{"sourceRevision":"9","check":"selected-check-id","head":"original-head","tree":"original-tree","rationale":"The check prerequisite has been restored"}
+```
+
+Use the native `instance_revision` of the stopped `Human` bounded-state
+reference and its actual candidate object IDs. The stopped operation must
+have a retained nonzero SBT exit for the selected check, with no outstanding
+execution. The workspace, candidate and selected check bindings must still
+match. The selection appends one checkpoint, retains the previous failure at
+its original reference, and reuses the applicable successful prefix. The next
+ordinary Advance, without `resumeFailedValidation`, runs the failed check and
+outstanding checks. Repeating the exact selection does not start another
+check. Unknown or pending effects need their own recovery.
+
 ## Recovery service operations
 
 The existing StandaloneFixService exposes two normal service operations without

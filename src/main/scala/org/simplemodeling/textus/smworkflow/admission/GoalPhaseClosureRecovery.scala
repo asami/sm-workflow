@@ -10,6 +10,7 @@ import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.protocol.Request
 import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
 import org.goldenport.protocol.spec as spec
@@ -22,6 +23,7 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 import GoalPhasePartialCommitClosure as P
+import WorkflowCandidateGitSelection as S
 
 /** Explicit recovery of an unresolved selected Step commit. Old intent and
   * terminal observations are immutable; direction never executes a commit.
@@ -59,9 +61,11 @@ private[smworkflow] object GoalPhaseClosureRecovery {
 
   final case class Observation(root: String, branch: String, head: String, tree: String,
     indexTree: String, mergeHead: Option[String], dirty: Vector[G.DirtyPath], selectedPaths: Vector[String],
-    selectedChangesEmpty: Boolean, pendingPaths: Vector[String], commit: G.Commit)
+    selectedChangesEmpty: Boolean, pendingPaths: Vector[String], commit: G.Commit,
+    exactSelection: Option[K.Selection] = None)
   object Observation {
-    given Encoder[Observation] = deriveEncoder
+    given Encoder[Observation] = deriveEncoder[Observation].mapJson(_.mapObject(fields =>
+      if (fields("exactSelection").exists(_.isNull)) fields.remove("exactSelection") else fields))
     given Decoder[Observation] = deriveDecoder
   }
   final case class Execution(input: K.Input, ordinal: Int, attempt: Int, operation: String, target: String,
@@ -196,7 +200,7 @@ private[smworkflow] object GoalPhaseClosureRecovery {
     _revision(value.input.sourceRevision) && value.input.generation > 0 &&
     _snapshot(value.input.parent) && _snapshot(value.input.candidate) && value.input.candidate.head == value.input.parent.head &&
     value.ordinal > 0 && value.ordinal <= 64 && value.attempt >= 0 && value.attempt < 256 &&
-    value.operation == "commit-selected" && value.target == "sm-workflow-repository" &&
+    value.operation == "commit-selected" && WorkspaceId.parseC(value.target).isSuccess &&
     Set("succeeded", "failed", "incomplete", "invalid-output", "conflict-observation-required")(value.outcome) &&
     value.termination != null && value.termination.forall(_exact) && value.exitCode != null &&
     value.stderr != null && !value.stderr.contains('\u0000') &&
@@ -217,6 +221,7 @@ private[smworkflow] object GoalPhaseClosureRecovery {
     value.observation.selectedPaths.forall(path => value.ownedPaths.exists(_covers(_, path))) &&
     value.execution != null && value.execution.forall(result => validExecution(result) && result.input == value.input &&
       result.ordinal == value.ordinal && result.attempt == value.attempt &&
+      result.target == value.observation.exactSelection.fold("sm-workflow-repository")(_.workspace) &&
       result.selectedPaths.forall(path => value.ownedPaths.exists(_covers(_, path)))) &&
     value.partialCompletion != null && value.partialCompletion.forall(_ => P.applicable(value)) &&
     BigInt(value.frontierRevision) == BigInt(value.intentRecordRevision) + value.execution.size
@@ -228,26 +233,29 @@ private[smworkflow] object GoalPhaseClosureRecovery {
       path.renamedFrom != null && path.renamedFrom.forall(p => p != null && GitPath.parseC(p).isSuccess)) &&
     validPaths(value.selectedPaths) && value.pendingPaths != null && value.pendingPaths.size <= 256 &&
     value.pendingPaths.distinct == value.pendingPaths && value.pendingPaths.forall(p => p != null && GitPath.parseC(p).isSuccess) &&
+    value.exactSelection != null && value.exactSelection.forall(selected => WorkspaceId.parseC(selected.workspace).isSuccess &&
+      selected.paths == value.selectedPaths && selected.paths == selected.paths.sorted &&
+      value.pendingPaths.forall(selected.paths.contains)) &&
     value.commit != null && value.commit.identity == value.head && value.commit.tree == value.tree &&
     value.commit.parents != null && value.commit.parents.size <= 256 && value.commit.parents.forall(_oid)
 
   def choiceC(target: RecoveryTarget, choice: String): Consequence[Unit] = {
     if (!validTarget(target) || !choices.contains(choice)) return _invalid("invalid target or choice")
     val observed = target.observation
-    val selectedclean = !observed.dirty.exists(path => target.ownedPaths.exists(owner =>
-      (_covers(owner, path.path) || path.renamedFrom.exists(_covers(owner, _))) && path.worktree != ' '))
+    val scope = observed.exactSelection.map(_.paths).getOrElse(target.ownedPaths)
+    val selectedclean = !observed.dirty.exists(path => GoalPhaseNativeCandidateBoundary.touches(path, scope) && path.worktree != ' ')
+    val scoped = observed.exactSelection.fold(GoalPhaseNativeCandidateBoundary.scopedDirty(observed.dirty, scope, true))(
+      selected => S.selectedDirty(observed.dirty, selected.paths, requireStaged = true))
     val common = observed.mergeHead.isEmpty && observed.selectedChangesEmpty &&
-      observed.indexTree == target.candidate.tree && selectedclean &&
-      GoalPhaseNativeCandidateBoundary.scopedDirty(observed.dirty, target.ownedPaths, true) &&
-      GoalPhaseNativeCandidateBoundary.pathsOwned(observed.pendingPaths, target.ownedPaths)
+      (observed.exactSelection.nonEmpty || observed.indexTree == target.candidate.tree) && selectedclean && scoped &&
+      GoalPhaseNativeCandidateBoundary.pathsOwned(observed.pendingPaths, scope)
     if (choice == "Defer") Consequence.unit
     else if (choice == "CompletePartialCommit" && P.applicable(target)) Consequence.unit
     else if (choice == "AuthorizeNewAttempt" && common && observed.head == target.parent.head &&
         observed.tree == target.parent.tree) Consequence.unit
     else if (choice == "ReconcileCommit" && common && observed.head != target.parent.head &&
         observed.tree == target.candidate.tree && observed.commit.parents == Vector(target.parent.head) &&
-        !observed.dirty.exists(path => target.ownedPaths.exists(owner => _covers(owner, path.path) ||
-          path.renamedFrom.exists(_covers(owner, _))))) Consequence.unit
+        !observed.dirty.exists(GoalPhaseNativeCandidateBoundary.touches(_, scope))) Consequence.unit
     else _invalid("current actual Git observation cannot admit the requested recovery choice")
   }
 
@@ -313,11 +321,11 @@ private[smworkflow] object GoalPhaseClosureRecovery {
 
   /** Capture only actual typed terminal facts, before projecting valueC. */
   def executionC(input: K.Input, ordinal: Int, attempt: Int,
-    result: GitExecutionResult[Unit]): Consequence[Execution] = for {
+    result: GitExecutionResult[Unit], workspace: String = "sm-workflow-repository"): Consequence[Execution] = for {
     selection <- GitSelectionId.parseC("goal-step-" + ordinal)
     _ <- if (result != null && result.processResult != null && result.processResult.stderr != null &&
         result.processResult.stderr.content != null && result.selectedPaths != null &&
-        result.target != null && result.target.workspaceId.value == "sm-workflow-repository" &&
+        result.target != null && result.target.workspaceId.value == workspace &&
         result.operation == GitOperation.CommitSelected(selection)) Consequence.unit
       else _invalid("actual closure execution result is incomplete or belongs to another operation")
     process = result.processResult
@@ -358,18 +366,29 @@ private[smworkflow] object GoalPhaseClosureRecovery {
     _ <- if (expected == saved) Consequence.unit else _invalid("recovery receipt has a gap or crossed native history")
   } yield ()
 
-  def observeC(d: F.Declaration, core: ActionCall.Core, input: K.Input, ordinal: Int): Consequence[Observation] = for {
+  def observeC(d: F.Declaration, core: ActionCall.Core, input: K.Input, ordinal: Int,
+    prepared: Option[S.Prepared] = None): Consequence[Observation] = for {
     root <- G.rootC(core)
     before <- G.inspectC(core)
     index <- G.indexTreeC(core)
-    selection <- GitSelectionId.parseC("goal-step-" + ordinal)
-    candidate <- GitObjectId.parseC(input.candidate.tree)
-    selected <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, candidate))
-    differences <- selected.valueC
-    parent <- GitObjectId.parseC(input.parent.head)
-    physical <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent))
-    physicalchanges <- physical.valueC
-    pending <- E.executeGitC(core, GitOperation.PendingPaths(parent)).flatMap(_.valueC)
+    observations <- prepared match {
+      case Some(selection) => for {
+        candidate <- S.changesC(core, selection, input.candidate.tree)
+        parent <- S.changesC(core, selection, input.parent.head)
+      } yield (selection.parameters.paths.map(_.value), candidate.isEmpty, parent.map(_.path.value))
+      case None => for {
+        selection <- GitSelectionId.parseC("goal-step-" + ordinal)
+        candidate <- GitObjectId.parseC(input.candidate.tree)
+        differences <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, candidate)).flatMap(_.valueC)
+        parent <- GitObjectId.parseC(input.parent.head)
+        physical <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent))
+        physicalchanges <- physical.valueC
+        pending <- E.executeGitC(core, GitOperation.PendingPaths(parent)).flatMap(_.valueC)
+        paths = if (before.observed.head != input.parent.head && before.observed.tree != index) physical.selectedPaths.map(_.value)
+          else physicalchanges.map(_.path.value)
+      } yield (paths, differences.isEmpty, pending.map(_.value))
+    }
+    (selected, clean, pending) = observations
     commit <- G.commitC(core, before.observed.head)
     after <- G.inspectC(core)
     afterindex <- G.indexTreeC(core)
@@ -378,20 +397,17 @@ private[smworkflow] object GoalPhaseClosureRecovery {
         before.observed.branch == d.target.localBranch) Consequence.unit
       else _invalid("actual Git observation drifted or crossed the installed target")
   } yield Observation(root, before.observed.branch, before.observed.head, before.observed.tree, index,
-    before.mergeHead, before.observed.dirty,
-    if (before.observed.head != input.parent.head && before.observed.tree != index) physical.selectedPaths.map(_.value)
-      else physicalchanges.map(_.path.value), differences.isEmpty,
-    pending.map(_.value), commit)
+    before.mergeHead, before.observed.dirty, selected, clean, pending, commit, prepared.map(K.Selection.from))
 
   def currentTargetC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State): Consequence[RecoveryTarget] = for {
     retained <- K.recoveryProgressC(session, d, core, from, controller)
-    (input, ordinal, progress) = retained
+    (input, ordinal, progress, selection) = retained
     pending <- progress.pending.filter(saved => saved.record.causation.value == cause("intent", saved.payload.attempt))
       .map(Consequence.success).getOrElse(_invalid("recovery requires an actual unresolved commit intent"))
     _ <- if (progress.nextAttempt.isEmpty && progress.direction.isEmpty && progress.continuation.isEmpty && progress.record == session.current)
       Consequence.unit else _invalid("recovery direction is stale, already used or not at the exact current frontier")
-    observed <- observeC(d, core, input, ordinal)
+    observed <- observeC(d, core, input, ordinal, selection)
     base = RecoveryTarget(input.instance, from.definition.workflowIdentity.value, from.definition.workflowRevision.value,
       session.participantIdentity, input.plan, input.planRevision, input.step, input.generation,
       input.sourceRevision, progress.record.revision.value.toString, reference(input, "intent", pending.payload.attempt).identity,

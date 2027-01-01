@@ -1,19 +1,27 @@
-# Phase 39: Formal Project Release Publication
+# Phase 39: Formal Project Release Publication with `sm-publish`
 
 Status: planned; execution not started
 Planned: 2026-12-19 (Asia/Tokyo)
-Schedule: after [Phase 15](phase-15.md), before [Phase 14](phase-14.md).
+Schedule: after [Phase 15](phase-15.md), before [Phase 40.1](phase-40.1.md).
 Checklist: [Phase 39 acceptance](phase-39-checklist.md)
+Rationale: [Release inputs, generated catalogs and public verification](../journal/2027/01/2027-01-01-sm-publish-release-catalogs.md)
 
 ## Goal
 
-Provide one sm-workflow Operation, working name `publishProjectRelease`, to
+Provide the `sm-publish` skill as a thin caller of one sm-workflow Operation,
+working name `publishProjectRelease`, to
 formally publish a selected project release and its required publishable
 dependencies to SimpleModeling.org, with a project-specific BoK as a future
 publication destination. Reuse existing producer build, validation,
 packaging and publication mechanisms. This is not RepositorySync, Phase 21 Git
 catch-up, Phase 15 workspace upgrade, or a site-wide upload. Neither local
 Phase closure nor Git synchronization authorizes publication.
+
+The skill submits the selection, shows the preview and progress, forwards
+the decision and resumes the same release. The runtime owns dependency order,
+validation reuse, Git changes, distribution, catalog updates and readback.
+Return separate outcomes for each artifact, shared index, public visibility
+and requested GitHub synchronization.
 
 ## Operation options
 
@@ -39,6 +47,18 @@ discovery needed to verify the root remains read-only.
 
 ## P39-00A — Show the complete plan and get one OK up front
 
+Lead the preview and approval view with the effective destinations,
+irreversible or externally visible actions and changes since the last
+approved plan. Mark the first plan explicitly. For revisions, show the
+previous and proposed values and affected projects together. Separate
+available host capabilities from the effects requested in this release.
+A configured publisher credential alone grants no release consent.
+
+On resume, use the recorded decision for covered work. Distinguish a
+planned merge advancing the revision from a new publication target or
+unlisted effect. Highlight the latter before seeking a revised decision.
+Keep completed effects visible so the user can see what remains.
+
 Before any commit, Git synchronization, release build, tag, upload or catalog
 change, run read-only discovery. Output the complete release plan in human-readable
 and retained structured form: root, recursive release order, every planned
@@ -51,6 +71,13 @@ selection, release-pair treatment, blockers, decisions and any expected result
 not knowable in preflight. Record exact inputs, a plan identifier and evidence
 sufficient to detect changed refs or diffs. Do not fetch or write merely to make
 a preview look complete; report anything not determinable.
+
+List build inputs, expected generated source paths (including files that do
+not exist yet), distribution outputs and shared keys separately. Identify the
+producer for each output, the release commit subject, any final push and the
+exact CloudFront paths proposed for invalidation. Include known ABI decisions.
+The initial OK covers those listed effects. Derive generated contents during
+execution and verify them against the approved recipe before use.
 
 In normal mode, show this plan once and ask for one Human OK covering the
 listed preparation and public release effects. With `autoCommit=false`,
@@ -130,6 +157,11 @@ Run this discovery before the initial approval and reconcile it against the
 verified post-sync results. Do not use a later plan to expand the scope of the
 initial OK.
 
+Treat the clean synchronized revision as the starting point. Apply planned
+release versions, dependency pins and plugin settings to tracked inputs
+before validation. Keep the resulting release commit distinct from the
+preparation commits in P39-00. Carry the selected release date through resume.
+
 ## P39-02 — Select the artifact-specific publisher
 
 Classify each declared output from authoritative producer metadata, not file
@@ -146,6 +178,31 @@ blocks rather than falling through to a generic upload. Reuse the
 [Component Repository](https://www.simplemodeling.org/en/repository/index.html)
 and existing producer tools as contracts to qualify, not as authority for a
 particular production write.
+
+### Validate the build and assemble the release commit
+
+Use the producer's declared inputs and outputs. Capture the build candidate
+and leave its Git index stable through validation result collection. Generate
+metadata in release-specific staging, isolating hooks that write source files
+until results are collected. Validate generated coordinates, versions, artifact
+references and prior entries. Materialize approved source outputs and form
+the final commit selection once, including new paths. The commit operation
+owns staging. Preserve unrelated edits and reject conflicting partial staging.
+
+Reuse successful checks for unchanged inputs when only verified distribution
+metadata was added. If a hook changes a build input, revalidate affected work.
+An undeclared or missing required output blocks distribution. Bind the final
+review to the complete release change and the artifact it describes. Include
+tracked release declarations and generated source catalogs in the project
+commit. Keep archive payloads and the shared repository index in distribution
+storage. Use the producer-specific commit order for ordinary libraries.
+
+For CARs consume [P283-07](phase-28.3.md#p283-07--detect-car-abi-changes-during-development).
+Compare the embedded ABI and current stable predecessor with the reviewed
+inputs. Reuse matching decisions, recompute changed comparisons and verify
+the intended version before upload. Keep exceptions specific to the approved
+release and differences. Resolve a missing baseline separately from a verified
+first release.
 
 ## P39-03 — Treat CNCF and Cozy as a qualified release pair
 
@@ -180,3 +237,22 @@ Measure build/validation time separately from orchestration waiting, repeated
 work and AI calls when comparing against the manual multiple-project release.
 Actual public
 publication requires its own approved release, not this plan or a qualification run.
+
+### Coordinate catalog promotion and public visibility
+
+1. Publish immutable versioned artifacts first. Read them back before
+   promoting individual metadata. Verify prerequisite catalogs through the
+   consumer's ordinary resolver before starting a dependent build.
+2. Group ready updates by destination and shared key. Read the latest origin
+   index, merge only the approved entries and conditionally write against that
+   revision. On conflict, reread and merge independent changes. Reconcile an
+   identical update and stop a conflicting update to the same release.
+3. After origin verification, invalidate only approved changed public paths.
+   Batch the shared index once per completed publication wave. Retain the
+   invalidation ID and wait for completion. Without invalidation authority,
+   record pending visibility and recheck the ordinary public URL.
+4. Check the public index against the promoted entries and preserved rows,
+   individual catalogs, recommended and latest stable versions and actual
+   artifact retrieval. A stale edge remains pending. Resume from the first
+   incomplete effect. After public verification, perform any authorized
+   release push and compare the local and remote tips.

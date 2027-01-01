@@ -419,6 +419,13 @@ Consequence error is not evidence that an old process never started. Historical
 missing results remain UNKNOWN. A genuine returned nonzero process receipt
 continues through the existing formal-failure and repair routes.
 
+The public preparation-refused response includes the retained diagnostic. If
+the typed Git `pending-diff` output was truncated, FixCheck does not consume
+that partial diff. Set an applicable `cncf.git.diff.maximum-bytes` and ensure
+the selected Git output limit can accommodate the complete diff. On the same
+candidate the new preparation reads it again and retains the successful check
+prefix. The original typed refusal remains visible in the Session history.
+
 A retained typed SBT timeout is also eligible. Its target identifies the
 original result frontier and the failed check's intent. The successful
 prefix excludes the timeout. Adoption confirms the end of that invocation
@@ -450,7 +457,18 @@ The decision expires with a different merge candidate or check selection.
 An incomplete, unconfirmed or unstarted execution follows its existing
 recovery path. Later candidates keep their selected FixCheck policy.
 
-### Revised candidate after a FixCheck timeout or a stopped repair
+### Revised candidate after confirmed FixCheck nonexecution, timeout or stopped repair
+
+An adjacent typed FixCheck preparation refusal records that SBT did not start.
+It also permits `AuthorizeRevisedMergeValidation` for a fully staged amendment
+to the same Full State merge. The direction records the confirmed nonexecution
+without accepting an unknown process outcome. Validation starts on the new tree.
+The original preparation refusal and compile receipt remain historical.
+
+A pending merge may initially observe a submodule checked out at its previous
+commit. After the exact staged gitlink is checked out, match the saved parent,
+branch, tracking and index identities and require the current worktree to agree
+with that index. The earlier worktree flags remain part of the original record.
 
 After a typed, ended FixCheck timeout in a Full State merge, the operator may
 prepare a revised index for the same pending merge. Describe reports
@@ -547,7 +565,46 @@ conflict-forced detailed review. Its standard installed FULL_STATE policy is
 conditional; conflict resolution makes detailed review mandatory. These are
 authored scenarios, not claims of validation or independent review execution.
 
+## Ordinary merge acceptance and input applicability
+
+The ordinary RepositorySync check selection and post-review classification use
+the same registered program input scopes. A candidate can include both inputs
+that select checks and inputs with no registered check. Validate the applicable
+selection and retain the skipped paths with the reason. A skipped input supplies
+no validation receipt or product PASS.
+
+When independent detailed review examines every changed path and both complete
+parent diffs, has no findings or outstanding questions, and the remaining
+unknown paths are ordinary inputs already recorded as unregistered, ordinary
+Advance can admit the merge. It requalifies the retained successful validation
+against the same candidate and current selection without entering check
+execution. This works with applicable successful product checks as well as
+with structural checks alone. An applicable missing or broken check, changed
+candidate, incomplete diff or review, unavailable input, or unresolved finding
+continues through its existing owning route.
+
+For ordinary cases that still need input classification, the existing
+describe/adopt operations emit
+`sm-workflow.repository-sync-review-input-continuation.v5`. It applies the
+same applicability rules to the classified candidate and retains the skipped
+paths when saving the revised review source. Only actual changes to the
+applicable check selection require further validation. This does not add a
+Git ignore or lint prerequisite to an ordinary acceptance. Historical v3/v4
+targets and explicitly configured supplemental obligations retain their
+original meaning.
+
 ## Retained review input classification continuation v3
+
+For a direct merge with no configured completion-record files, when native
+validation recorded every unregistered product input as skipped and selected
+no product check, ordinary Advance can admit the same pending candidate from
+a retained independent detailed review. The paired
+review must cover every changed path and both parent diffs with no open
+questions or findings. The current candidate and input assessment must still
+match, and current selection must still skip the same ordinary inputs.
+Unavailable, binary or submodule inputs and newly applicable product checks
+retain their existing handling. The merge admission preserves the original
+review and skip record and reports no product PASS.
 
 The same describe/adopt operations explicitly dispatch
 `sm-workflow.repository-sync-review-input-continuation.v3`. Failed or unknown
@@ -647,10 +704,15 @@ qualification results are recorded separately.
 
 The existing `describeRepositorySyncValidationContinuation` operation can
 describe `sm-workflow.repository-sync-review-diff-refresh.v1` from an active
-`MergeValidated` frontier. It requires a previously classified v3 validation
-source and its actual pending, unsubmitted detailed review with an incomplete
-retained parent diff. The existing adoption DTO and
-`adoptRepositorySyncValidationContinuation` operation carry
+`MergeValidated` frontier for a previously classified v3 or v5 validation source.
+The same operation describes
+`sm-workflow.repository-sync-review-diff-refresh.v2` for an ordinary successful
+merge validation, including a repaired merge under its retained candidate
+namespace. Both require the actual pending, unsubmitted detailed review with
+an incomplete retained parent diff. The v1 target keeps its exact
+classification reference. The v2 target omits classification and binds the
+ordinary validation source. Both versions use the existing adoption DTO and
+`adoptRepositorySyncValidationContinuation` operation with
 `RefreshIncompleteReviewDiffs` or passive `Defer`.
 
 Set the numeric `cncf.git.diff.maximum-bytes` and the applicable Git
@@ -681,7 +743,8 @@ candidate and prior checks, captures both parent diffs under the active
 host settings, and issues a new independent detailed review only when
 both diffs are complete. The earlier WorkOrder remains readable through
 its retained reference. The refresh reuses the native receipts without
-entering SBT validation.
+entering SBT validation. A refreshed ordinary review uses the same complete
+typed checks and selects independent detailed review directly.
 
 ## Post-review supplemental input validation
 
@@ -697,6 +760,67 @@ must identify all of the lint inputs it actually consumes. The ignore file is
 covered by the separately observed Git rule, with its actual source, line and
 pattern. Adding either path to the old check coverage cannot substitute for an
 executed supplemental check.
+
+### Added registered checks
+
+The binding can also contain `nativeChecks`, an ordered list of registered test
+checks such as Python unittest or pytest. Each entry has a `checkIdentity` and
+the literal changed `inputs` that check must cover. A binding contains the four
+Git and FixCheck fields, `nativeChecks`, or both. An empty list, a repeated
+identity and an unknown or null field are refused. A binding without
+`nativeChecks` keeps its original wire form.
+
+For example, a merge can pass its SBT checks while its review finds that no
+check read two changed JSON examples:
+
+```json
+"postReviewValidation": {
+  "nativeChecks": [
+    {
+      "checkIdentity": "live-profile-tests",
+      "inputs": [
+        "examples/ai-profiles/live-review-diagnostic.json",
+        "examples/ai-profiles/live-review-profiles.json"
+      ]
+    }
+  ]
+}
+```
+
+The same `program-inputs` policy appends the check to `fullChecks` and gives it
+a coverage row for those inputs. The original checks keep their identity and
+order. The check's `native` request names one fixed host binding and uses a
+success policy that requires observed test cases: `unittest-complete`,
+`unittest-selected-v1`, `pytest-complete`, `pytest-complete-v2` or
+`pytest-selected-v1`. All declared inputs together must equal the newly consumed
+inputs that no selected check covers.
+
+A missing, repeated or different host row, or a workspace at another root, leaves
+`Defer` as the only choice. The description gives the reason. A host value that
+ordinary project initialization already refuses, such as a named environment that
+does not resolve to its interpreter, is returned as that configuration error.
+After the host is corrected, describe the same Session again. If the original
+Test used the admission scope, only `Defer` is available.
+
+The described target lists a host row's `environment` as `name` and `value`
+entries, because variable names are literals. Supply the target unchanged.
+
+Advance runs the Git observation and FixCheck first when they are declared, then
+each native check in list order. Each check has its own intent and result. The
+next check starts only after every earlier one succeeds. Zero collected tests,
+all tests skipped, incomplete output and a nonzero exit are not successes. An
+unavailable pytest module is reported as `validation-setup-required` under
+`pytest-complete-v2` and `pytest-selected-v1`, with its
+receipt retained, and ordinary Advance can retry the check after the environment
+is corrected. The original SBT checks do not run again. A check must leave the
+candidate worktree unchanged. For example, ignore or disable Python bytecode
+files, because a new untracked file is a candidate change.
+
+A Session started with FixCheck disabled has no post-review binding, so it cannot
+add a check after review. The declared check stays in the ordinary program
+coverage and is selected at the start when its inputs change.
+
+### Direction and execution
 
 Follow the existing describe and adopt operations, independently provisioning
 the complete target and answer for `AuthorizeAdditionalValidationAndContinueReview`.
@@ -718,9 +842,11 @@ it records in that same call. Successful earlier checks are retained, and the
 fresh review refers to the successful attempt. An unmatched intent remains
 uncertain even when an earlier attempt is known not to have started.
 
-After both added validations succeed, the next independent detailed review
+After every added validation succeeds, the next independent detailed review
 sees the old candidate and original validation together with the newly
-executed `FixCheck` and Git rule observation. The old decision-needed result
+executed checks and any Git rule observation. For each native check, it states
+the result reference, covered inputs, targets, environment, verdict and
+executed count. The old decision-needed result
 retains its original meaning. Check success does not authorize the merge or
 push. The classification-only v3 route remains available for its original
 eligibility conditions.

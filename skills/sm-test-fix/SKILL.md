@@ -81,8 +81,11 @@ and expected return. Preserve the issued disposition and any retained continuati
 
 Follow the [standard-annotation policy](../../docs/spec/native-host-execution.md#validation-cadence-with-standard-annotations).
 ADMISSION is the sole custom label; FULL/focused are run scopes. Use standard
-Slow for heavy selection and DoNotDiscover for explicit-only suites. Preserve
-captured checks/results and use the runtime's supported selection route.
+Slow for heavy selection. Verify broad-run exclusion and exact named selection
+with the configured runner before relying on DoNotDiscover. Use task-specific
+SBT filters or an explicit opt-in before host setup when a discoverable suite
+must stay out of broad test, testOnly or testQuick runs. A named TestOnly with
+zero executed tests is unverified. Preserve its receipt and use ordinary Advance.
 An explicit `fix-check` uses the [Session checkout binding](../../docs/spec/native-host-execution.md#session-state-and-semantic-returns).
 Read [FixCheck attribution and exceptions](../../docs/spec/native-host-execution.md#fixcheck-attribution-and-exceptions) when it returns lint diagnostics.
 
@@ -162,6 +165,13 @@ checks, ordered conditions and original source references as `StandaloneFixInput
 management files are required. Freeze that input; later suggestions do not expand
 scope. Existing Phase repair stays in its current Session. Preserve other edits.
 
+When the request comes from a specification, an Issue, a review, an investigation
+proposal or several sources, fill `requirementAdoption` by the
+[requirement source rules](../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+Name the sources of each adopted condition. Do not turn other source text into
+conditions. An investigation proposal needs the user's recorded approval with its
+exact paths and conditions. Without it, keep the investigation read-only and ask.
+
 Pass the selected `StandaloneFixInput` to the installed sm-workflow caller
 `native-goal-command.py --action start-standalone-fix` through the
 [normal StandaloneFix start](../../docs/spec/standalone-fix-runtime.md#public-route).
@@ -190,6 +200,12 @@ WorkOrder; a separate native Advance owns validation and request acceptance.
 A semantic return is not native acceptance.
 
 No implicit commit. Accepted repairs return accepted-uncommitted; missing checks, failed execution and UNKNOWN remain incomplete. Compilation failure keeps affected tests not executed.
+
+On a compiler failure, `Advance` can repair one shared cause itself and run the
+original checks again, as described in
+[shared compiler cause repair](../../docs/spec/runtime-owned-repair-control.md#shared-compiler-cause-repair).
+A `Progress` result needs only the next ordinary Advance. Do not repeat that
+repair by hand. When the runtime issues a `Request`, perform that work normally.
 
 For another existing chat, obtain genuine direction for the exact destination,
 objective/effects and result return unless already authorized. Retain distinct

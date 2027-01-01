@@ -102,7 +102,7 @@ private[smworkflow] object GoalPhasePrerequisitePublicationUnknownRecovery {
       "completed" -> v.completed.asJson, "repairProgress" -> v.repairProgress.asJson,
       "candidateRecordRevision" -> v.candidateRecordRevision.asJson, "candidate" -> v.candidate.asJson,
       "admission" -> v.admission.asJson, "ancestors" -> v.ancestors.asJson, "unknown" -> v.unknown.asJson,
-      "publicationPolicy" -> v.publicationPolicy.asJson, "processPolicy" -> v.processPolicy.asJson,
+      "publicationPolicy" -> v.publicationPolicy.asJson, "processPolicy" -> Option(v.processPolicy).asJson,
       "guard" -> v.guard.asJson, "retainedGuard" -> v.retainedGuard.asJson,
       "completedRecovery" -> v.completedRecovery.asJson, "requestingResult" -> v.requestingResult.asJson,
       "observation" -> v.observation.asJson, "scopeApprovals" -> v.scopeApprovals.asJson)))

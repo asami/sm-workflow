@@ -1,6 +1,7 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 23, 2026
+ *  version Nov. 23, 2026
+ * @version Dec. 25, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -360,8 +361,8 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
           val normalizedjson = GoalPhaseNativeMetadata.normalizePublicJson(publicworkjson).fold(
             reason => fail(publicclue + "; normalizationFailure=" + reason), identity)
           val decodeclue = publicclue + "; normalizedJSON=" + normalizedjson.noSpaces
-          val work = normalizedjson.as[S.Work].fold(
-            failure => fail(decodeclue + "; decodingFailure=" + failure.message), identity)
+          val work = NativeWorkflowCliFixture.delegateWork(publicworkjson).fold(
+            failure => fail(decodeclue + "; decodingFailure=" + failure), identity)
           val captureclue = decodeclue + "; existingCapture=" + work.operatingProfile
           work.kind shouldBe kind
           withClue(captureclue) { work.operatingProfile should not be empty }
@@ -403,7 +404,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
         val destination = _start_("destination")
         val implement = _advance_(destination.sessionId)
         Then("the implementation has its retained captured route")
-        _captured_(implement, "Implement")
+        val implementrole = _captured_(implement, "Implement").operatingProfile.get.dispatchDecision.get.role
         val path = root.resolve("repository").resolve(_test)
         Files.createDirectories(path.getParent)
         Files.writeString(path, """package org.simplemodeling.textus.smworkflow.p62authored
@@ -435,7 +436,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
         outside.isSuccess shouldBe false
         crossedcontext.isSuccess shouldBe false
         When("the retained implementation candidate submits its actual result")
-        val implemented = _submit_(implement, completed, "spec-implementer", implementationreference, "difficult")
+        val implemented = _submit_(implement, completed, "spec-implementer", implementationreference, implementrole)
         Then("the captured implementation is admitted")
         take(implemented)
         When("the destination advances after implementation")
@@ -473,14 +474,14 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
         When("the destination advances the admitted independent finding")
         val repair = _advance_(destination.sessionId)
         Then("Repair retains its own captured route")
-        _captured_(repair, "Repair")
+        val repairrole = _captured_(repair, "Repair").operatingProfile.get.dispatchDecision.get.role
         val repairreference = V.WorkflowArtifactReference("logical-repair", "1")
         When("a delayed review context is supplied for the actual fresh Repair")
         val delayed = _submit_(repair, completed, "spec-repairer", repairreference, context = review.issuedWorkContext)
         Then("the delayed context refuses before the current Repair can complete")
         delayed.isSuccess shouldBe false
         When("the retained Repair candidate submits its actual current result")
-        val repaired = _submit_(repair, completed, "spec-repairer", repairreference, "hardest")
+        val repaired = _submit_(repair, completed, "spec-repairer", repairreference, repairrole)
         Then("the captured Repair is admitted")
         take(repaired)
         When("the destination advances after the current Repair")
@@ -562,7 +563,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
               |    LineWriter.render("") shouldBe "\\n"
               |  }}
               |}
-              |""".stripMargin.replace("\\\\n", "\\n"))
+              |""".stripMargin.replace("\\\\n", "\\n") + "// Reported whitespace is removed at commit.  \n")
           }
           val result = V.DelegateTaskWorkResult("completed", "SPECIFICATION-OWNED focused behavior authored or applicable existing source retained",
             Vector.empty, NonEmptyVector.of(V.DelegateTaskCondition("behavior", true, "Explicit assigned condition")), Vector.empty, None, None)
@@ -605,6 +606,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
         state.delivery.flatMap(_.publication).map(_.status) shouldBe Some("published")
         val commit = state.commit.get
         implementationCommit = commit.identity
+        Files.readString(root.resolve("repository").resolve(_test)) should endWith ("}\n// Reported whitespace is removed at commit.\n")
         Then("the same local commit contains the exact completion record without another validation batch")
         val recordText = Files.readString(root.resolve("repository/docs/delegate.md"))
         recordText should include ("<!-- sm-workflow completion " + destination.sessionId + " delegate-task single-selected-request -->")

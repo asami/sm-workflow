@@ -32,5 +32,40 @@
     "sol-medium": "difficult",
     "ordinary": "difficult",
     "difficult": "hardest"
+  },
+  "rolePinsV2": {
+    "revision": "textus-ai.codex-assignment-resolution.v2",
+    "assignments": {
+      "mechanical": {
+        "family": "luna",
+        "model": "gpt-6-luna",
+        "effort": "medium"
+      },
+      "small": {
+        "family": "terra",
+        "model": "gpt-6.1-terra",
+        "effort": "medium"
+      },
+      "ordinary": {
+        "family": "terra",
+        "model": "gpt-6.1-terra",
+        "effort": "high"
+      },
+      "sol-medium": {
+        "family": "terra",
+        "model": "gpt-6.1-terra",
+        "effort": "medium"
+      },
+      "difficult": {
+        "family": "terra",
+        "model": "gpt-6.1-terra",
+        "effort": "high"
+      },
+      "hardest": {
+        "family": "sol",
+        "model": "gpt-6.2-sol",
+        "effort": "xhigh"
+      }
+    }
   }
 }

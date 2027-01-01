@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import org.simplemodeling.textus.smworkflow.admission.{SplitPhaseExplicitProposalPrecheck as P,
   SplitPhaseExplicitBoundaryValidation as B, SplitPhaseExplicitPartitionComputation as E,
@@ -25,7 +27,7 @@ private[smworkflow] object SplitPhaseExplicitPlanningAdvance {
       projection.map(_ => Stage.CandidateProjection) ++ admission.map(_ => Stage.CandidateAdmission) ++
       objective.map(_ => Stage.ObjectiveSelection)
   }
-  final case class ScopeWork(original: B.Handoff, producingItems: Vector[P.WorkItemIdentity], receivingItems: Vector[P.WorkItemIdentity])
+  final case class ScopeWork(original: B.Handoff, producingItems: Vector[P.WorkItemIdentity], receivingItems: Vector[P.WorkItemIdentity]) derives io.circe.Codec.AsObject
   sealed trait Outcome { def selection: Selection; def trace: Trace }
   final class PartitionSemanticRequired private[SplitPhaseExplicitPlanningAdvance] (val selection: Selection, val trace: Trace,
     val items: Vector[E.UnresolvedItem], val afterItems: Vector[P.WorkItemIdentity]) extends Outcome

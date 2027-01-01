@@ -3,8 +3,8 @@ kind: car
 namespace: org.simplemodeling.textus
 id: SmWorkflow
 artifactId: textus-sm-workflow
-recommended: 0.1.1
-latestStable: 0.1.1
+recommended: 1.0.0
+latestStable: 1.0.0
 status: active
 aliases: []
 tags:
@@ -23,3 +23,33 @@ versions:
         excluded: []
         tested:
           - 0.5.7
+  - version: 0.1.2
+    channel: stable
+    status: active
+    component: org.simplemodeling.textus.SmWorkflow
+    publishedAt: 2027-01-01T00:02:57.079997+09:00
+    file: repository/car/org/simplemodeling/textus/textus-sm-workflow/0.1.2/textus-sm-workflow-0.1.2.car
+    runtime:
+      cncf:
+        minimum: 0.5.12
+        excluded: []
+        tested:
+          - 0.5.12
+    checksum:
+      sha256: f48f1dd460fd10b2b6d628df4d339f8d6839a18a7a23087dede265f2dd2f2c60
+    integrityKey: org.simplemodeling.textus:textus-sm-workflow:0.1.2@sha256:f48f1dd460fd10b2b6d628df4d339f8d6839a18a7a23087dede265f2dd2f2c60
+  - version: 1.0.0
+    channel: stable
+    status: active
+    component: org.simplemodeling.textus.SmWorkflow
+    publishedAt: 2027-01-01T13:07:26.991603+09:00
+    file: repository/car/org/simplemodeling/textus/textus-sm-workflow/1.0.0/textus-sm-workflow-1.0.0.car
+    runtime:
+      cncf:
+        minimum: 1.0.0
+        excluded: []
+        tested:
+          - 1.0.0
+    checksum:
+      sha256: 6ebcff61df491cb4905085ce1ead00fe82c099f1704c3fb25a3aa7dd138732b7
+    integrityKey: org.simplemodeling.textus:textus-sm-workflow:1.0.0@sha256:6ebcff61df491cb4905085ce1ead00fe82c099f1704c3fb25a3aa7dd138732b7

@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec.  5, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -93,6 +93,14 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
         assert(resolveFollowup(exact.copy(prior = exact.prior + "x"), request, Vector(source), limit) == Left("encoded-limit-exceeded"))
       }
     }
+    "use the limit that the caller read from the configuration" in {
+      Given("a packet and limits that are no standard size")
+      val bytes = resolveFollowup(binding, request, Vector(source), 100000).map(_.bytes).getOrElse(fail("no packet"))
+      When("the limit is the size of the packet, and one byte less")
+      Then("only the smaller limit refuses the packet")
+      resolveFollowup(binding, request, Vector(source), bytes).map(_.bytes) shouldBe Right(bytes)
+      resolveFollowup(binding, request, Vector(source), bytes - 1) shouldBe Left("encoded-limit-exceeded")
+    }
   }
 
   "A review check-evidence request" should {
@@ -180,6 +188,12 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
       val inconsistent = withUsage.copy(receipt = withUsage.receipt.map(r => r.copy(facts = r.facts.mapObject(
         _.add("ai.usage.total_tokens", Json.fromString("15"))))))
       assert(GoalPhaseNativeReviewAttempt.followupPrompt(inconsistent, Right(material), originalPrompt, 100000) == Left("followup-first-usage-unavailable"))
+      val totalonly = first.copy(receipt = Some(receipt.copy(facts = receipt.facts.mapObject(
+        _.add("ai.usage.total_tokens", Json.fromString("15")).add("ai.usage.total_tokens_source", Json.fromString("observed"))))))
+      GoalPhaseNativeReviewAttempt.followupPrompt(totalonly, Right(material), originalPrompt, 100000).isRight shouldBe true
+      val estimated = totalonly.copy(receipt = totalonly.receipt.map(r => r.copy(facts = r.facts.mapObject(
+        _.add("ai.usage.total_tokens_source", Json.fromString("estimated"))))))
+      GoalPhaseNativeReviewAttempt.followupPrompt(estimated, Right(material), originalPrompt, 100000) shouldBe Left("followup-first-usage-unavailable")
       val omitted = GoalPhaseNativeReviewAttempt.followupResult(intent, GoalPhaseNativeReviewAttempt.skippedFollowup(first)).toOption.get
       assert(omitted.binding.continuation == binding.continuation && omitted.first == first)
       assert(omitted.second.exists(_.reason == "followup-not-configured"))
@@ -341,6 +355,250 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
     }
   }
 
+  "Bounded declaration evidence" should {
+    import WorkflowEvidenceForm.{Candidate, Collection, Item, Origin, Request, TaskKind}
+    import WorkflowEvidenceSelection.{Index, SourceFile}
+
+    val path = "src/test/scala/Fixture.scala"
+    val body = "  def producerClasspath: String = {\n    val selected = \"release\"\n    selected\n  }"
+    val source = "object Fixture {\n" + body + "\n}\n"
+    val candidate = Candidate("fixture", "a" * 40)
+    val blob = blobId(candidate.revision, source).get
+
+    "send the complete listed declaration and refuse the same body by alias, a crossed candidate, and an oversized answer" in {
+      Given("a first-round manifest that lists a symbol signature derived from the retained candidate")
+      val index = Index.of(Vector(SourceFile(path, blob, source)))
+      val definition = index.named("producerClasspath").head
+      val symbol = Item("definition:fixture", Vector.empty, Origin.Inference, candidate,
+        WorkflowEvidenceSelection.symbol(definition), Some(WorkflowEvidenceSelection.unconfirmed("definition", blob)))
+      val collection = Collection(Request(TaskKind.Review, candidate, Vector.empty), Vector(symbol), Vector.empty)
+      val request = FirstRequest(collection, Vector.empty, index, "Review the candidate.")
+      val first = prepareFirst(request, Budget.free(100000), Vector.empty).fold(value => fail(value.reason), identity)
+      val id = first.manifest.available.head.id
+
+      When("the provider requests the listed entry using its manifest ID")
+      val answer = followupById(first, request, candidate, Vector(id), request.instructions).fold(fail(_), identity)
+      val fact = io.circe.parser.parse(answer.encoded).toOption.get.hcursor.downField("evidence").downArray.downField("fact")
+      Then("the answer contains the body and its exact candidate location")
+      fact.downField("content").get[String]("text").toOption shouldBe Some(body)
+      fact.downField("location").get[String]("source").toOption shouldBe Some(path)
+      fact.downField("location").get[Vector[Int]]("lines").toOption shouldBe Some(Vector(2, 5))
+      And("a name or line-range alias of the answered declaration cannot consume another round")
+      Vector("Fixture.producerClasspath", path + ":2-5").foreach { alias =>
+        followupById(first, request, candidate, Vector(alias), request.instructions, earlier = Vector(answer)) shouldBe Left("duplicate-evidence")
+      }
+      followupById(first, request, candidate.copy(revision = "b" * 40), Vector(id), request.instructions) shouldBe Left("crossed-context")
+      followupById(first, request.copy(index = Index.of(Vector.empty)), candidate, Vector(id), request.instructions) shouldBe Left("source-unavailable")
+      val other = Index.of(Vector(SourceFile(path, "b" * 40, source.replace("release", "changed"))))
+      followupById(first, request.copy(index = other), candidate, Vector(id), request.instructions) shouldBe Left("unauthorized-evidence")
+      val narrow = first.copy(budget = first.budget.copy(inputBytes = answer.bytes - 1, reserveBytes = 0))
+      followupById(narrow, request, candidate, Vector(id), request.instructions) shouldBe Left("input-byte-limit-exceeded")
+    }
+
+    "project a complete named definition beside the corresponding validation stdout as read-only repair evidence" in {
+      Given("a candidate definition named in an independent finding and output attributed to a retained test check")
+      val index = Index.of(Vector(SourceFile(path, blob, source)))
+      val findings = Vector("Fixture.producerClasspath must bind the selected artifact.")
+      val snapshot = GoalPhaseOrderedProgression.Snapshot("b" * 40, candidate.revision)
+      val validation = GoalPhaseNativeValidation.Payload("40", "fixture-step", snapshot, Vector.empty, Vector.empty, Some("passed"))
+      val review = GoalPhaseNativeReview.Prior("ReviewStep", Some(validation.step), 1L, snapshot,
+        "session:ordered-validation:40:validation", "review-result", "1", GoalPhaseNativeWork.Result("repair", "Fixture", findings))
+      val check = Json.obj("identity" -> "test-only".asJson, "executionId" -> "retained-id".asJson,
+        "stream" -> "stdout".asJson, "stdout" -> "selected release\nSix tests passed.".asJson)
+
+      When("the authorized validation output and named source are projected for the scoped repair")
+      val definitions = reviewFindingDefinitions(findings, Right(index), 1024)
+      val (subject, matched) = GoalPhaseNativeProgramRepair.reviewEvidenceSource(
+        "session", "session", 43L, review.step, validation, Vector(review)).get
+      val packet = GoalPhaseNativeProgramRepair.reviewEvidencePacket(matched.checksReceipt, 43L,
+        Vector(check), definitions).hcursor
+      val declaration = packet.downField("readOnlyDefinitions").downArray
+
+      Then("the provider receives the actual output, receipt, and whole declaration with no editable ranges in this evidence")
+      subject shouldBe WorkflowValidationOutput.Subject("session", snapshot.tree, Some(snapshot.head),
+        WorkflowValidationOutput.Scope.Snapshot(review.step, 43L))
+      packet.get[String]("validationReceipt").toOption shouldBe Some("session:ordered-validation:40:validation")
+      packet.get[Long]("validationRevision").toOption shouldBe Some(43L)
+      packet.downField("checks").downArray.get[String]("stdout").toOption shouldBe Some("selected release\nSix tests passed.")
+      declaration.get[String]("path").toOption shouldBe Some(path)
+      declaration.get[String]("blob").toOption shouldBe Some(blob)
+      declaration.get[Int]("firstLine").toOption shouldBe Some(2)
+      declaration.get[Int]("lastLine").toOption shouldBe Some(5)
+      declaration.get[String]("text").toOption shouldBe Some(body)
+      packet.downField("sourceRanges").succeeded shouldBe false
+      And("a definition that will not fit or whose name is ambiguous gets a reason")
+      reviewFindingDefinitions(findings, Right(index), 1).head.hcursor.get[String]("unavailable").toOption shouldBe Some("diagnostic-limit-exceeded")
+      val ambiguous = Index.of(Vector(SourceFile(path, blob, source), SourceFile("src/test/other/Fixture.scala", blob, source)))
+      reviewFindingDefinitions(findings, Right(ambiguous), 1024).head.hcursor.get[String]("unavailable").toOption shouldBe
+        Some("declaration-unavailable-or-ambiguous")
+      And("crossed validation owners, receipts, Steps, heads and trees cannot reach capture selection")
+      GoalPhaseNativeProgramRepair.reviewEvidenceSource("session", "other", 43L, review.step, validation, Vector(review)) shouldBe None
+      Vector(review.copy(checksReceipt = "session:ordered-validation:41:validation"), review.copy(step = Some("other")),
+        review.copy(candidate = snapshot.copy(head = "c" * 40)), review.copy(candidate = snapshot.copy(tree = "c" * 40)))
+        .foreach(prior => GoalPhaseNativeProgramRepair.reviewEvidenceSource(
+          "session", "session", 43L, review.step, validation, Vector(prior)) shouldBe None)
+    }
+
+    "admit a finite literal selection and reject unknown fields, duplicate checks and unsafe or overlapping ranges" in {
+      import GoalPhaseReviewMaterial.{Selection, SourceRange}
+
+      Given("a typed request for one test check, a named Scala declaration, and exact candidate source lines")
+      val range = SourceRange("project/Build.scala", 19, 20)
+      val selection = Selection(Vector("test-only"), Vector("Fixture.producerClasspath"), Vector(range))
+
+      When("the request is decoded at the wire boundary")
+      val wire = selection.asJson
+      val malformed = Vector(wire.mapObject(_.add("unexpected", Json.True)),
+        selection.copy(checks = Vector("test-only", "test-only")).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "../Build.scala"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "./project/Build.scala"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(path = "project/.env"))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(firstLine = 0))).asJson,
+        selection.copy(sourceRanges = Vector(range, range.copy(firstLine = 20, lastLine = 22))).asJson,
+        selection.copy(sourceRanges = Vector(range.copy(lastLine = 420))).asJson)
+
+      Then("only the exact bounded selection can name evidence")
+      wire.as[Selection].toOption shouldBe Some(selection)
+      malformed.foreach(value => value.as[Selection].isLeft shouldBe true)
+    }
+
+    "bind explicit read-only material to its issued review and disclose unavailable source, output and budget" in {
+      import GoalPhaseReviewMaterial.{Selection, SourceRange}
+      import org.goldenport.cncf.action.ActionCall
+      import org.goldenport.cncf.context.ExecutionContext
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+      import GoalPhaseOrderedProgression.{Plan, Snapshot, Step}
+      import GoalPhaseNativeValidation.{Check, Payload, Saved}
+
+      Given("an issued review bound to a passed saved validation and candidate source contains its declared function and build binding")
+      val session = "session"
+      val step = "fixture-step"
+      val snapshot = Snapshot("b" * 40, candidate.revision)
+      val build = "build.sbt"
+      val phase = "docs/fixture-phase.md"
+      val missing = "docs/fixture-checklist.md"
+      val unrelated = "docs/unrelated.md"
+      val component = "project/FixtureBuild.scala"
+      val commentonly = "project/CommentOnly.scala"
+      val stepplan = Step(step, "Fixture", Vector("src/test/scala", build), Vector.empty, Vector("test-only"))
+      val plan = Plan("fixture-plan", "1", "phase", "repo", Vector(stepplan), Vector.empty)
+      val receipt = session + ":ordered-validation:40:validation"
+      val documents = GoalPhaseDocumentSource.Bound(GoalPhaseDocumentSource.Source(phase, missing),
+        Vector(GoalPhaseDocumentPlan.Binding(step, Vector("fixture-criterion"))),
+        Vector(GoalPhaseDocumentPlan.Item("fixture-criterion", "Retain the exact review evidence", false)))
+      val input = GoalPhaseNativeWork.Request(session, "43", "ReviewStep", Some(step), 1L, "Fixture", plan,
+        snapshot, Vector.empty, Some(snapshot), Some(receipt), None, documents = Some(documents))
+      val record = InstanceRecord(InstanceIdentity(session), GoalPhaseRuntimeCatalog.loadC().toOption.get.definition,
+        InstanceRevision(43), Lifecycle.NotStarted, None, CorrelationReference("fixture"), CausationReference("fixture"),
+        None, None, None, Vector.empty)
+      val check = Check("test-only", 1, WorkflowSbtValidation.Kind.TestOnly)
+      val saved = Saved(record, Payload("40", step, snapshot, Vector(check), Vector.empty, Some("passed")))
+      val buildtext = "selectedVersion := \"0.3.9\"\nAPI_KEY=fixture-value-never-send\n" +
+        "settings(FixtureBuild.settings)\nval display = \"CommentOnly.settings\"\n// CommentOnly.settings\n"
+      val buildblob = blobId(candidate.revision, buildtext).get
+      val extras = Vector(phase -> "# Captured Phase document\n", unrelated -> "unrelated tracked bytes\n",
+        component -> "object FixtureBuild {\n  val settings = Seq.empty\n}\n",
+        commentonly -> "object CommentOnly {\n  val settings = Seq.empty\n}\n",
+        "src/external/ExternalBuild.scala" -> "object ExternalBuild {\n  def manifest = \"qualified lineage\"\n  def hiddenBytes = \"unspecified\"\n}\n")
+      val index = Index.of(Vector(SourceFile(path, blob, source), SourceFile(build, buildblob, buildtext)) ++
+        extras.map((file, text) => SourceFile(file, blobId(candidate.revision, text).get, text)))
+      val selection = Selection(Vector("test-only", "crossed-check"),
+        Vector("Fixture.producerClasspath", "ExternalBuild.manifest"), Vector(SourceRange(build, 1, 1), SourceRange(build, 2, 2),
+          SourceRange(build, 99, 99), SourceRange(missing, 1, 1), SourceRange(component, 2, 2), SourceRange(commentonly, 2, 2),
+          SourceRange(phase, 1, 1), SourceRange(unrelated, 1, 1), SourceRange(path, 2, 2)))
+      val core = ActionCall.Core(null, ExecutionContext.create(), None, None)
+
+      When("the same typed request is applied to the matching, crossed and smaller-budget subjects")
+      val packet = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), GoalPhaseReviewMaterial.maximumBytes,
+        Some(selection)).toOption.get
+      val crossed = Vector(input.copy(instanceIdentity = "other"), input.copy(stepIdentity = Some("other")),
+        input.copy(candidate = Some(snapshot.copy(head = "c" * 40))), input.copy(candidate = Some(snapshot.copy(tree = "c" * 40))),
+        input.copy(checksReceipt = Some(receipt + "-crossed"))).map(value =>
+          GoalPhaseReviewMaterial.selectC(core, value, saved, Right(index), 4096, Some(selection)).toOption.get)
+      val small = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), 96, Some(selection)).toOption.get
+      val nohint = GoalPhaseReviewMaterial.selectC(core, input, saved, Right(index), 4096).toOption.get
+      val indexed = GoalPhaseReviewMaterial.explicitSourcePaths(input, selection)
+
+      Then("the packet identifies its candidate and only supplies complete authorized source with contextual provenance")
+      packet.hcursor.get[String]("validationReceipt").toOption shouldBe Some(receipt)
+      packet.hcursor.downField("candidate").get[String]("head").toOption shouldBe Some(snapshot.head)
+      packet.hcursor.downField("candidate").get[String]("tree").toOption shouldBe Some(snapshot.tree)
+      packet.hcursor.downField("readOnlyDefinitions").downArray.get[String]("text").toOption shouldBe Some(body)
+      val ranges = packet.hcursor.get[Vector[Json]]("sourceRanges").toOption.get
+      ranges.head.hcursor.get[String]("text").toOption shouldBe Some("selectedVersion := \"0.3.9\"")
+      ranges.head.hcursor.get[String]("blob").toOption shouldBe Some(buildblob)
+      ranges.head.hcursor.get[String]("provenance").toOption shouldBe Some("text-only-no-upstream-artifact-attestation")
+      ranges.tail.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector("sensitive-content-omitted", "source-range-unavailable", "source-unavailable", "build-component-not-referenced",
+          "source-outside-issued-review-scope")
+      ranges.tail.flatMap(_.hcursor.get[String]("text").toOption) shouldBe
+        Vector("  val settings = Seq.empty", "# Captured Phase document", "  def producerClasspath: String = {")
+      indexed shouldBe Vector(build, missing, phase, path)
+      packet.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get(1).hcursor.get[String]("unavailable").toOption shouldBe
+        Some("definition-outside-issued-review-scope")
+      packet.noSpaces should not include "fixture-value-never-send"
+      packet.noSpaces should not include "unrelated tracked bytes"
+      And("unavailable checks remain distinct from a successful or substituted execution")
+      packet.hcursor.get[Vector[Json]]("checks").toOption.get.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector("passed-check-receipt-unavailable", "check-not-selected-or-ambiguous")
+      crossed.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe Vector.fill(5)("review-validation-receipt-mismatch")
+      small.hcursor.get[String]("unavailable").toOption shouldBe Some("review-evidence-package-size-limit")
+      small.hcursor.get[Int]("budgetBytes").toOption shouldBe Some(96)
+      small.noSpaces.length should be <= 96
+      nohint shouldBe Json.Null
+
+      When("a same-Step retained independent finding names the declaration in both review and repair")
+      val result = GoalPhaseNativeWork.Result("repair", "Needs evidence",
+        Vector("Fixture.producerClasspath must bind the selected artifact. Supply ExternalBuild.manifest for qualification."))
+      val prior = GoalPhaseNativeReview.Prior("ReviewStep", Some(step), 1L, snapshot, receipt, "review-result", "42", result)
+      val context = GoalPhaseNativeReview.Context(Vector(path), "fixture diff", Vector.empty, priorReviews = Vector(prior))
+      val rereview = input.copy(review = Some(context))
+      val repair = rereview.copy(kind = "RepairStep", candidate = None, checksReceipt = None)
+      val reviewed = GoalPhaseReviewMaterial.selectC(core, rereview, saved, Right(index), 4096).toOption.get
+      val repaired = GoalPhaseReviewMaterial.selectC(core, repair, saved, Right(index), 4096).toOption.get
+      val unbound = Vector(repair.copy(candidate = Some(snapshot.copy(tree = "c" * 40))),
+        repair.copy(checksReceipt = Some(receipt + "-crossed")), rereview.copy(candidate = None), rereview.copy(checksReceipt = None))
+        .map(value => GoalPhaseReviewMaterial.selectC(core, value, saved, Right(index), 4096).toOption.get)
+      val cited = Selection(Vector.empty, Vector("ExternalBuild.manifest", "ExternalBuild.hiddenBytes"), Vector.empty)
+      val explicit = GoalPhaseReviewMaterial.selectC(core, rereview, saved, Right(index), 4096, Some(cited)).toOption.get
+      val crossedprior = rereview.copy(review = Some(context.copy(priorReviews = Vector(prior.copy(checksReceipt = receipt + "-crossed")))))
+      val refused = GoalPhaseReviewMaterial.selectC(core, crossedprior, saved, Right(index), 4096, Some(cited)).toOption.get
+
+      Then("both routes receive the same candidate-bound test and definition packet")
+      reviewed shouldBe repaired
+      reviewed.hcursor.downField("readOnlyDefinitions").downArray.get[String]("text").toOption shouldBe Some(body)
+      And("a conflicting direct repair binding or missing current review binding is refused")
+      unbound.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe Vector.fill(4)("review-validation-receipt-mismatch")
+      And("only a named declaration cited by the authenticated matching review can be selected outside the issued path scope")
+      val definitions = explicit.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get
+      definitions.head.hcursor.get[String]("text").toOption shouldBe Some("  def manifest = \"qualified lineage\"")
+      definitions(1).hcursor.get[String]("unavailable").toOption shouldBe Some("definition-outside-issued-review-scope")
+      refused.hcursor.get[Vector[Json]]("readOnlyDefinitions").toOption.get.flatMap(_.hcursor.get[String]("unavailable").toOption) shouldBe
+        Vector.fill(2)("definition-outside-issued-review-scope")
+    }
+
+    "recognize an oversized named declaration and report the same line limit as its manifest ID" in {
+      Given("a declared candidate method longer than a complete bounded source excerpt may be")
+      val longsource = source.replace("    selected\n", ("    println(selected)\n" * 401) + "    selected\n")
+      val longblob = blobId(candidate.revision, longsource).get
+      val index = Index.of(Vector(SourceFile(path, longblob, longsource)))
+      val symbol = Item("definition:fixture", Vector.empty, Origin.Inference, candidate,
+        WorkflowEvidenceSelection.symbol(index.named("producerClasspath").head))
+      val collection = Collection(Request(TaskKind.Review, candidate, Vector.empty), Vector(symbol), Vector.empty)
+      val request = FirstRequest(collection, Vector.empty, index, "Review the candidate.")
+      val first = prepareFirst(request, Budget.free(100000), Vector.empty).fold(value => fail(value.reason), identity)
+      val name = "Fixture.producerClasspath"
+
+      When("the provider asks for the declaration by its name or its listed ID")
+      val named = followupFitting(first, request, candidate, Vector(name), request.instructions)
+      val listed = followupFitting(first, request, candidate, Vector(first.manifest.available.head.id), request.instructions)
+      Then("request admission recognizes the name and both answer routes report the declaration line limit")
+      resolvable(request, name) shouldBe true
+      named shouldBe Left("declaration-line-limit")
+      listed shouldBe Left("declaration-line-limit")
+    }
+  }
+
   "Retained repair prompt form" should {
     import GoalPhaseNativeProgramRepair.{Material, SourceFile, given}
     val legacy = Material("head", "tree", 1L, 2L, Vector.empty,
@@ -365,10 +623,9 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
         ranges <- Vector(Vector.empty[Range], diagnostic)
       } {
         val parsed = GoalPhaseNativeProgramRepair.parseEdit(row, legacy.copy(promptForm = form), ranges)
-        assert(parsed.contains(("a.scala", Some("source"), "fixed")))
-        val (path, expected, replacement) = parsed.get
+        assert(parsed.contains(GoalPhaseNativeProgramRepair.ParsedEdit("a.scala", Some("source"), "fixed", None)))
         assert(applyEdits("tree", "tree", Vector("a.scala" -> "source"),
-          Vector(Edit(path, expected.get, replacement))) == Right(Vector("a.scala" -> "fixed")))
+          Vector(Edit(parsed.get.path, parsed.get.expected.get, parsed.get.replacement))) == Right(Vector("a.scala" -> "fixed")))
       }
       assert(GoalPhaseNativeProgramRepair.parseEdit(row, legacy.copy(promptForm = Some("bounded")), diagnostic).isEmpty)
       assert(GoalPhaseNativeProgramRepair.parseEdit(row.deepMerge(Json.obj("path" -> "other".asJson)), legacy, diagnostic).isEmpty)
@@ -382,6 +639,46 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
       assert(GoalPhaseNativeProgramRepair.parseEdit(row, material, Vector.empty).isEmpty)
       assert(GoalPhaseNativeProgramRepair.parseEdit(row.deepMerge(Json.obj("blob" -> "other".asJson)),
         material, Vector(Range("a.scala", 1, 1, "source"))).isEmpty)
+    }
+    "admit an edit of a part of an issued range, and none that leaves it" in {
+      val line = org.scalacheck.Gen.oneOf("same", "same", "one", "two", "three")
+      val cases = for {
+        lines <- org.scalacheck.Gen.listOfN(12, line)
+        first <- org.scalacheck.Gen.choose(1, 12)
+        last <- org.scalacheck.Gen.choose(first, 12)
+        from <- org.scalacheck.Gen.choose(1, 12)
+        until <- org.scalacheck.Gen.choose(from, 12)
+      } yield (lines.toVector, first, last, from, until)
+      // Given a file, one issued range and an edit of any lines
+      val outcome = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(300),
+        org.scalacheck.Prop.forAll(cases) { (lines, first, last, from, until) =>
+          val text = lines.mkString("\n")
+          val material = legacy.copy(tree = "a" * 40, promptForm = Some("bounded"), files = Vector(SourceFile("a.scala", text)))
+          val expected = lines.slice(from - 1, until).mkString("\n")
+          val row = Json.obj("path" -> "a.scala".asJson, "expected" -> expected.asJson, "replacement" -> "fixed".asJson,
+            "blob" -> blobId(material.tree, text).get.asJson, "firstLine" -> from.asJson, "lastLine" -> until.asJson)
+          // When it is admitted and applied
+          val parsed = GoalPhaseNativeProgramRepair.parseEdit(row, material,
+            Vector(Range("a.scala", first, last, lines.slice(first - 1, last).mkString("\n"))))
+          val applied = parsed.map(edit => applyEdits("tree", "tree", Vector("a.scala" -> text),
+            Vector(Edit(edit.path, edit.expected.get, edit.replacement, edit.lines))))
+          // Then exactly the named lines inside the range change
+          if (first <= from && until <= last)
+            applied.contains(Right(Vector("a.scala" -> (lines.take(from - 1) ++ Vector("fixed") ++ lines.drop(until)).mkString("\n"))))
+          else parsed.isEmpty
+        })
+      assert(outcome.passed, outcome.status.toString)
+    }
+    "refuse an equal text twice in the named lines, and lines in the wrong order" in {
+      val text = "same\nsame\nother"
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed", Some(1 -> 2)))) == Left("ambiguous-edit"))
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed"))) == Left("ambiguous-edit"))
+      assert(applyEdits("tree", "tree", Vector("a.scala" -> text), Vector(Edit("a.scala", "same", "fixed", Some(2 -> 2)))) ==
+        Right(Vector("a.scala" -> "same\nfixed\nother")))
+      val material = legacy.copy(tree = "a" * 40, promptForm = Some("bounded"), files = Vector(SourceFile("a.scala", text)))
+      val row = Json.obj("path" -> "a.scala".asJson, "expected" -> "other".asJson, "replacement" -> "fixed".asJson,
+        "blob" -> blobId(material.tree, text).get.asJson, "firstLine" -> 3.asJson, "lastLine" -> 2.asJson)
+      assert(GoalPhaseNativeProgramRepair.parseEdit(row, material, Vector(Range("a.scala", 1, 3, text))).isEmpty)
     }
   }
 

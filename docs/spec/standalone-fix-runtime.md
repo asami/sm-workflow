@@ -58,6 +58,9 @@ The individual native operations remain available:
    idempotencyKey. The actual actor, managed store and canonical session routing
    remain owned by CNCF. Each requested path must be a fixed configured host path;
    each requested check must resolve exactly to the configured typed binding.
+   The optional `requirementAdoption` records the source of each condition and
+   the approved scope of an investigation proposal. Preparation and Start apply
+   the [shared rules](goal-task-runtime.md#requirement-sources-and-approved-proposals).
    Before creating a new native instance or running repository/check effects,
    Start requires both the actual execution profile mapping and origin. The
    adopted code/documentation kind derives CodingProgrammingStandard or
@@ -95,6 +98,46 @@ alone, empty selection and incomplete capture cannot establish behavioral succes
 Compilation failure retains the actual diagnostic and records affected tests as
 not executed, with no invented zero or PASS count.
 
+### Read retained validation output
+
+Use the exact reference in `retained_materials` from the desired validation
+result. StandaloneFix, GoalTask and DelegateTask use the `state` reference.
+GoalPhase uses `validation` for its Step or Phase, and RepositorySync uses
+`validation` for its Purpose or integration candidate. A validation-only
+StandaloneFix stop at Human can be read before review or repair is issued.
+Pass the reference unchanged as `input`:
+
+```sh
+sm-workflow org.simplemodeling.textus.SmWorkflow.WorkflowRetainedWorkService.readWorkflowRetainedSnapshot \
+  --input "$reference_json" \
+  --outputRange '{"check":"compile","stream":"stderr","offset":0,"length":16384}' --json
+```
+
+The operation checks the retained snapshot, original participant, candidate and
+check. CNCF resolves the managed execution for the authenticated Component and
+process owner, requires terminal completeness for both streams and compares
+the selected file's size to its terminal record. sm-workflow compares the
+returned byte count to the requested slice of the saved receipt. The
+`material` contains `check`, `stream`, `offset`,
+`retainedBytes`, `returnedBytes` and `contentBase64` (snake case in CLI JSON).
+If the check name identifies multiple executions, specify `executionId` from
+the retained check evidence to select the exact execution. The ID selects an
+occurrence within the authorized snapshot.
+Offsets count bytes from zero. Read at most 1,048,576 bytes at a time. Decode
+and join byte slices before interpreting UTF-8 if a character crosses the
+requested boundary. A read at EOF returns an empty slice after checking the
+selected file. An offset past EOF is invalid. Missing, incomplete or
+contradictory captures return a reason without output bytes. Historical typed
+inline and external captures can also supply a byte range when complete.
+External artifacts still use their original verification. The original read
+with no `outputRange` remains available for historical snapshots.
+
+The existing managed diagnostics and review excerpts use the same typed range
+reader. Their authorization and line-based response remain tied to their
+original work and review references. The byte-range view uses validation owned
+by the selected snapshot. Reading output does not change the Session or
+authorize a retry.
+
 ## Assessment and completion
 
 The shared deterministic check gate is also used by GoalPhase Step assessment.
@@ -116,9 +159,10 @@ worker cannot be its own reviewer. Follow-up review retains prior findings and
 candidate and judges the repair delta and affected meaning. Unknown or missing
 provenance does not become accepted review.
 
-Accepted standalone changes remain uncommitted, including any selected index
+Accepted standalone FIX changes remain uncommitted, including any selected index
 staging. There is no commit, push, release, Phase Review or Release Review operation
-in this route. The entire adopted condition list must be satisfied. Initially
+in this route. The separate starts in [commit of existing changes](commit-existing-changes.md)
+share this Session but are chosen explicitly. The entire adopted condition list must be satisfied. Initially
 passing checks yield a distinct NoChange state without inventing a semantic repair
 or condition assessment. A byte-identical candidate reuses its complete applicable
 successful check batch. Changed bytes receive fresh selected checks. All old
@@ -127,10 +171,11 @@ history. Reentry reconstructs execution data from current source and retained
 purpose; inapplicable checks restart through normal capture and validation.
 Terminal redisplay executes no validation or repository operation.
 
-Start retains its selected ownership admission. Later unrelated unstaged or
-untracked work is preserved outside the selected candidate; it does not block
-normal source reconstruction. Unrelated staged changes still require an actual
-candidate decision. Genuine
+Start accepts unrelated unstaged and untracked work, records it and preserves it
+outside the selected candidate. Such work that appears later does not block normal
+source reconstruction either. Start refuses unrelated staged content before any
+effect, so that content also stays as it is. Selected checks stay as adopted: a
+focused selection is not widened to a full run, and a full run is not reduced. Genuine
 scope or effect expansion returns Human rather than silently widening the host.
 Existing active Phase repairs remain in their existing Session.
 
@@ -143,3 +188,12 @@ selection. They do not prove an installed SBT process ran or that P67-01/P67-08
 have been accepted. Real failing-test/compiler repair and installed CLI/skill
 adoption remain the separately owned Phase acceptance work. No checklist is
 checked by this source implementation.
+
+## Lost checkpoint
+
+When the latest saved checkpoint cannot be decoded, ordinary Advance continues
+from the last readable one. The original failed check or review findings, the
+selected checks and the repair counts are kept. A retained result is applied again
+without new work. If a check, formatter, repair or commit may have started without
+proof, Advance stops and names the owner. See
+[Session reconstruction](session-reconstruction.md#other-workflow-families).

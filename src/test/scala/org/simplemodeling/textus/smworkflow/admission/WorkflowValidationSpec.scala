@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  4, 2026
- * @version Dec.  4, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -15,6 +15,23 @@ import WorkflowValidation.*
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class WorkflowValidationSpec extends AnyWordSpec with Matchers {
   "A common validation attempt" should {
+    "retain optional compiler facts without enrichment and reject a crossed candidate" in {
+      val candidate = WorkflowDevelopmentController.Candidate("head", "tree")
+      val observed = CompilerEvidenceInput(candidate, "build-target", Vector("first line\nsecond line"),
+        Vector("source-reference"))
+      val provider = new CompilerEvidenceProvider {
+        def evidenceC(value: WorkflowDevelopmentController.Candidate) =
+          org.goldenport.Consequence.success(Some(observed))
+      }
+      compilerEvidenceC(candidate, None).toOption shouldBe Some(None)
+      compilerEvidenceC(candidate, Some(provider)).toOption shouldBe Some(Some(observed))
+      compilerEvidenceC(candidate.copy(tree = "other"), Some(provider)).isSuccess shouldBe false
+      val unavailable = new CompilerEvidenceProvider {
+        def evidenceC(value: WorkflowDevelopmentController.Candidate) =
+          org.goldenport.Consequence.success(Option.empty[CompilerEvidenceInput])
+      }
+      compilerEvidenceC(candidate, Some(unavailable)).toOption shouldBe Some(None)
+    }
     "return the original command failure without replacing its conclusion" in {
       val failure = org.goldenport.Consequence.failure[Unit]("native driver failed")
       val original = failure match {
@@ -96,6 +113,17 @@ final class WorkflowValidationSpec extends AnyWordSpec with Matchers {
       decode[NativeObservation](observed.asJson.mapObject(_.add("extra", Json.True)).noSpaces).isLeft shouldBe true
       val receipt = RepositorySyncNativeMergeValidation.nativeReceipt("python-tests", observed)
       decode[RepositorySyncNativeMergeValidation.Receipt](receipt.asJson.noSpaces) shouldBe Right(receipt)
+      val subject = WorkflowValidationOutput.Subject("session", "2" * 40, Some("1" * 40),
+        WorkflowValidationOutput.Scope.Snapshot(None, 9L))
+      val selection = WorkflowValidationOutput.Selector("python-tests")
+      val output = WorkflowValidationOutput.selectC(subject, Vector(receipt), selection).toOption.get
+      val bytes = WorkflowValidationOutput.rangeC(null, output, ProcessExecutionStream.Stderr, 4L, 2).toOption.get
+      bytes.bytes shouldBe "2 ".getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+      for (unavailable <- Vector(raw.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed),
+        raw.copy(stdout = raw.stdout.copy(truncated = true)))) {
+        WorkflowValidationOutput.rangeC(null, WorkflowValidationOutput.Selected.Inline(unavailable),
+          ProcessExecutionStream.Stderr, 0L, 2).isSuccess shouldBe false
+      }
       val selected = RepositorySyncNativeMergeValidation.Check("python-tests", 1,
         workspace = Some("project"), native = Some(request))
       decode[RepositorySyncNativeMergeValidation.Check](selected.asJson.noSpaces) shouldBe Right(selected)

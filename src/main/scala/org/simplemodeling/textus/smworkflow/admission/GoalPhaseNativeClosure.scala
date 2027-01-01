@@ -10,12 +10,14 @@ import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+import org.goldenport.cncf.workspace.WorkspaceId
 import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
 import GoalPhaseClosureRecovery as R
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 import GoalPhasePartialCommitClosure as P
+import WorkflowCandidateGitSelection as S
 
 /** Native ordered Step closure, not a legacy Step Terminal. Host authorization
   * and fixed ProcessProgram grants are separate from AI review disposition.
@@ -23,12 +25,12 @@ import GoalPhasePartialCommitClosure as P
   * storage and an intent without a recorded result is never automatically rerun.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeClosure {
-  final case class StepProgram(step: String, ordinal: Int)
-  final case class Policy(identity: String, revision: Int, programs: Vector[StepProgram]) {
+  final case class StepProgram(step: String, ordinal: Int) derives io.circe.Codec.AsObject
+  final case class Policy(identity: String, revision: Int, programs: Vector[StepProgram]) derives io.circe.Codec.AsObject {
     def validateC: Consequence[Unit] = if (id(identity) && revision > 0 && programs != null &&
         programs.nonEmpty && programs.size <= 65 && programs.forall(p => p != null && id(p.step) &&
           p.ordinal > 0 && p.ordinal <= 65) && programs.map(_.step).distinct.size == programs.size &&
@@ -67,7 +69,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       else policy.validateC
   }
   private[admission] def plannedAuthority(start: F.Payload, controller: O.State,
-    current: Policy, enabled: Boolean, input: Input): Boolean = {
+    current: Policy, enabled: Boolean, input: Input, exactSelection: Boolean = false): Boolean = {
     val plan = controller.plan
     enabled && start.plannedStepCommitPolicy.contains(current) &&
       plan.identity == input.plan && plan.revision == input.planRevision &&
@@ -76,22 +78,33 @@ private[smworkflow] object GoalPhaseNativeClosure {
       controller.generation == input.generation && controller.reviewEvidence == input.reviewEvidence &&
       controller.stepAdmission == input.admission && input.committedWork.isEmpty &&
       current.programs.exists(_.step == input.step) && start.plan.steps.exists(_.identity == input.step) &&
-      _same_planned_scope(start.plan, plan)
+      _same_planned_scope(start.plan, plan, exactSelection)
   }
 
-  private def _same_planned_scope(start: O.Plan, current: O.Plan): Boolean =
+  private def _same_planned_scope(start: O.Plan, current: O.Plan, exactSelection: Boolean): Boolean =
     current.copy(revision = start.revision, steps = start.steps) == start &&
       current.steps.size == start.steps.size && current.steps.zip(start.steps).forall { case (actual, original) =>
-        actual.copy(ownedPaths = original.ownedPaths) == original && original.ownedPaths.forall(actual.ownedPaths.contains)
+        actual.copy(ownedPaths = original.ownedPaths) == original &&
+          (exactSelection || original.ownedPaths.forall(actual.ownedPaths.contains))
       }
   final case class Precheck(findings: Vector[String], eofPaths: Vector[String], eofOnly: Boolean)
   final case class Change(path: String, mode: String, oldBlob: String, newBlob: String)
+  final case class Selection(workspace: String, paths: Vector[String]) {
+    def matches(value: R.Execution): Boolean = value.target == workspace &&
+      value.selectedPaths.size == paths.size && value.selectedPaths.toSet == paths.toSet
+  }
+  object Selection {
+    given Encoder[Selection] = io.circe.generic.semiauto.deriveEncoder
+    given Decoder[Selection] = io.circe.generic.semiauto.deriveDecoder
+    def from(value: S.Prepared): Selection = Selection(value.workspace.value, value.parameters.paths.map(_.value))
+  }
   final case class Payload(input: Input, ordinal: Int, commit: Option[O.Commit], attempt: Int = 0,
     check: Option[Precheck] = None, changes: Vector[Change] = Vector.empty,
     partialCompletion: Option[O.StepCommitChain] = None,
     hygiene: Option[CommitHygiene.Record] = None,
     records: Option[CompletionRecords.Plan] = None,
-    qualifiedCheckpoint: Option[O.CandidateContinuation] = None)
+    qualifiedCheckpoint: Option[O.CandidateContinuation] = None,
+    selection: Option[Selection] = None)
   object Payload {
     given Encoder[Payload] = Encoder.instance { value =>
       Json.obj((Vector("input" -> value.input.asJson, "ordinal" -> value.ordinal.asJson,
@@ -102,7 +115,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
         value.partialCompletion.toVector.map(chain => "partialCompletion" -> chain.asJson) ++
         value.hygiene.toVector.map(hygiene => "hygiene" -> hygiene.asJson) ++
         value.records.toVector.map(records => "records" -> records.asJson) ++
-        value.qualifiedCheckpoint.toVector.map(proof => "qualifiedCheckpoint" -> proof.asJson))*)
+        value.qualifiedCheckpoint.toVector.map(proof => "qualifiedCheckpoint" -> proof.asJson) ++
+        value.selection.toVector.map(actual => "selection" -> actual.asJson))*)
     }
     given Decoder[Payload] = Decoder.instance { cursor =>
       for {
@@ -119,17 +133,21 @@ private[smworkflow] object GoalPhaseNativeClosure {
         hygiene <- cursor.get[Option[CommitHygiene.Record]]("hygiene")
         records <- cursor.get[Option[CompletionRecords.Plan]]("records")
         checkpoint <- cursor.get[Option[O.CandidateContinuation]]("qualifiedCheckpoint")
+        selection <- cursor.get[Option[Selection]]("selection")
         _ <- Either.cond(attempt >= 0 && check.forall(_valid_precheck) && _valid_changes(changes) &&
           !cursor.downField("partialCompletion").focus.exists(_.isNull) &&
           !cursor.downField("hygiene").focus.exists(_.isNull) && hygiene.forall(CommitHygiene.valid) &&
           !cursor.downField("records").focus.exists(_.isNull) && records.forall(CompletionRecords.valid) &&
+          !cursor.downField("selection").focus.exists(_.isNull) && selection.forall(s =>
+            checkpoint.isEmpty && check.nonEmpty && WorkspaceId.parseC(s.workspace).isSuccess &&
+            R.validPaths(s.paths) && s.paths == s.paths.sorted) &&
           !cursor.downField("qualifiedCheckpoint").focus.exists(_.isNull) && checkpoint.forall(p =>
             chain.isEmpty && attempt == 0 && check.isEmpty && changes.isEmpty && hygiene.isEmpty &&
             input.committedWork.exists(w => p == w.continuation && commit.exists(c =>
               O.qualifiedCheckpointValid(w.acceptedTip, p, c)))) &&
           chain.forall(c => O.validStepCommitChain(c) && c.originalParent == input.parent && commit.contains(c.completion)), (),
           io.circe.DecodingFailure("invalid native Step closure attempt facts", cursor.history))
-      } yield Payload(input, ordinal, commit, attempt, check, changes, chain, hygiene, records, checkpoint)
+      } yield Payload(input, ordinal, commit, attempt, check, changes, chain, hygiene, records, checkpoint, selection)
     }
   }
   final case class Saved(record: InstanceRecord, payload: Payload, controller: O.State,
@@ -234,34 +252,32 @@ private[smworkflow] object GoalPhaseNativeClosure {
         result <- authority match {
           case false => Consequence.success(Option.empty[Saved])
           case true => for {
+            selected <- store.selectionPlanC
+            (scope, selection) = selected
+            _ <- selection.fold(Consequence.unit)(S.preflightC(core, _, store.input.parent.head))
             _ <- progress.failed.lastOption.flatMap(_.payload.hygiene).filter(_.outcome == "planned")
               .fold(Consequence.unit)(CommitHygiene.applyC(core, _))
             _ <- prepared.fold(Consequence.unit)(p => CompletionRecords.applyC(core, p.payload.records.get))
-            _ <- store.preconditionsC
-            differences <- E.goalIndexChangesC(core, store.ordinal, store.input.candidate.tree)
-            changes <- store.admitChangesC(progress.failed, differences)
-            actual <- E.checkGoalIndexC(core, store.ordinal, store.input.parent.head)
-            _ <- if (actual != null && actual.findingKeys != null && actual.eofBlankLinePaths != null &&
-                actual.eofBlankLinePaths.forall(_ != null)) Consequence.unit
-              else F.invalid("selected Step precheck has no complete typed finding facts")
-            check = Precheck(actual.findingKeys.toVector.sorted, actual.eofBlankLinePaths.toVector.map(_.value).sorted,
-              actual.onlyEofBlankLines)
-            _ <- if (_valid_precheck(check)) Consequence.unit
-              else F.invalid("nonclean selected check cannot retain a changed reviewed candidate")
+            preconditions <- store.preconditionsC(scope, selection, progress.failed)
+            actual = preconditions.check.check
+            check <- _precheck_c(actual)
             hygiene <- CommitHygiene.planC(core, d.commitHygieneMode, actual,
               controller.plan.steps(controller.cursor).ownedPaths, d.candidatePaths, store.input.parent.tree,
-              progress.failed.exists(_.payload.hygiene.exists(_.corrections.nonEmpty)))
+              progress.failed.exists(_.payload.hygiene.exists(_.corrections.nonEmpty)), trailing = true,
+              excluded = prepared.flatMap(_.payload.records).toVector.flatMap(_.files.map(_.path)))
             effective = if (check.findings.isEmpty) progress.failed.lastOption.flatMap(_.payload.hygiene)
-              .filter(_.corrections.nonEmpty).map(_.copy(outcome = "corrected", findings = Vector.empty, diagnostic = "Supported CML or docs Markdown correction rechecked cleanly")).getOrElse(hygiene)
+              .filter(_.corrections.nonEmpty).map(_.copy(outcome = "corrected", findings = Vector.empty, diagnostic = "Supported whitespace correction rechecked cleanly")).getOrElse(hygiene)
               else hygiene
             attempt = progress.nextAttempt.get
             payload = Payload(store.input, store.ordinal, None, attempt, Some(check),
-              if (check.findings.isEmpty) changes else Vector.empty, hygiene = Some(effective), records = prepared.flatMap(_.payload.records))
+              if (check.findings.isEmpty) preconditions.changes else Vector.empty,
+              hygiene = Some(effective), records = prepared.flatMap(_.payload.records),
+              selection = (if (check.findings.isEmpty) preconditions.selection else selection).map(Selection.from))
             checked <- store.saveC(_attempt_key("check-result", attempt), progress.record, "Closing", payload)
             saved <- if (hygiene.outcome == "planned") advanceC(session, d, core, from, controller, acknowledge,
                 dependencyPreconditions, candidate, beforeNewCommit)
               else if (check.findings.nonEmpty) Consequence.success(Some(Saved(checked, payload, controller)))
-              else store.commitC(checked, payload).map(Some(_))
+              else store.commitC(checked, payload, scope, selection).map(Some(_))
           } yield saved
         }
         } yield result
@@ -270,12 +286,13 @@ private[smworkflow] object GoalPhaseNativeClosure {
   } yield saved
 
   def recoveryProgressC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
-    from: InstanceRecord, controller: O.State): Consequence[(Input, Int, Progress)] = for {
+    from: InstanceRecord, controller: O.State): Consequence[(Input, Int, Progress, Option[S.Prepared])] = for {
     store <- _store_c(session, d, core, from, controller, _ => Consequence.unit)
     committed <- store.loadC("committed")
     _ <- if (committed.isEmpty) Consequence.unit else F.invalid("completed Step closure has no unresolved recovery target")
     progress <- store.recordingProgressC
-  } yield (store.input, store.ordinal, progress)
+    selection <- store.retainedSelectionC(progress.pending.map(_.payload))
+  } yield (store.input, store.ordinal, progress, selection)
 
   def executionMessage(value: R.Execution): String = "Actual selected commit outcome: " + value.outcome +
     "; termination: " + value.termination.getOrElse("unknown") + "; exitCode: " + value.exitCode.fold("unknown")(_.toString) +
@@ -328,30 +345,53 @@ private[smworkflow] object GoalPhaseNativeClosure {
     input <- inputC(from, controller, candidate)
     configured <- d.closureInstallation.map(Consequence.success).getOrElse(F.invalid("Step closure installation is missing"))
     _ <- configured.validateC
+    step = controller.plan.steps(controller.cursor)
+    ordinal <- configured.policy.programs.find(_.step == step.identity).map(p => Consequence.success(p.ordinal))
+      .getOrElse(F.invalid("Step has no host-fixed commit program"))
+    identity <- GitSelectionId.parseC("goal-step-" + ordinal)
+    exactSelection = RuntimeGitSelections.selected(core, GitOperation.CommitSelected(identity)).nonEmpty
     start = session.started.receipt.payload.value
     planned = session.started.receipt.next.identity == from.identity &&
-      plannedAuthority(start, controller, configured.policy, d.plannedStepCommits, input)
+      plannedAuthority(start, controller, configured.policy, d.plannedStepCommits, input, exactSelection)
     installation = if (!planned) configured else configured.copy(authority = new AuthorityPort {
       def isGrantedC(call: ActionCall.Core, actual: Input): Consequence[Boolean] =
         if (actual == input) Consequence.success(true) else configured.authority.isGrantedC(call, actual)
     })
-    step = controller.plan.steps(controller.cursor)
-    ordinal <- installation.policy.programs.find(_.step == step.identity).map(p => Consequence.success(p.ordinal))
-      .getOrElse(F.invalid("Step has no host-fixed commit program"))
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     accepted <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(from.identity.value +
       ":ordered-step-closure:" + from.revision.value + ":accepted-existing", "1"))(using core.executionContext)
     _ <- if (accepted.isEmpty || input.committedWork.nonEmpty) Consequence.unit
       else F.invalid("accepted-existing closure requires its exact supplemented candidate input")
   } yield new Store(adapter, session, d, core, from, controller, installation, ordinal, input, acknowledge,
-    dependencyPreconditions, candidate, beforenewcommit)
+    dependencyPreconditions, candidate, beforenewcommit, identity, exactSelection)
 
+  private final case class Preconditions(check: E.GoalIndexPreparation, changes: Vector[Change],
+    selection: Option[S.Prepared])
   private final class Store(adapter: WorkflowManagedMechanicalTransition[Payload], session: F.Session,
     d: F.Declaration, core: ActionCall.Core, from: InstanceRecord, controller: O.State,
     val installation: Installation, val ordinal: Int, val input: Input, acknowledge: String => Consequence[Unit],
     dependencyPreconditions: () => Consequence[Unit], candidate: Option[GoalPhaseNativeCandidate.Saved],
-    beforenewcommit: Option[(String, Vector[String]) => Consequence[Unit]]) {
+    beforenewcommit: Option[(String, Vector[String]) => Consequence[Unit]],
+    selectionId: GitSelectionId, exactSelection: Boolean) {
     private val _owned_paths = controller.plan.steps(controller.cursor).ownedPaths
+    private def _selection_c(scope: Vector[String]): Consequence[Option[S.Prepared]] =
+      S.fromPathsC(core, selectionId, scope, _owned_paths)
+    def selectionPlanC: Consequence[(Vector[String], Option[S.Prepared])] = for {
+      scope <- _selected_scope_c(includeUnchangedRecords = !exactSelection)
+      selected <- _selection_c(scope)
+    } yield (scope, selected)
+    def retainedSelectionC(saved: Option[Payload]): Consequence[Option[S.Prepared]] =
+      saved.flatMap(payload => payload.selection.map(_ -> payload.changes)) match {
+        case None => Consequence.success(None)
+        case Some((expected, admitted)) => for {
+          scope <- _selected_scope_c(includeUnchangedRecords = false, admitted = admitted)
+          actual <- _selection_c(scope)
+          _ <- if (actual.map(Selection.from).contains(expected)) Consequence.unit
+            else F.invalid("retained Step intent has no exact current selected Git binding")
+        } yield actual
+      }
+    private def _qualified_fixtures_c(dirty: Vector[G.DirtyPath]): Consequence[Unit] =
+      candidate.fold(Consequence.unit)(saved => GoalPhaseNativeCandidate.requireQualifiedFixturesC(saved.payload, dirty))
     private def _existing_progress_c: Consequence[Unit] = for {
       selected <- candidate.map(Consequence.success).getOrElse(F.invalid("existing work has no exact supplemented candidate"))
       _ <- GoalPhaseCommittedStepWork.authenticateC(session, core, selected, controller)
@@ -488,6 +528,9 @@ private[smworkflow] object GoalPhaseNativeClosure {
     private def _partial_progress_c(progress: Progress): Consequence[Progress] = for {
       intent <- R.loadC(session, core, input, "partial-completion-intent", progress.pending.map(_.payload.attempt).getOrElse(0), P.intentCodec)
       execution <- R.loadC(session, core, input, "partial-completion-execution", progress.pending.map(_.payload.attempt).getOrElse(0), P.executionCodec)
+      _ <- if (execution.forall { (_, actual) =>
+        actual.intent.direction.target.execution.exists(_.target == actual.result.target)
+      }) Consequence.unit else F.invalid("retained partial completion crosses the original Step workspace")
       result <- partialProgressC(progress, intent, execution)
     } yield result
     private def _scan_c(attempt: Int, attempts: Vector[Attempt],
@@ -506,7 +549,9 @@ private[smworkflow] object GoalPhaseNativeClosure {
         else F.invalid("retained Step attempt changes its original exact record preparation")
       progress <- reconcileAttemptsC(from, input, ordinal, examined, Some(base))
       _ <- progress.execution.fold(Consequence.unit) { saved =>
-        if (saved.payload.selectedPaths.forall(path => _owned_paths.exists(covers(_, path)))) Consequence.unit
+        val selected = progress.pending.flatMap(_.payload.selection)
+        if (saved.payload.target == selected.fold("sm-workflow-repository")(_.workspace) &&
+            saved.payload.selectedPaths.forall(path => _owned_paths.exists(covers(_, path)))) Consequence.unit
         else F.invalid("retained actual commit execution crosses current Step ownership")
       }
       _ <- progress.recovery.fold(Consequence.unit) { saved =>
@@ -523,7 +568,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
       }
       _ <- check.fold(Consequence.unit) { saved => for {
         _ <- if (saved.payload.changes.forall(change => _owned_paths.exists(covers(_, change.path))) &&
-            saved.payload.check.forall(_.eofPaths.forall(path => _owned_paths.exists(covers(_, path)))))
+            saved.payload.check.forall(_.eofPaths.forall(path => _owned_paths.exists(covers(_, path)))) &&
+            saved.payload.selection.forall(selected => GoalPhaseNativeCandidateBoundary.pathsOwned(selected.paths, _owned_paths)))
           Consequence.unit else F.invalid("retained correction crosses current Step ownership")
         _ <- verify(saved, progress)
       } yield () }
@@ -566,16 +612,26 @@ private[smworkflow] object GoalPhaseNativeClosure {
       after <- GitObjectId.parseC(tree)
       actual <- E.executeGitC(core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
     } yield actual
-    private def _selected_scope_c: Consequence[Vector[String]] = for {
+    def selectedScopeC: Consequence[Vector[String]] = _selected_scope_c(includeUnchangedRecords = false)
+    private def _selected_scope_c(includeUnchangedRecords: Boolean,
+      admitted: Vector[Change] = Vector.empty): Consequence[Vector[String]] = for {
       parent <- GitObjectId.parseC(input.parent.tree)
       candidate <- GitObjectId.parseC(input.candidate.tree)
       changes <- E.executeGitC(core, GitOperation.TreeChanges(parent, candidate)).flatMap(_.valueC)
       _ <- recordsBaseC
       prepared <- loadC("records-prepared")
-      paths = (changes.map(_.path.value) ++ prepared.toVector.flatMap(_.payload.records.toVector.flatMap(_.files.map(_.path)))).distinct
+      recordPaths = prepared.toVector.flatMap(_.payload.records.toVector.flatMap(_.files
+        .filter(f => includeUnchangedRecords || f.before != f.after).map(_.path)))
+      paths = (changes.map(_.path.value) ++ recordPaths).distinct
       _ <- if (paths.nonEmpty && GoalPhaseNativeCandidateBoundary.pathsOwned(paths, _owned_paths)) Consequence.unit
         else F.invalid("accepted Step candidate and retained record paths cross selected ownership")
-    } yield paths
+      selected <- if (admitted.isEmpty) Consequence.success(paths)
+        else effectiveSelectionPathsC(changes, paths, admitted)
+    } yield selected
+    private def _completion_scope_c(payload: Payload): Consequence[Vector[String]] = payload.selection match {
+      case Some(_) => selectedScopeC
+      case None => _selected_scope_c(includeUnchangedRecords = true)
+    }
     private def _verified_commit_c(payload: Payload, failed: Vector[Saved]): Consequence[Unit] = for {
       native <- G.commitC(core, payload.commit.get.identity)
       _ <- payload.partialCompletion match {
@@ -595,7 +651,14 @@ private[smworkflow] object GoalPhaseNativeClosure {
       actual <- _tree_changes_c(native.tree)
       admitted <- admitChangesC(failed, actual)
       _ <- if (admitted == payload.changes && (payload.changes.nonEmpty || native.tree == input.candidate.tree))
-        Consequence.unit else F.invalid("actual Step commit differs from its exact reviewed tree or bounded EOF correction")
+        Consequence.unit else F.invalid("actual Step commit differs from its exact reviewed tree or bounded whitespace correction")
+      _ <- payload.selection.fold(Consequence.unit) { selected => for {
+        parent <- G.commitC(core, input.parent.head)
+        _ <- if (parent.tree == input.parent.tree) Consequence.unit else F.invalid("actual Step parent tree differs from its accepted object")
+        expected <- _selected_scope_c(includeUnchangedRecords = false, admitted = payload.changes)
+        _ <- if (expected.sorted == selected.paths) Consequence.unit
+          else F.invalid("retained Step selection differs from its exact accepted candidate and prepared records")
+      } yield () }
     } yield ()
     private def _closed_state_c(payload: Payload): Consequence[O.State] = for {
       entered <- controller.acceptC(O.ClosureIntentSaved(input.candidate, _intent_identity(payload.attempt)))
@@ -623,10 +686,15 @@ private[smworkflow] object GoalPhaseNativeClosure {
       _ <- if (result != null && result.payload != null && result.payload.commit.nonEmpty &&
           result.payload.copy(commit = None, partialCompletion = None) == pending.payload) Consequence.unit
         else F.invalid("retained Step closure changes its exact pending payload")
+      _ <- _require_successful_selection_c(pending.payload, progress)
       _ <- completedPartialC(result.payload, progress)
       next <- _closed_state_c(result.payload)
       _ <- _successor_c(progress.record, result.record, "committed", next.stage.toString)
     } yield Saved(result.record, result.payload, next, progress.execution.map(_.payload))
+    private def _require_successful_selection_c(payload: Payload, progress: Progress): Consequence[Unit] =
+      if (payload.selection.forall(selection => progress.execution.forall(saved =>
+          saved.payload.outcome != "succeeded" || selection.matches(saved.payload)))) Consequence.unit
+      else F.invalid("actual successful Step commit reported a different exact selection")
     def continueC(progress: Progress): Consequence[Progress] = {
       if (progress.nextAttempt.nonEmpty || progress.direction.nonEmpty || progress.continuation.nonEmpty ||
           progress.execution.exists(_.payload.outcome == "succeeded") || !progress.execution.exists(saved => R.terminalExecution(saved.payload))) Consequence.success(progress)
@@ -643,7 +711,9 @@ private[smworkflow] object GoalPhaseNativeClosure {
     }
     def recheckRecoveryC(progress: Progress): Consequence[Unit] = for {
       _ <- progress.recovery.fold(Consequence.unit) { saved => for {
-      actual <- R.observeC(d, core, input, ordinal)
+      actual <- _observe_recovery_c(saved.payload.target)
+      _ <- if (saved.payload.choice == "CompletePartialCommit" || actual.exactSelection.nonEmpty)
+        _qualified_fixtures_c(actual.dirty) else Consequence.unit
       _ <- if (actual == saved.payload.target.observation) Consequence.unit
         else F.invalid("closure recovery Git observation or physical selection drifted before its new effect")
       _ <- R.choiceC(saved.payload.target, saved.payload.choice)
@@ -655,21 +725,31 @@ private[smworkflow] object GoalPhaseNativeClosure {
       } yield ()
       } yield () }
       _ <- progress.automatic.fold(Consequence.unit) { saved => for {
-        actual <- R.observeC(d, core, input, ordinal)
+        actual <- _observe_recovery_c(saved.payload.target)
+        _ <- if (actual.exactSelection.nonEmpty) _qualified_fixtures_c(actual.dirty) else Consequence.unit
         _ <- if (actual == saved.payload.target.observation &&
             R.continuationAction(saved.payload.target).contains(saved.payload.action)) Consequence.unit
           else F.invalid("closure continuation Git observation or physical selection drifted before its effect")
       } yield () }
     } yield ()
+    private def _observe_recovery_c(target: R.RecoveryTarget): Consequence[R.Observation] = for {
+      pending <- loadC(_attempt_key("intent", target.attempt))
+      _ <- if (pending.nonEmpty && pending.flatMap(_.payload.selection) == target.observation.exactSelection) Consequence.unit
+        else F.invalid("closure recovery does not identify its retained Step selection")
+      selected <- retainedSelectionC(pending.map(_.payload))
+      observed <- R.observeC(d, core, input, ordinal, selected)
+    } yield observed
     def collectSuccessfulC(progress: Progress): Consequence[Saved] = for {
       pending <- progress.pending.filter(p => p.record.causation.value == "ordered-step-closure:" + _attempt_key("intent", p.payload.attempt))
         .map(Consequence.success).getOrElse(F.invalid("successful result collection has no original selected intent"))
-      scope <- _selected_scope_c
+      _ <- _require_successful_selection_c(pending.payload, progress)
+      scope <- _completion_scope_c(pending.payload)
       native <- G.inspectC(core)
       root <- G.rootC(core)
+      _ <- if (pending.payload.selection.nonEmpty) _qualified_fixtures_c(native.observed.dirty) else Consequence.unit
       _ <- if (root == d.target.root.toString && native.observed.branch == d.target.localBranch && native.mergeHead.isEmpty &&
         !native.observed.dirty.exists(GoalPhaseNativeCandidateBoundary.touches(_, scope)) &&
-        GoalPhaseNativeCandidateBoundary.scopedDirty(native.observed.dirty, scope, true)) Consequence.unit
+        _scoped_dirty(native.observed.dirty, scope, pending.payload.selection.nonEmpty)) Consequence.unit
         else F.invalid("successful Step commit collection differs from its current source or scope")
       actual <- G.commitC(core, native.observed.head)
       completed = pending.payload.copy(commit = Some(O.Commit(actual.identity, input.parent.head, actual.tree)))
@@ -686,6 +766,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       granted <- installation.authority.isGrantedC(core, input)
       _ <- if (granted) Consequence.unit else F.invalid("actual Step closure authority is unavailable")
       pending <- progress.pending.map(Consequence.success).getOrElse(F.invalid("reconciliation has no original pending intent"))
+      _ <- _require_successful_selection_c(pending.payload, progress)
       actual = target.observation.commit
       completed = pending.payload.copy(commit = Some(O.Commit(actual.identity, input.parent.head, actual.tree)))
       _ <- _verified_commit_c(completed, progress.failed)
@@ -709,19 +790,27 @@ private[smworkflow] object GoalPhaseNativeClosure {
           _ <- if (granted) Consequence.unit else F.invalid("actual Step closure authority is unavailable")
           intent = P.Intent(progress.direction.get.payload, pending.payload)
           _ <- if (P.validIntent(intent)) Consequence.unit else F.invalid("partial completion has no exact original payload and direction")
+          proof = intent.direction.target.partialCompletion.get
+          remainder <- _selection_c(proof.remainder.map(_.path))
+          _ <- if (remainder.forall(prepared => intent.direction.target.execution.exists(_.target == prepared.workspace.value)))
+            Consequence.unit else F.invalid("partial completion must use the original Step workspace")
+          _ <- remainder.fold(Consequence.unit)(S.preflightC(core, _, proof.partial.identity))
           prepared <- R.saveC(session, d, core, input, "partial-completion-intent", pending.payload.attempt,
             progress.record, intent, P.intentCodec)
           _ <- ackC("goal-step-partial-completion-prepared:" + input.step)
           _ <- dependencyPreconditions()
           _ <- recheckRecoveryC(progress)
-          actual <- E.commitGoalStepC(core, ordinal)
-          summary <- R.executionC(input, ordinal, pending.payload.attempt, actual)
+          actual <- _execute_c(remainder)
+          summary <- R.executionC(input, ordinal, pending.payload.attempt, actual,
+            remainder.map(_.workspace.value).getOrElse("sm-workflow-repository"))
           execution = P.Execution(intent, summary)
           recorded <- R.saveC(session, d, core, input, "partial-completion-execution", pending.payload.attempt,
             prepared, execution, P.executionCodec)
           _ <- ackC("goal-step-partial-completion-executed:" + input.step)
           saved <- if (summary.outcome == "succeeded") for {
             _ <- actual.valueC
+            _ <- if (remainder.forall(S.matchesSuccessful(_, actual))) Consequence.unit
+              else F.invalid("actual partial completion used a different exact remainder")
             result <- _finish_partial_c(recorded, intent, execution)
           } yield result else Consequence.success(Saved(recorded, pending.payload, controller, Some(summary)))
         } yield saved
@@ -729,14 +818,15 @@ private[smworkflow] object GoalPhaseNativeClosure {
     }
     private def _finish_partial_c(frontier: InstanceRecord, intent: P.Intent, execution: P.Execution): Consequence[Saved] = for {
       proof <- intent.direction.target.partialCompletion.map(Consequence.success).getOrElse(F.invalid("partial completion lost its bound proof"))
-      scope <- _selected_scope_c
+      scope <- _completion_scope_c(intent.original)
       observed <- G.inspectC(core)
       native <- G.commitC(core, observed.observed.head)
       index <- G.indexTreeC(core)
+      _ <- if (intent.original.selection.nonEmpty) _qualified_fixtures_c(observed.observed.dirty) else Consequence.unit
       _ <- if (observed.mergeHead.isEmpty && observed.observed.branch == d.target.localBranch &&
           native.parents == Vector(proof.partial.identity) && native.tree == proof.expectedTree && index == proof.expectedTree &&
           !observed.observed.dirty.exists(GoalPhaseNativeCandidateBoundary.touches(_, scope)) &&
-          GoalPhaseNativeCandidateBoundary.scopedDirty(observed.observed.dirty, scope, true) &&
+          _scoped_dirty(observed.observed.dirty, scope, intent.original.selection.nonEmpty) &&
           execution.result.selectedPaths.toSet == proof.remainder.map(_.path).toSet) Consequence.unit
         else F.invalid("actual completion does not finish the exact accepted remainder")
       commit = O.Commit(native.identity, proof.partial.identity, native.tree)
@@ -749,39 +839,53 @@ private[smworkflow] object GoalPhaseNativeClosure {
       saved <- completedC(Saved(recorded, completed, next))
       _ <- ackC("goal-step-partial-completion-recorded:" + input.step)
     } yield saved
-    def commitC(checked: InstanceRecord, payload: Payload): Consequence[Saved] = for {
-      selection <- preconditionsC
-      differences <- E.goalIndexChangesC(core, ordinal, input.candidate.tree)
+    def commitC(checked: InstanceRecord, payload: Payload, scope: Vector[String],
+      selected: Option[S.Prepared]): Consequence[Saved] = for {
       progress <- progressC
       _ <- recheckRecoveryC(progress)
-      admitted <- admitChangesC(progress.failed, differences)
-      _ <- if (admitted == payload.changes) Consequence.unit
+      prechecked <- preconditionsC(scope, selected, progress.failed)
+      actualCheck <- _precheck_c(prechecked.check.check)
+      effective = prechecked.selection
+      _ <- if (prechecked.changes == payload.changes && payload.check.contains(actualCheck) &&
+          effective.map(Selection.from) == payload.selection) Consequence.unit
         else F.invalid("selected Step index changed after its admitted precheck")
       intent <- saveC(_attempt_key("intent", payload.attempt), checked, "Closing", payload)
       _ <- ackC("goal-step-commit-prepared:" + input.step)
-      repeated <- preconditionsC
-      _ <- if (selection == repeated) Consequence.unit else F.invalid("physical selection changed at the commit effect boundary")
-      actual <- E.commitGoalStepC(core, ordinal)
-      summary <- R.executionC(input, ordinal, payload.attempt, actual)
+      repeated <- preconditionsC(scope, selected, progress.failed)
+      repeatedCheck <- _precheck_c(repeated.check.check)
+      _ <- if (prechecked.changes == repeated.changes && prechecked.check.selectedPaths == repeated.check.selectedPaths &&
+          actualCheck == repeatedCheck && effective == repeated.selection) Consequence.unit
+        else F.invalid("physical selection or admitted index changed at the commit effect boundary")
+      actual <- _execute_c(effective)
+      summary <- R.executionC(input, ordinal, payload.attempt, actual,
+        effective.map(_.workspace.value).getOrElse("sm-workflow-repository"))
       recorded <- R.saveC(session, d, core, input, "execution-result", payload.attempt, intent, summary, R.executionCodec)
       _ <- ackC("goal-step-commit-executed:" + input.step)
       saved <- if (summary.outcome == "succeeded") for {
         _ <- actual.valueC
-        _ <- if (progress.recovery.forall(_.payload.target.observation.selectedPaths == summary.selectedPaths)) Consequence.unit
+        _ <- if (effective.forall(S.matchesSuccessful(_, actual))) Consequence.unit
+          else F.invalid("actual successful Step commit reported a different exact selection")
+        _ <- if (progress.recovery.forall(saved => _matches_recovery_selection(saved.payload.target, summary, effective.nonEmpty))) Consequence.unit
           else F.invalid("actual new commit result used a different physical selection")
-        _ <- if (progress.automatic.forall(_.payload.target.observation.selectedPaths == summary.selectedPaths)) Consequence.unit
+        _ <- if (progress.automatic.forall(saved => _matches_recovery_selection(saved.payload.target, summary, effective.nonEmpty))) Consequence.unit
           else F.invalid("actual continued commit result used a different physical selection")
-        closed <- _finish_commit_c(recorded, payload)
+        closed <- _finish_commit_c(recorded, payload, scope)
       } yield closed else Consequence.success(Saved(recorded, payload, controller, Some(summary)))
     } yield saved
-    private def _finish_commit_c(frontier: InstanceRecord, payload: Payload): Consequence[Saved] = for {
-      scope <- _selected_scope_c
+    private def _execute_c(selected: Option[S.Prepared]): Consequence[GitExecutionResult[Unit]] =
+      selected.fold(E.commitGoalStepC(core, ordinal))(S.commitC(core, _))
+    private def _matches_recovery_selection(target: R.RecoveryTarget, actual: R.Execution, selected: Boolean): Boolean =
+      if (selected) target.observation.selectedPaths.toSet == actual.selectedPaths.toSet
+      else target.observation.selectedPaths == actual.selectedPaths
+    private def _finish_commit_c(frontier: InstanceRecord, payload: Payload, scope: Vector[String]): Consequence[Saved] = for {
       observed <- G.inspectC(core)
       commit <- G.commitC(core, observed.observed.head)
-      _ <- if (observed.mergeHead.isEmpty && observed.observed.branch == d.target.localBranch &&
+      root <- G.rootC(core)
+      _ <- if (payload.selection.nonEmpty) _qualified_fixtures_c(observed.observed.dirty) else Consequence.unit
+      _ <- if (root == d.target.root.toString && observed.mergeHead.isEmpty && observed.observed.branch == d.target.localBranch &&
           observed.observed.tree == commit.tree &&
           !observed.observed.dirty.exists(GoalPhaseNativeCandidateBoundary.touches(_, scope)) &&
-          GoalPhaseNativeCandidateBoundary.scopedDirty(observed.observed.dirty, scope, true)) Consequence.unit
+          _scoped_dirty(observed.observed.dirty, scope, payload.selection.nonEmpty)) Consequence.unit
         else F.invalid("actual selected Step commit leaves selected dirty data or a different native frontier")
       completed = payload.copy(commit = Some(O.Commit(commit.identity, input.parent.head, commit.tree)))
       retained <- progressC
@@ -796,40 +900,66 @@ private[smworkflow] object GoalPhaseNativeClosure {
     } yield saved
     private def _touches_owned(value: G.DirtyPath): Boolean = _owned_paths.exists(owner =>
       covers(owner, value.path) || value.renamedFrom.exists(covers(owner, _)))
-    def preconditionsC: Consequence[Vector[String]] = for {
+    private def _scoped_dirty(dirty: Vector[G.DirtyPath], scope: Vector[String], exact: Boolean): Boolean =
+      if (exact) S.selectedDirty(dirty, scope, requireStaged = true)
+      else GoalPhaseNativeCandidateBoundary.scopedDirty(dirty, scope, true)
+    def preconditionsC(scope: Vector[String], selected: Option[S.Prepared], failed: Vector[Saved]): Consequence[Preconditions] = for {
       _ <- dependencyPreconditions()
-      scope <- _selected_scope_c
       root <- G.rootC(core)
       native <- G.inspectC(core)
       actual = native.observed
+      _ <- _qualified_fixtures_c(actual.dirty)
       _ <- CommitHygiene.partialDiagnostic(actual.dirty, actual.dirty.filter(p =>
         scope.contains(p.path) && CommitHygiene.supported(p.path) && p.index != ' ').map(_.path))
         .fold(Consequence.unit)(F.invalid(_))
+      conflicts = if (selected.isEmpty) Vector.empty else actual.dirty
+        .filterNot(path => S.selectedDirty(Vector(path), scope, requireStaged = true))
+        .flatMap(path => path.path +: path.renamedFrom.toVector).distinct.sorted
+      _ <- if (conflicts.isEmpty) Consequence.unit
+        else F.invalid("conflicting or partially staged Step paths: " + conflicts.mkString(", "))
       _ <- if (root == d.target.root.toString && native.mergeHead.isEmpty && actual.branch == d.target.localBranch &&
           actual.head == input.parent.head && actual.tree == input.parent.tree &&
-          GoalPhaseNativeCandidateBoundary.scopedDirty(actual.dirty, scope, true)) Consequence.unit
+          _scoped_dirty(actual.dirty, scope, selected.nonEmpty)) Consequence.unit
         else F.invalid("actual Step commit candidate or selected ownership has changed")
-      parent <- GitObjectId.parseC(input.parent.head)
-      paths <- E.executeGitC(core, GitOperation.PendingPaths(parent)).flatMap(_.valueC)
-      _ <- if (GoalPhaseNativeCandidateBoundary.pathsOwned(paths.map(_.value), _owned_paths)) Consequence.unit
-        else F.invalid("actual Step commit includes an unrelated index delta")
-      selection <- E.checkGoalIndexPreparationC(core, ordinal, input.parent.head)
-      _ <- if (P.coverage(paths.map(_.value), selection.selectedPaths) &&
-          actual.dirty.filter(_touches_owned).forall(value => Vector(Some(value.path), value.renamedFrom).flatten.forall(p =>
-            _owned_paths.exists(covers(_, p))))) Consequence.unit
-        else F.invalid("physical selected Step paths do not cover the complete accepted candidate")
       index <- G.indexTreeC(core)
-      differences <- _tree_changes_c(index)
-      progress <- progressC
-      admitted <- admitChangesC(progress.failed, differences)
-      _ <- beforenewcommit.fold(Consequence.unit)(_(index, admitted.map(_.path)))
+      preconditions <- selected match {
+        case Some(prepared) => for {
+          differences <- S.changesC(core, prepared, input.candidate.tree)
+          admitted <- admitChangesC(failed, differences)
+          paths <- if (admitted.isEmpty) Consequence.success(scope)
+            else _selected_scope_c(includeUnchangedRecords = false, admitted = admitted)
+          effective = prepared.copy(parameters = prepared.parameters.copy(
+            paths = prepared.parameters.paths.filter(path => paths.contains(path.value))))
+          _ <- if (effective.parameters.paths.map(_.value).toSet == paths.toSet) Consequence.unit
+            else F.invalid("normalized Step selection crosses the accepted candidate and records")
+          changes <- S.changesC(core, effective, input.parent.head)
+          _ <- if (changes.map(_.path.value).sorted == effective.parameters.paths.map(_.value)) Consequence.unit
+            else F.invalid("selected Step index paths differ from its effective accepted changes")
+          checked <- S.checkC(core, effective, input.parent.head)
+        } yield Preconditions(checked, admitted, Some(effective))
+        case None => for {
+          parent <- GitObjectId.parseC(input.parent.head)
+          paths <- E.executeGitC(core, GitOperation.PendingPaths(parent)).flatMap(_.valueC)
+          _ <- if (GoalPhaseNativeCandidateBoundary.pathsOwned(paths.map(_.value), _owned_paths)) Consequence.unit
+            else F.invalid("actual Step commit includes an unrelated index delta")
+          checked <- E.checkGoalIndexPreparationC(core, ordinal, input.parent.head)
+          _ <- if (P.coverage(paths.map(_.value), checked.selectedPaths) &&
+              actual.dirty.filter(_touches_owned).forall(value => Vector(Some(value.path), value.renamedFrom).flatten.forall(p =>
+                _owned_paths.exists(covers(_, p))))) Consequence.unit
+            else F.invalid("physical selected Step paths do not cover the complete accepted candidate")
+          differences <- _tree_changes_c(index)
+          admitted <- admitChangesC(failed, differences)
+        } yield Preconditions(checked, admitted, None)
+      }
+      _ <- beforenewcommit.fold(Consequence.unit)(_(index, preconditions.changes.map(_.path)))
       after <- G.observeC(core)
+      _ <- _qualified_fixtures_c(after.dirty)
       afterindex <- G.indexTreeC(core)
       afterroot <- G.rootC(core)
       _ <- if (afterroot == root && afterindex == index && after.branch == actual.branch && after.head == input.parent.head && after.tree == input.parent.tree &&
-          GoalPhaseNativeCandidateBoundary.scopedDirty(after.dirty, scope, true)) Consequence.unit
+          _scoped_dirty(after.dirty, scope, selected.nonEmpty)) Consequence.unit
         else F.invalid("actual Step parent drifted during closure observation")
-    } yield selection.selectedPaths
+    } yield preconditions
     def ackC(stage: String): Consequence[Unit] = acknowledge(stage) match {
       case Consequence.Success(_) => Consequence.unit
       case _ => org.goldenport.cncf.datastore.DataStoreConditionalTransitionFailure.transactionIndeterminate(
@@ -958,6 +1088,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
             saved.payload.target.definitionRevision == from.definition.workflowRevision.value &&
             saved.payload.target.frontierRevision == observed.record.revision.value.toString &&
             saved.payload.target.intentRecordRevision == attempt.intent.get.record.revision.value.toString &&
+            saved.payload.target.observation.exactSelection == attempt.intent.get.payload.selection &&
             saved.payload.target.execution == observed.execution.map(_.payload)) Consequence.unit
           else F.invalid("recovery direction crosses its original intent, execution summary, target or frontier")
         _ <- R.adjacentC(observed.record, saved.record, "recovery", index)
@@ -975,6 +1106,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
             saved.payload.target.definitionRevision == from.definition.workflowRevision.value &&
             saved.payload.target.frontierRevision == observed.record.revision.value.toString &&
             saved.payload.target.intentRecordRevision == attempt.intent.get.record.revision.value.toString &&
+            saved.payload.target.observation.exactSelection == attempt.intent.get.payload.selection &&
             saved.payload.target.execution == observed.execution.map(_.payload)) Consequence.unit
           else F.invalid("continuation crosses its original intent, actual execution, target or frontier")
         _ <- R.adjacentC(observed.record, saved.record, "continuation", index)
@@ -985,7 +1117,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
     }
   } yield continued
 
-  /** Only actual typed blob bytes and an earlier selected EOF failure admit this correction. */
+  /** Only actual typed blob bytes and an earlier selected finding admit this correction:
+    * blank lines at the end of a file, or trailing whitespace on the reported lines. */
   private[admission] def admitEofCorrectionC(input: Input, ownedPaths: Vector[String], failed: Vector[Precheck],
     changes: Vector[GitTreeChange], blobs: Map[String, GitBlobContent]): Consequence[Vector[Change]] = {
     if (!_valid_input(input) || ownedPaths == null || ownedPaths.isEmpty || ownedPaths.size > 256 ||
@@ -993,10 +1126,25 @@ private[smworkflow] object GoalPhaseNativeClosure {
         !failed.forall(_valid_precheck) || changes == null || blobs == null)
       return F.invalid("EOF correction has no exact original input or actual typed facts")
     if (changes.isEmpty) return Consequence.success(Vector.empty)
-    if (!changes.forall(change => change != null && change.path != null &&
-        failed.exists(check => check.eofOnly && check.eofPaths.contains(change.path.value))))
-      return F.invalid("EOF correction is not covered by an actual earlier EOF-only check")
-    admitTerminalLfChangesC(ownedPaths, changes, blobs)
+    // A check without an EOF-only verdict names blank last lines only beside trailing whitespace.
+    val flagged = failed.filterNot(_.eofOnly).flatMap(check => CommitHygiene.flagged(check.findings))
+      .filter(_.exists(_.trailingLines.nonEmpty)).flatten
+    val reported = flagged.filter(_.trailingLines.nonEmpty)
+    def _trailing_(change: GitTreeChange): Boolean = _correction(ownedPaths, change, blobs, (before, after) =>
+      before.text.zip(after.text).exists((old, next) => reported.exists(value => value.path == change.path.value &&
+        CommitHygiene.reportedCorrection(old, next, value)))).nonEmpty
+    val (trailing, terminal) = changes.partition(_trailing_)
+    if (!terminal.forall(change => change != null && change.path != null &&
+        (failed.exists(check => check.eofOnly && check.eofPaths.contains(change.path.value)) ||
+          flagged.exists(value => value.eof && value.path == change.path.value))))
+      return F.invalid("selected changes differ from the reviewed candidate by more than whitespace reported by an earlier check")
+    for {
+      eof <- admitTerminalLfChangesC(ownedPaths, terminal, blobs)
+      stripped = trailing.flatMap(change => _correction(ownedPaths, change, blobs, (_, _) => true))
+      admitted = (eof ++ stripped).sortBy(_.path)
+      _ <- if (admitted.size <= 256 && admitted.map(_.path).distinct.size == changes.size) Consequence.unit
+        else F.invalid("selected whitespace corrections are duplicated or exceed their bound")
+    } yield admitted
   }
 
   /** Actual byte rule only. Finding authority remains with each caller. */
@@ -1005,7 +1153,19 @@ private[smworkflow] object GoalPhaseNativeClosure {
     if (ownedpaths == null || ownedpaths.isEmpty || ownedpaths.size > 256 ||
         ownedpaths.distinct != ownedpaths || !ownedpaths.forall(_valid_path) || changes == null || blobs == null)
       return F.invalid("terminal LF correction has no bounded ownership or complete actual facts")
-    val admitted = changes.map { change =>
+    val admitted = changes.map(change => _correction(ownedpaths, change, blobs, (before, after) => {
+      val content = before.bytes.reverse.dropWhile(_ == 10.toByte).reverse
+      before.bytes.takeRight(2) == Vector(10.toByte, 10.toByte) && content.nonEmpty && after.bytes == content :+ 10.toByte
+    }))
+    if (changes.size <= 256 && admitted.forall(_.nonEmpty) &&
+        admitted.flatten.map(_.path).distinct.size == changes.size)
+      Consequence.success(admitted.flatten.sortBy(_.path))
+    else F.invalid("selected changes require affected validation/review; only proven terminal LF removal can reuse original targets")
+  }
+
+  /** One modified owned regular text file whose complete blobs satisfy the given byte rule. */
+  private def _correction(ownedpaths: Vector[String], change: GitTreeChange, blobs: Map[String, GitBlobContent],
+    rule: (GitBlobContent, GitBlobContent) => Boolean): Option[Change] =
       if (change == null || change.path == null || change.oldBlob == null || change.newBlob == null ||
           change.oldBlob.isEmpty || change.newBlob.isEmpty || change.oldBlob.exists(_ == null) ||
           change.newBlob.exists(_ == null)) None
@@ -1019,17 +1179,9 @@ private[smworkflow] object GoalPhaseNativeClosure {
         else for {
           before <- blobs.get(oldblob).filter(_complete_text)
           after <- blobs.get(newblob).filter(_complete_text)
-          content = before.bytes.reverse.dropWhile(_ == 10.toByte).reverse
-          if before.bytes.takeRight(2) == Vector(10.toByte, 10.toByte) && content.nonEmpty &&
-            after.bytes == content :+ 10.toByte
+          if rule(before, after)
         } yield Change(path, change.oldMode, oldblob, newblob)
       }
-    }
-    if (changes.size <= 256 && admitted.forall(_.nonEmpty) &&
-        admitted.flatten.map(_.path).distinct.size == changes.size)
-      Consequence.success(admitted.flatten.sortBy(_.path))
-    else F.invalid("selected changes require affected validation/review; only proven terminal LF removal can reuse original targets")
-  }
 
   private def _complete_text(value: GitBlobContent): Boolean = value != null && value.bytes != null &&
     value.text != null && value.text.exists { text =>
@@ -1047,6 +1199,23 @@ private[smworkflow] object GoalPhaseNativeClosure {
       before <- GitObjectId.parseC(change.oldBlob)
       after <- GitObjectId.parseC(change.newBlob)
     } yield saved :+ GitTreeChange(change.mode, change.mode, Some(before), Some(after), "M", path) }
+
+  /** Derive omissions only from the admitted correction and immutable entries
+    * on both sides of the original parent-to-candidate difference. */
+  private[admission] def effectiveSelectionPathsC(reviewed: Vector[GitTreeChange], scope: Vector[String],
+    admitted: Vector[Change]): Consequence[Vector[String]] = {
+    val differences = reviewed.map(change => change.path.value -> change).toMap
+    val restored = admitted.filter { edit =>
+      differences.get(edit.path).exists { original =>
+        original.newMode == edit.mode && original.newBlob.exists(_.value == edit.oldBlob) &&
+          original.oldMode == edit.mode && original.oldBlob.exists(_.value == edit.newBlob)
+      }
+    }.map(_.path).toSet
+    val remaining = scope.filterNot(restored)
+    if (remaining.nonEmpty) Consequence.success(remaining)
+    else F.invalid("selected Step index has no changes from its actual parent")
+  }
+
   private def _attempt_key(role: String, attempt: Int): String =
     role + (if (attempt == 0) "" else "-retry-" + attempt)
   private def _successor_c(from: InstanceRecord, saved: InstanceRecord, key: String, stage: String): Consequence[Unit] = for {
@@ -1072,6 +1241,15 @@ private[smworkflow] object GoalPhaseNativeClosure {
     value.admission.forall(_.assessment.candidate == value.candidate)
   private def _text(value: String): Boolean = value != null && value.trim.nonEmpty &&
     !value.exists(c => Character.isISOControl(c))
+  private def _precheck_c(actual: GitIndexCheck): Consequence[Precheck] =
+    if (actual == null || actual.findingKeys == null || actual.eofBlankLinePaths == null || actual.eofBlankLinePaths.exists(_ == null))
+      F.invalid("selected Step precheck has no complete typed finding facts")
+    else {
+      val check = Precheck(actual.findingKeys.toVector.sorted, actual.eofBlankLinePaths.toVector.map(_.value).sorted,
+        actual.onlyEofBlankLines)
+      if (_valid_precheck(check)) Consequence.success(check)
+      else F.invalid("nonclean selected check cannot retain a changed reviewed candidate")
+    }
   private def _valid_precheck(value: Precheck): Boolean = value != null && value.findings != null &&
     value.findings.distinct == value.findings && value.findings.forall(s => s != null && s.nonEmpty &&
       !s.exists(c => c == '\u0000' || c == '\r' || c == '\n')) && value.eofPaths != null &&

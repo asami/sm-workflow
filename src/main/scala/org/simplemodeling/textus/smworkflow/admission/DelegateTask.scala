@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 27, 2026
  *  version Nov. 29, 2026
- * @version Dec.  4, 2026
+ * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -29,6 +29,8 @@ private[smworkflow] object DelegateTask {
     synchronization: Option[DevelopmentDeliverySynchronization.Selection] = None)
   final case class Observation(event: String, sourceReference: ContextReference, destinationSessionId: Option[String],
     result: Option[Json], artifactSelection: Option[Json], rationale: String, commandIdentity: Option[String] = None)
+  /** Destination-reported stop. It names who acts next and accepts nothing. */
+  final case class Blocker(summary: String, nextOwner: String, requiredAction: String)
   final case class ArtifactSelection(sourceCommit: String, coordinates: Vector[String], selectionReference: ContextReference,
     activationReference: Option[ContextReference], consumerCheckReferences: Vector[ContextReference])
   final case class Delivery(destinationSessionId: Option[String] = None, observations: Vector[Observation] = Vector.empty,
@@ -41,6 +43,9 @@ private[smworkflow] object DelegateTask {
     synchronization: Option[GoalPhasePostCompletionSync.Synchronization] = None)
   private given Encoder[ContextReference] = deriveEncoder
   private given Decoder[ContextReference] = deriveDecoder
+  given Encoder[Blocker] = deriveEncoder
+  given Decoder[Blocker] = deriveDecoder
+
   final case class ExistingChanges(paths: Vector[String], authorization: ContextReference) derives io.circe.Codec.AsObject
 
   def existingChangesC(value: V.DelegateTaskExistingChanges, input: S.Input): Consequence[ExistingChanges] = {
@@ -153,10 +158,31 @@ private[smworkflow] object DelegateTask {
     } else None
   }
 
-  /** Require the declared selection at the ordinal and root the runner will
-    * consume. The CNCF program still owns admission and test execution. */
+  /** An explicitly selected inventory is a contiguous set of owned suites.
+    * Automatic intake clarification still requires exactly one possible suite.
+    */
+  private[admission] def focusedChecksC(input: S.Input): Consequence[Unit] = {
+    val focused = input.checks.filter(_.startsWith(_focused_test_prefix))
+    if (focused.isEmpty) Consequence.unit
+    else {
+      val other = input.checks.filterNot(_.startsWith(_focused_test_prefix))
+      val full = other.indexOf("test")
+      val suites = focused.flatMap(focusedTestSuite)
+      val owned = suites.forall(suite =>
+        suite.endsWith("Spec") && input.ownedPaths.contains(_scala_test_root + suite.replace('.', '/') + ".scala"))
+      if (input.kind == "code" && other.contains("compile") && full >= 0 && !other.contains("test-only") &&
+          suites.size == focused.size && owned && other.patch(full, focused, 0) == input.checks)
+        Consequence.unit
+      else invalid("scoped TestOnly differs from the approved owned spec and original full test")
+    }
+  }
+
+  /** Preserve an issued fixed selection or preflight the selected suite plan.
+    * The CNCF program still owns admission and test execution. */
   def focusedTestProgramC(plan: Json, root: String,
-    check: GoalPhaseNativeValidation.Check): Consequence[Unit] = focusedTestSuite(check.identity) match {
+    check: GoalPhaseNativeValidation.Check): Consequence[Unit] = if (check.testOnlySuites.nonEmpty)
+    WorkflowManagedProcessExecution.preflightBoundedSbtC(plan, root, check)
+  else focusedTestSuite(check.identity) match {
     case None => Consequence.unit
     case Some(suite) =>
       val workspace = check.workspaceIdentity
@@ -205,10 +231,38 @@ private[smworkflow] object DelegateTask {
       v.reviewRequired, v.kind, v.scalaLint, v.repairLimit, Some(S.Task(v.sourceKind, v.dependencies)), delegation = Some(contract),
       submissionConditions = Some(v.submissionConditions.toVector), workClassification = classification)
     _ <- S.inputC(value)
-    _ <- if (!value.checks.exists(_.startsWith(_focused_test_prefix)) ||
-        approvedFocusedChecks(value.copy(checks = value.checks.filterNot(_.startsWith(_focused_test_prefix)))).contains(value.checks))
-      Consequence.unit else invalid("scoped TestOnly differs from the approved owned spec and original full test")
+    _ <- focusedChecksC(value)
   } yield value
+
+  /** Check the adopted publication while preparation can still refuse without
+    * a Session or importer. A private plugin publisher is bound to its actual
+    * Session after Start, so its scoped program is not required here. */
+  /** Check a destination's selected publication before its request is handed over.
+    * The host plan is read only when the request selects a publication target.
+    */
+  private[admission] def preparePublicationC(input: V.DelegateTaskInput, publication: Option[LocalPublicationRuntime.Policy],
+    root: String)(planC: => Consequence[Json]): Consequence[Unit] =
+    if (input.delegation.role != "destination" || input.delegation.publicationTarget.isEmpty) Consequence.unit
+    else for {
+      adopted <- inputC(input)
+      plan <- planC
+      _ <- publicationBindingC(adopted, publication, plan, root)
+    } yield ()
+
+  def publicationBindingC(input: S.Input, publication: Option[LocalPublicationRuntime.Policy], plan: Json,
+    root: String): Consequence[Unit] = input.delegation.filter(_.role == "destination")
+    .flatMap(contract => contract.publicationTarget.map(contract -> _)) match {
+    case None => Consequence.unit
+    case Some((contract, identity)) =>
+      val subject = s"DelegateTask destination publication target '$identity' for Component '${contract.componentIdentity}'"
+      publication.filter(LocalPublicationRuntime.validateC(_).isSuccess).flatMap(_.targets.find(target =>
+        target.identity == identity && target.component == contract.componentIdentity &&
+          target.workspace == "sm-workflow-repository")) match {
+        case None => Consequence.configurationInvalid(subject + " is not installed for workspace sm-workflow-repository")
+        case Some(target) if target.privatePlugin.nonEmpty => Consequence.unit
+        case Some(target) => WorkflowManagedProcessExecution.preflightPublishLocalC(plan, root, target.workspace, subject)
+      }
+  }
 
   def requester(input: S.Input): Boolean = input != null && input.delegation != null &&
     input.delegation.exists(c => valid(c) && c.role == "requester")
@@ -270,8 +324,10 @@ private[smworkflow] object DelegateTask {
       } else Consequence.success(required)
     }
   }
-  def selectedChecksValid(input: S.Input, selected: Vector[GoalPhaseNativeValidation.Check]): Boolean =
-    selected.filter(c => input.checks.contains(c.identity)).map(_.identity) == input.checks &&
+  def selectedChecksValid(input: S.Input, selected: Vector[GoalPhaseNativeValidation.Check]): Boolean = {
+    // Selection adds at most one check of each SBT kind to the requested checks.
+    val added = selected.filterNot(c => input.checks.contains(c.identity)).flatMap(_.sbtKind)
+    added.distinct.size == added.size && selected.filter(c => input.checks.contains(c.identity)).map(_.identity) == input.checks &&
       selected.filterNot(c => input.checks.contains(c.identity)).forall(c =>
         !selected.exists(e => input.checks.contains(e.identity) && e.sbtKind.nonEmpty && e.sbtKind == c.sbtKind) &&
           ((input.scalaLint == "required" && c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) ||
@@ -279,6 +335,7 @@ private[smworkflow] object DelegateTask {
       selected.filterNot(c => input.checks.contains(c.identity)).map(_.identity).distinct.size == selected.count(c => !input.checks.contains(c.identity)) &&
       (input.scalaLint != "required" || selected.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))) &&
       selected.map(_.identity).distinct.size == selected.size
+  }
   def checksC(input: S.Input, selected: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] = {
     val contract = input.delegation.get
     val kinds = selected.flatMap(_.sbtKind).toSet
@@ -423,9 +480,30 @@ private[smworkflow] object DelegateTask {
       Consequence.unit else invalid("returned condition timing differs from the original explicit request")
     _ <- deliveryEffectsC(state)
     _ <- if (state.conditionReport.map(_.identity) == state.input.conditions && state.conditionReport.forall(_.satisfied) &&
-      state.unresolvedQuestions.isEmpty && state.findings.isEmpty) Consequence.unit
+      state.unresolvedQuestions.isEmpty && state.findings.forall(_settled_check_finding(state, _))) Consequence.unit
       else invalid("returned result lacks accepted conditions or retains unresolved questions or findings")
   } yield state
+
+  /** A result retained at ReturnReady before findings were cleared may still
+    * carry the failure text of a repaired check. The check itself has passed by
+    * delivery, as deliveryEffectsC requires. A finding from a Review or another
+    * source stays unresolved. */
+  private def _settled_check_finding(state: S.State, finding: String): Boolean = state.priorReview.isEmpty &&
+    state.selected.exists(check => finding.startsWith("check:" + check.identity + ":"))
+
+  val blockerReceived = "blocker-received"
+  private val _human_owner = "Human"
+
+  /** The next owner is one of the two retained owners or the responsible Human. */
+  def blockerC(contract: Contract, report: Json): Consequence[Blocker] = for {
+    value <- report.as[Blocker].fold(e => invalid(e.message), Consequence.success)
+    _ <- if (value.asJson == report && exact(value.summary) && exact(value.requiredAction) &&
+      Vector(contract.requesterIdentity, contract.destinationIdentity, _human_owner).contains(value.nextOwner)) Consequence.unit
+      else invalid("blocker requires its exact summary, required action and a next owner retained by this request")
+  } yield value
+
+  private def _blocker_message(value: Blocker): String =
+    s"Destination reported a blocker: ${value.summary}; next owner: ${value.nextOwner}; required action: ${value.requiredAction}"
 
   /** The retained reference identifies a correction; it does not authenticate
     * another runtime's storage. The caller/effect boundary owns attribution. */
@@ -450,7 +528,9 @@ private[smworkflow] object DelegateTask {
       observation.artifactSelection != null && observation.artifactSelection.forall(_.asObject.exists(_.nonEmpty))) Consequence.unit
       else invalid("observation requires actual source, exact Session and rationale")
     d = state.delivery.getOrElse(Delivery())
-    prior = d.observations.find(_.event == observation.event)
+    // Each distinct blocker report is one observation; every other event happens once.
+    prior = d.observations.find(value => value.event == observation.event &&
+      (observation.event != blockerReceived || value.sourceReference == observation.sourceReference))
     next <- prior match {
       case Some(value) if value == observation => Consequence.success(state)
       case Some(_) => invalid("retained transport/adoption observation is immutable")
@@ -480,6 +560,12 @@ private[smworkflow] object DelegateTask {
             else invalid("returned producer Session differs from the observed dispatch")
         } yield state.copy(stage = "ResultReceived", delivery = Some(d.copy(returned = observation.result,
           observations = d.observations :+ observation)), message = "Attributable producer result attached; requester integration/adoption remains distinct")
+        case `blockerReceived` if c.role == "requester" && state.stage == "AwaitResult" &&
+            observation.destinationSessionId == d.destinationSessionId && observation.result.nonEmpty &&
+            observation.artifactSelection.isEmpty && observation.commandIdentity.isEmpty &&
+            !d.observations.exists(_.event == "defer") => for {
+          blocker <- blockerC(c, observation.result.get)
+        } yield state.copy(delivery = Some(d.copy(observations = d.observations :+ observation)), message = _blocker_message(blocker))
         case "return-observed" if c.role == "destination" && state.stage == "ReturnReady" &&
             observation.result.isEmpty && observation.artifactSelection.isEmpty =>
           Consequence.success(state.copy(stage = "Returned", delivery = Some(d.copy(observations = d.observations :+ observation)),

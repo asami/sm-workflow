@@ -21,7 +21,7 @@ Help navigation and runtime routes still require verification.
 
 The component name is `org.simplemodeling.textus.SmWorkflow`, JVM package
 `org.simplemodeling.textus.smworkflow`, artifact `textus-sm-workflow`, and version
-`0.1.2-SNAPSHOT`. Component discovery and operation dispatch
+`1.0.1-SNAPSHOT`. Component discovery and operation dispatch
 belong to the CNCF launcher; this project does not provide a second workflow CLI.
 
 ## Runtime availability
@@ -79,6 +79,12 @@ The normal GoalPhaseService also publishes `describeGoalPhaseFailedPhaseRepair`
 and `adoptGoalPhaseFailedPhaseRepair` for a separately evidenced corrective Plan
 after one known failed whole-Phase check. Their choices are `AdoptRepairPlan`
 and `Defer`; a later ordinary Advance issues the corrective Step.
+
+StandaloneFixService also publishes `startReviewedCommit` and `startDirectCommit`
+for changes that already exist in the repository. The first commits only the tree
+that an independent review accepted. The second commits with the supplied message
+and without AI review. Both keep unrelated work and never push. The host setting
+`sm-workflow.commit.review=required` refuses the direct start.
 
 Start requires a configured host's independently admitted user selection; JSON
 input does not prove consent. A WorkOrder identifies the semantic request,
@@ -347,6 +353,30 @@ exact attributable Human selection with
 target. A correction retires the pending issue through managed supersession;
 ordinary Advance issues the successor. It retains the original condition timing,
 source references, history and successful evidence and performs no work itself.
+
+## Start from a specification, an Issue, a review or an approved proposal
+
+`GoalTaskInput` and `StandaloneFixInput` accept `requirementAdoption`. It names the
+sources of each adopted condition. An investigation proposal also needs a separate
+approval with its approved paths and conditions. A request without that approval,
+or outside it, is refused before a Session exists. Later changes of a source
+document do not change the request. See
+[Requirement sources and approved proposals](../../../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+
+## Use ordered work units and related repositories in a GoalTask
+
+Set the optional `composition` of `GoalTaskInput` when one Task needs several
+dependent work units. Each unit has its own objective, paths, conditions and
+dependencies. The runtime issues one unit at a time and runs every selected check
+before the next unit. The Task keeps one Session, one repair count, one independent
+review and one local commit.
+
+`composition.relatedRepositories` names deliveries that DelegateTask Sessions own
+in other repositories. Call `GoalTaskService.describeGoalTaskRelatedDelivery` with
+the Task `sessionId` and the known delivery Sessions. The report lists every
+repository with its own outcome and commit. `partial` means that some repositories
+are not finished. The operation changes nothing. See
+[Ordered work units and related repositories](../../../../docs/spec/goal-task-runtime.md#ordered-work-units-and-related-repositories).
 
 ## Continue a GoalTask repair-trend stop
 

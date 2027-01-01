@@ -81,6 +81,76 @@ private[admission] object NativePreparationFixture {
     RepositorySyncNativeMergeReview.resultCodec.typeIdentity, RepositorySyncNativeMergeReviewContinuation.completionOperation)
 }
 
+/** The focused offer proof is included in ADMISSION without changing the
+  * broader preparation suite's existing Local declaration. */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
+final class SelectedRepairHumanPreparationAdmissionSpec extends AnyWordSpec with Matchers
+    with NativePreparationManagedFixture {
+  import NativePreparationFixture.*
+  import GoalPhaseStrategicTaskDesign.*
+  import io.circe.syntax.*
+  private val fixture = NativeHumanEvidenceFixture
+
+  "Selected repair Human evidence" should {
+    "preserve the original type of opaque provider evidence" in {
+      val raw = Json.obj("source" -> Json.obj("selectedRepairOffer" -> Json.obj(
+        "attempt" -> Json.obj("outcome" -> Json.obj("evidence" -> Json.obj(
+          "metadata" -> Json.fromString("{\"ai.usage.total_tokens\":\"150\"}"),
+          "observation" -> Json.fromString("not an object")))))))
+      val wire = org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionQuestionWire
+        .normalize(raw, Purpose.GoalHuman)
+      val evidence = wire.hcursor.downField("source").downField("selectedRepairOffer").downField("attempt")
+        .downField("outcome").downField("evidence")
+      evidence.get[String]("metadata").toOption shouldBe Some("{\"ai.usage.total_tokens\":\"150\"}")
+      evidence.get[String]("observation").toOption shouldBe Some("not an object")
+    }
+    "bind the exact offer and answer rather than a generic continuation" in withCore { call =>
+      val work = fixture.work.copy(kind = "ReviewStep", candidate = Some(fixture.snapshot), checksReceipt = Some("focused"),
+        selectedPlan = fixture.plan.copy(repairLimit = 4))
+      val progress = GoalPhaseRepairProgress.Snapshot(3, 3, 4)
+      val binding = AdvisoryBinding(Candidate(fixture.snapshot.head, fixture.snapshot.tree), "plan", "1",
+        AdvisoryOpportunity("GoalPhaseWorkflow", "instance", "2", "original-trigger"), Vector("issue-1"),
+        Vector("requesting-result", "focused"), Vector("original finding"), Vector("focused"),
+        Vector("one.scala"), Vector.empty, Vector("old"), Vector("earlier action"),
+        Some(AdvisoryProgressBaseline("requesting-result", Vector("issue-1"), "focused", Vector("focused"))))
+      val proposal = AdvisoryProposal(binding, "new", "Change the owner boundary", "Repair the issue", "Incorrect boundary",
+        "Earlier action failed", binding.findings, binding.evidenceReferences, binding.originalEvidence,
+        binding.mandatoryChecks, binding.allowedPaths, Vector.empty, Vector.empty,
+        AdvisoryProgress("focused", "open-review-findings", 1, 0, "decrease", true, "requesting-result"),
+        AdvisoryPresentation("原因を確認", "方針を選択", "影響を確認", "不確実性", "次に検証"))
+      val intent = AdvisoryIntent(participant, "3", "requesting-result", binding, "digest", "attempt", "continuation",
+        "input", "prompt", "schema", 8192, 2048, 10000)
+      val attempt = AdvisoryAttempt(intent, Some(AdvisoryOutcome("completed", Some(proposal), Some(Json.obj("receipt" -> Json.True)))))
+      val offer = GoalPhaseOrderedHumanDecision.SelectedRepairOffer(attempt, participant, "step", "original stop",
+        "requesting-result", "1", 4, progress)
+      val input = fixture.goalInput.copy(work = work, repairProgress = Some(progress), selectedRepairOffer = Some(offer))
+      val original = fixture.goalQuestion.current.asInstanceOf[WorkflowContinuation.Decision[GoalPhaseOrderedHumanDecision.Input]]
+      def question(value: GoalPhaseOrderedHumanDecision.Input) = fixture.goalQuestion.copy(current = original.copy(
+        request = original.request.copy(input = Some(TypedValue(GoalPhaseOrderedHumanDecision.inputCodec.typeIdentity, value))),
+        presentation = MinimalPresentation("Exact offer", Json.obj("choices" -> Json.arr(Vector(
+          "AuthorizeSelectedRepair", "ContinueRepairs", "Defer", "Cancel").map(Json.fromString)*)).noSpaces)))
+      val actual = question(input)
+      val answer = V.GoalPhaseOrderedDecisionAnswer("AuthorizeSelectedRepair", "Approve this exact proposed repair")
+      val context = take(NativeHumanDecisionContext.goalC(call.core, actual))
+      val prepared = take(Preparation.goalC(context, answer, reference, execution, participant, issuer, now))
+      val submitted = fixture.goalAnswer.copy(result = TypedValue(GoalPhaseOrderedHumanDecision.answerCodec.typeIdentity,
+        GoalPhaseOrderedHumanDecision.Answer(answer.choice, answer.rationale)))
+      val expected = take(ThreeWorkflowExternalEvidencePorts.goalHumanBindingC(context.componentInstance, actual, submitted, participant))
+      observe(evidence(prepared), Purpose.GoalHuman, expected).isSuccess shouldBe true
+      val changed = question(input.copy(selectedRepairOffer = Some(offer.copy(originalStop = "different stop"))))
+      val crossed = take(ThreeWorkflowExternalEvidencePorts.goalHumanBindingC(context.componentInstance, changed, submitted, participant))
+      observe(evidence(prepared), Purpose.GoalHuman, crossed).isSuccess shouldBe false
+      val generic = take(Preparation.goalC(context, answer.copy(choice = "ResumeAssignedWork"),
+        reference, execution, participant, issuer, now))
+      observe(evidence(generic), Purpose.GoalHuman, expected).isSuccess shouldBe false
+      val noOffer = take(NativeHumanDecisionContext.goalC(call.core, fixture.goalQuestion))
+      Preparation.goalC(noOffer, answer, reference, execution, participant, issuer, now).isSuccess shouldBe false
+      Consequence.unit
+    }
+  }
+}
+
 private[admission] trait NativePreparationManagedFixture extends ThreeWorkflowManagedRepositoryFixture {
   protected def withCore(body: Setup => Consequence[Unit]): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/human-preparation").toAbsolutePath)
@@ -92,7 +162,8 @@ private[admission] trait NativePreparationManagedFixture extends ThreeWorkflowMa
 /** Issued fixture questions and explicit fixture answers exercise passive preparation.
   * @since   Oct. 14, 2026
   *  version Oct. 26, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -717,7 +788,8 @@ final class NativeHumanDecisionPreparationSpec extends AnyWordSpec with Matchers
         val split = take(NativeHumanDecisionContext.splitC(call.core, _split.scopeQuestion))
         val ordinarychoices = GoalPhaseOrderedHumanDecision.choices.filterNot(Set(
           "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements",
-          GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice))
+          GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice,
+          GoalPhaseOrderedHumanDecision.authorizeSelectedRepairChoice))
         When("public preparation consumes each selected answer while unused annotations vary")
         val goals = ordinarychoices.map(choice => evidence(take(Preparation.goalC(goal,
           goalAnswer.copy(choice = choice, rationale = null), reference, execution, participant, issuer, now))))

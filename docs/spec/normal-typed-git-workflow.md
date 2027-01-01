@@ -72,11 +72,11 @@ status/unmerged classification, index/blob metadata and binary diff facts.
 The primary retains shallow/replacement/common-ancestor policy, full text budgets,
 path ownership and workflow judgment without parsing Git stdout again.
 
-| Semantic selector | Ordinal bounds | Typed operation | Host-fixed data |
+| Semantic selector | Ordinal bounds | Typed operation | Selection data |
 | --- | --- | --- | --- |
 | `conflict-N` | 1..128 | StageSelected | Conflict path |
 | `goal-path-N` | 1..256 | StageSelectedAll | Goal candidate path |
-| `goal-step-N` | 1..64 | CommitSelected, CheckSelectedIndex, SelectedIndexChanges | Exact selected Step paths; commit additionally fixes message and identity |
+| `goal-step-N` | 1..65 | CommitSelected, CheckSelectedIndex, SelectedIndexChanges | The standard workflow supplies the accepted candidate's literal paths and the approved commit message. The host supplies workspace, authority and commit identity. |
 
 The unused old immediate Merge, IsAncestor and IndexEntries definitions are
 retired. PendingMerge followed by CommitPending supplies the existing merge path.
@@ -254,22 +254,32 @@ not close P6-EX02 or Phase 6.1 or replace historical results.
 
 ## Selected Goal closure and known-no-commit continuation
 
-Every host declaration for `commit-selected`, `check-selected-index` and
-`selected-index-changes` requires its own explicit `selectedPaths` JSON array:
-1..256 unique valid Git paths fixed by the host for the exact `goal-step-N`.
-All three declarations for a Step bind the same vector. There is no implicit
-fallback to candidate paths or the whole index. Update obsolete declarations
-before using this contract. Selected reads need their own grants and no commit
-identity; commit retains its independent identity and grant. Closure also needs
-fixed `blob-content` and `tree-changes` read declarations. The fixture's finite
-argument count is 512 to accommodate 256 fixed paths and their fixed prefix;
-this changes no other production limit.
+In the standard runtime, the admitted Plan establishes path ownership.
+Step closure derives the exact changed filenames from the actual commit
+parent's tree and the accepted Step tree. Phase release uses its current
+parent and the accepted Phase tree, so files already committed during the Phase
+do not have to be selected again. The shared preparation canonicalizes and
+sorts literal repository paths, includes both rename endpoints and rejects
+more than 256 distinct paths before a commit effect. An empty delta has no
+commit effect. A Plan revision changes the scope of fresh preparation.
 
-For each target/selection, CNCF bootstrap rejects differing vectors among the
-present `check-selected-index`, `selected-index-changes` and `commit-selected`
-declarations. A partial kind set remains valid. Actual typed results expose the
-host-selected `selectedPaths`; consumers do not inspect configuration or argv to
-reconstruct that metadata.
+The same paths and selection ID go to `CheckSelectedIndex`,
+`SelectedIndexChanges`, and `CommitSelected`. CNCF admits these as narrowing
+of `CheckPendingIndex`, `PendingDiff`, and `CreateCheckpoint`, respectively.
+The caller passes the approved message only to the commit. The host retains
+the workspace, branch, permissions, commit identity and process limits.
+Plan admission checks newly affected paths and operations before saving the
+Plan. A standard invocation with insufficient grants reports the missing
+operation and scope. It does not retry with a fixed or whole-index selection.
+
+Explicitly composed legacy hosts may still provide fixed selected programs.
+For each target and selection, CNCF rejects differing vectors among the fixed
+`check-selected-index`, `selected-index-changes`, and `commit-selected`
+declarations that are present. A historical fixed definition does not grant
+dynamic selection. The actual typed receipts supply `selectedPaths` in both
+routes. Closure also needs `blob-content` and `tree-changes` reads for its
+existing applicability checks. All configured argument and output limits
+remain in effect.
 
 Selected Step closure saves each new actual commit execution result before its
 executed acknowledgement and before unsuccessful `valueC` projection. Separate
@@ -298,7 +308,7 @@ match the original parent. Current-Step changes must be staged and merged with
 no selected unstaged or untracked data. Unrelated staged or unstaged work can
 remain. Native closure neither stages nor resets nor unstages unrelated paths,
 and compares selected content rather than requiring a globally empty index.
-Commit uses ordinary CNCF typed `CommitSelected` with its host-fixed selection.
+Commit uses ordinary CNCF typed `CommitSelected` with the prepared selection.
 
 The owner saves actual `CheckSelectedIndex` facts before commit intent. A
 nonclean check with unchanged selected reviewed content is a terminal
@@ -309,19 +319,28 @@ lookup. A clean precheck without its intent, a retained intent without completio
 or any unknown effect remains Wait and grants no replay. Missing success or a
 generic exit code never establishes known-no-commit. There is no same-call retry.
 
-Only an earlier admitted actual EOF-only failure can permit a difference from
-the reviewed candidate. The owner requires every native change to be `M` on
+An earlier admitted check can permit two differences from the reviewed
+candidate. The first is removal of trailing spaces and tabs from the exact lines
+that the check reported in an owned path. Every other byte of the file stays the
+same, and a blank line left at the end is removed. Automatic correction applies
+this removal and commits in the same Advance; see
+[Commit completion and recovery](commit-completion-and-recovery.md). The same
+removal made by hand and staged is admitted by the next ordinary Advance.
+
+The second is removal of extra blank last lines. Only an earlier actual failure
+that reported them can permit it: an EOF-only check, or a check that reported
+them beside trailing whitespace. The owner requires every native change to be `M` on
 an owned path reported by that earlier check, with distinct present old/new
 blob IDs and unchanged regular mode `100644` or `100755`. Complete typed UTF8
 blob bytes without NUL must prove removal solely of extra terminal LF bytes:
 the original ends in at least two LF bytes, and the nonempty result retains all
-other bytes followed by exactly one LF. No trailing-space, CR, semantic, rename,
+other bytes followed by exactly one LF. No unreported trailing-space, CR, semantic, rename,
 delete, type or mode change qualifies. Other changes require the ordinary
 affected validation/review route.
 
 After commit, native identity, exact original single parent and observed HEAD
-tree must agree. No owned dirty path may remain, while unrelated work can
-remain. Actual typed `TreeChanges` from reviewed candidate to committed tree
+tree must agree. The committed paths must have no unadmitted residual changes.
+Unrelated stage and worktree changes can remain. Actual typed `TreeChanges` from reviewed candidate to committed tree
 must match exactly the admitted canonical path/mode/blob vector; ordinary
 closure requires that vector to be empty and the original reviewed tree.
 Reconstruction re-observes immutable typed blobs and tree changes and admits
@@ -344,15 +363,19 @@ plus aggregate validation and Phase review, retain their existing obligations.
 ## Complete selection and bounded partial completion
 
 Before a new ordinary Step commit intent and again at its effect boundary, the
-owner retains the actual `CheckSelectedIndex` result and its typed
-`GitExecutionResult.selectedPaths`. Full `PendingPaths(originalParent)` and the
-full candidate-to-index tree comparison prove that all required accepted paths
-are covered by that exact or directory selection and still within Step
-ownership. CNCF's no-renames pending delta includes both old and new names;
-dirty rename facts must also retain both names. Incomplete selection fails
-preparation without committing or consuming a semantic repair. The host keeps
-its fixed matching check/change/commit declarations; there is no whole-index
-fallback or configuration/argv reconstruction.
+owner verifies the parent, selected index contents and actual reported scope.
+The standard route compares the index against the accepted candidate on the
+literal selected paths, while unselected staged paths stay in the index. The
+explicitly composed fixed route still checks full required coverage within its
+registered selection, which can contain directories. Incomplete selection
+fails preparation without committing or consuming a semantic repair. Where
+completion records are configured, preparation of their exact projections
+still requires the accepted index under the completion record contract.
+
+The standard bounded-work commit uses its retained candidate and admitted
+request scope under the same typed preparation. Validation-only Standalone Fix
+has no commit effect. Explicit existing-change selections and RepositorySync
+purpose and merge commits retain their own candidate and installation checks.
 
 The sole two-commit exception is the explicitly described and independently
 Human-bound `CompletePartialCommit` contract in

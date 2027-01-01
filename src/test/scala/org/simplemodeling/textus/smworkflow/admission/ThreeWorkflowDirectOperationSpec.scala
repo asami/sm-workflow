@@ -721,6 +721,7 @@ final class ThreeWorkflowDirectOperationSpec extends AnyWordSpec with ThreeWorkf
           "GoalPhaseService.describeGoalPhaseClosureRecovery", "GoalPhaseService.recoverGoalPhaseClosure",
           "GoalPhaseService.describeGoalPhaseSourceHistoryRecovery", "GoalPhaseService.recoverGoalPhaseSourceHistory",
           "GoalPhaseService.describeGoalPhaseSourceHistoryNormalization", "GoalPhaseService.adoptGoalPhaseSourceHistoryNormalization",
+          "GoalPhaseService.describeGoalPhaseProtectedHistoryReview", "GoalPhaseService.adoptGoalPhaseProtectedHistoryReview",
           "GoalPhaseService.describeGoalPhaseCandidateRecovery", "GoalPhaseService.recoverGoalPhaseCandidate",
           "GoalPhaseService.describeGoalPhaseWholePhaseCandidateRecovery", "GoalPhaseService.recoverGoalPhaseWholePhaseCandidate",
           "GoalPhaseService.describeGoalPhaseCandidateObservationContinuation", "GoalPhaseService.continueGoalPhaseCandidateObservation",

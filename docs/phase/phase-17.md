@@ -1,10 +1,15 @@
 # Phase 17: Task, Standalone Fix and RepositorySync Readiness
 
-Status: in progress, acceptance pending
+Status: closed on 2026-12-24 at `99772926`, with unconfirmed cases carried to Phase 22.
+The whole-Phase check passed (3,647 tests, 0 failures) and the independent review
+accepted the result. The user removed the carried conditions from the required
+acceptance of this Phase. [P22-24](phase-22.md#p22-24--heavy-specification-qualification)
+to [P22-27](phase-22.md#p22-27--p17-07-requirements-planned-separately) own them.
+They remain unconfirmed.
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-After formal Phase 17 completion, run [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Next: [Phase 37](phase-37.md) → [Phase 36](phase-36.md) → [Phase 23](phase-23.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -32,15 +37,25 @@ RepositorySync, including validation and recovery after external synchronization
 An observed functional gap that prevents intended operation, including in
 `sm-delegate-task`, is Phase 17 work to implement and validate, not a Phase 22
 transfer. Only outstanding live confirmation without a known functional gap
-belongs to operational stabilization. Use representative development scenarios and tune the
+belongs to operational stabilization, with three exceptions that the user decided
+on 2026-12-24. The heavy specification runs of P17-06 moved to
+[P22-24](phase-22.md#p22-24--heavy-specification-qualification) and stay
+recorded as not passed. The missing evidence of P17-07 moved to
+[P22-25](phase-22.md#p22-25--carried-p17-07-qualification) and stays
+recorded as not supplied. The unconfirmed cases of P17-06, 12, 13, 16 and 18
+moved to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases) and stay recorded as
+unconfirmed. The exceptions cover nothing else. Phase 17 does not wait for these
+items; it still needs its own whole-Phase test and independent review. Use
+representative development scenarios and tune the
 caller and runtime behavior from observed results. Demonstrate release
 readiness in a controlled installed environment; real ongoing project work or
 a particular live destination is not a completion gate.
 
 ### Reusing verification across workflows
 
-Apply this policy from P17-16 onward. P17-14, P17-15 and P17-07 are
-complete. Use their evidence without reopening those Steps.
+Apply this policy from P17-16 onward. P17-14 and P17-15 are complete. Use
+their evidence without reopening those Steps. P17-07 is committed with
+[carried evidence](#carried-p17-07-evidence); reuse only what it recorded.
 Qualify each shared behavior once through a representative implementation.
 For each consuming entry point, use one installed scenario to show that
 the caller passes its actual inputs and settings to that implementation,
@@ -447,6 +462,100 @@ Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,
 integrated Task review and ordinary commit were allocated to 6.7 and must not be
 rebuilt or held back for this Phase.
+
+## Evidence and open conditions
+
+This table reconciles the checklist with the retained records and names what
+they do not show. Specification
+names refer to `src/test/scala`. A *packaged trace* starts the candidate
+package through the installed `cncf` launcher in an isolated Home. It does
+not replace the `sm-workflow` command installed on the development machine.
+Except in the P17-07 records, which include a real Claude Code CLI run,
+all providers were controlled. No real project or real two-repository
+delivery was used outside the records of P17-07, 14 and 15.
+
+The NativePhase17EntryPointsCliSpec traces in this table are observations on
+the earlier tree `b155e71f`. All 4 cases passed there, in a run that reached
+its time limit and was not accepted. They are not confirmed on the committed
+candidate of P17-06. The accepted Steps keep their completion at the named
+commits.
+
+| Item | Commit | Shared evidence | Packaged trace | Not shown |
+| --- | --- | --- | --- | --- |
+| P17-07 | `2fdfb544` | Committed with five open review issues (issue-10, 13, 14, 22 and 23), moved to [P22-25](phase-22.md#p22-25--carried-p17-07-qualification) | As recorded by that Step | See [carried P17-07 evidence](#carried-p17-07-evidence) |
+| P17-14, 15 | `a3aab891`, `9b985280` | Completed before this table; their records are reused, not repeated | As recorded by those Steps | — |
+| P17-01 | `a7840073` | RequirementAdoptionSpec, RequirementAdoptionWorkflowSpec | NativePhase17EntryPointsCliSpec: Task from a specification and an Issue | The FIX caller case checks only the response message, not the issued context |
+| P17-04 | `a7840073` | RequirementAdoptionSpec, RequirementAdoptionWorkflowSpec, BoundedWorkCompilerRepairOperationSpec | None with an approved proposal; it uses the adoption path of P17-01 | A packaged request from an approved investigation proposal; the live producer is owned by Phase 14 |
+| P17-02, 10 | `75731257` | StandaloneFixWorkflowSpec, CommitExistingWorkflowSpec | NativePhase17EntryPointsCliSpec: direct commit beside unrelated changes | By reading only: the second policy check before the commit, an unconfirmed Git process and a rename that changes only letter case |
+| P17-03, 05 | `f6463d79` | TaskCompositionSpec, GoalTaskCompositionWorkflowSpec, BoundedWorkCompilerRepairOperationSpec | NativePhase17EntryPointsCliSpec: two dependent units, one review and one commit; the related delivery stays `not-observed` | An exhausted repair limit across units; interruption inside a later unit; the public Advance that combines a supplemental check with two different workers |
+| P17-08 | `bbfa711c` | DelegateTaskWorkflowSpec, DelegateTaskRequesterRoutingSpec, DelegateTaskScopeCorrectionSpec, DelegateTaskBlockerSpec; launch recovery in Phase610InstalledProfilesSpec | NativeDelegateTaskTwoChatCliSpec, NativeDelegateTaskDeliveryCliSpec | The publication check during preparation has a specification only, see [corrected functional gaps](#corrected-functional-gaps); real projects, owned by P22-14 |
+| P17-09 | `75731257` | CommitExistingWorkflowSpec, GoalPhaseNativeReviewRoutingSpec | NativePhase17EntryPointsCliSpec: reviewed commit | The points of P17-02, 10. Also by reading only: an empty new file in the reviewed route and the refusal of repair renewal for a commit request. The archived outcome `failed` has a case only for a review rejected through a provider |
+| P17-11 | `91507f86` | BoundedWorkCompilerRepairOperationSpec, P34BoundedRepairNativeSpec | NativePhase17EntryPointsCliSpec: compiler failure in a standalone FIX, repaired by the caller | Packaged local, OpenAI and no-route paths; these ran in process with controlled replies |
+| P17-12 | `91507f86` | The P17-11 suites | None | Size refusal with a compiler-cause packet; observed usage and timing. Moved to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases) |
+| P17-13 | `91507f86` | The P17-11 suites, RepositorySyncNativeMergeRepairContinuationSpec, DeterministicRepairSpec | NativePhase17EntryPointsCliSpec: standalone FIX and Task | An accepted run of DeterministicRepairSpec: its last report, on tree `b155e71f`, has 8 failures in 43 cases, and its rerun moved to [P22-24](phase-22.md#p22-24--heavy-specification-qualification). A packaged compiler failure through `sm-review-fix`, `sm-delegate-task`, `sm-goal-phase` and `sm-repository-sync`, moved to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases). The two packaged DeterministicRepairSpec cases that apply a Scalafix correction and restore the file are reported as ignored unless `SM_WORKFLOW_SPEC_FORMATTER_PROGRAMS` names a registered build-target discovery. Syntax recovery, unchanged formatting retries and identical validated and reviewed bytes rely on Phase 34 results |
+| P17-16 | `4c5878b6`, a merge that contains the change `9caf7b52`; boundary cases added by P17-06 | WorkflowSbtOutputBoundarySpec, WorkflowSbtCaptureSpec, BoundedWorkDurableSbtOperationSpec, RepositorySyncDurableSbtOperationSpec, GoalPhaseDurableSbtCompletionOperationSpec, GoalPhaseDurableSbtFailureOperationSpec. The recovery cases passed in the retained validation of `4c5878b6`; WorkflowSbtCompletion.scala has changed since then | Not required by the open condition | An accepted run of the size, exact-limit and damaged-record cases in WorkflowSbtOutputBoundarySpec, moved to [P22-24](phase-22.md#p22-24--heavy-specification-qualification); one connected case for clean-up, range read, failed-test selection and review, moved to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases) |
+| P17-17 | `a31075e1` | RepositorySyncReviewInputContinuationSpec, WorkflowValidationInitializationSpec, RepositorySyncPostReviewValidationSpec; `scripts/tests/test_live_ai_profile.py` | NativeRepositoryReviewInputContinuationCliSpec | Packaged runs of a failing test, zero tests, duplicate registration, an interruption and a changed candidate; these have specifications only. By reading only: the refusal of a crossed or missing SBT intent |
+| P17-18 | `2f94d09e` | RepositorySyncExternalReconciliationSpec, RepositorySyncExternalReconciliationOperationSpec, RepositorySyncExternalReconciliationCheckSpec, RepositorySyncRequiredLintContinuationSpec | None | One packaged trace, moved to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases). The rule for a Session whose own push is uncertain was checked by reading and by its lifecycle case, not by a full run |
+
+The review of P17-06 selected eight suites as its test-only check:
+WorkflowSbtCompletionSpec, IncrementalSbtFailureDiagnosisSpec,
+RepositorySyncRequiredLintContinuationSpec,
+RepositorySyncNativeMergeRepairContinuationSpec,
+GoalPhaseDurableSbtAdmissionRecoveryOperationSpec,
+WorkflowSbtOutputBoundarySpec, NativePhase17EntryPointsCliSpec and
+DeterministicRepairSpec. The run on tree `148d6163` was interrupted and has
+no accepted result. On 2026-12-24 the user moved these heavy runs to
+[P22-24](phase-22.md#p22-24--heavy-specification-qualification) and closed
+the check as deferred. It is not passing evidence for this Phase. That
+decision covers only these runs. Two outdated specifications were assigned to
+P22-24 with them because they belong to the same work. The recovery cases
+accepted on `4c5878b6` remain evidence for that commit.
+
+The packaged traces
+call component operations directly. For the new routes, a run through the
+installed skills, the installed `sm-workflow` command and MCP is unconfirmed.
+On 2026-12-24 the user moved that run and the unconfirmed cases of P17-12, 13,
+16 and 18 to [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases). The items stay
+unchecked, because the move is not passing evidence.
+
+### Corrected functional gaps
+
+These gaps were found by reading the code. On 2026-12-24 the user decided that
+they are corrected in this Phase. The whole-Phase repair corrects them, and its
+specifications cover each one. No packaged run covers them.
+
+- P17-08: a host with fixed configuration now also checks the publication
+  target, program, grant and workspace access before a delegate dispatch
+  (DelegateTaskBlockerSpec).
+- P17-16: the explicit DelegateTask recovery of a managed check no longer needs
+  the `textus.subsystem.process-execution.plan` setting. Recovery of a captured
+  artifact still needs it (DelegateTaskValidationRecoveryOperationSpec).
+- P17-16: a repair worker's request for the saved lines of a failed check reads
+  them from the managed record (IncrementalSbtDiagnosisInformationSpec,
+  WorkflowSbtOutputBoundarySpec).
+- P17-16: recognized errors are extracted from a failed check that prints up to
+  16 MiB, the packaged output limit of one check. The earlier limit was 1 MiB
+  (WorkflowSbtOutputBoundarySpec, which runs with the whole-Phase test).
+
+### Carried P17-07 evidence
+
+P17-07 was committed under a recorded operator decision that carried its
+missing evidence to the Phase review. On 2026-12-24 the user moved these five
+issues to [P22-25](phase-22.md#p22-25--carried-p17-07-qualification).
+The evidence is not supplied, and the move is not passing evidence for this
+Phase.
+
+- Routing and settlement (issue-10, 22): evidence bound to one candidate,
+  including reservation and settlement of the daily OpenAI allowance, the
+  admission of a Claude proposal through a normal workflow, and the route,
+  executor and usage contrasts for Review FIX and DelegateTask.
+- Common controller across the five callers (issue-14, 23): an otherwise
+  equal comparison with and without compiler evidence, single property
+  variations, validation and re-review cycles, and comparisons of renewal,
+  restart, duplicate decisions and Defer.
+- Issue-13 records only that this missing evidence prevented acceptance.
+
+Later Steps have not been mapped to these points, so none is claimed here.
 
 ## Boundaries and dependencies
 

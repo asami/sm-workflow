@@ -19,7 +19,8 @@ import GoalPhaseOrderedProgression as O
 /** Finite clerical work reconstructed from actual accepted review completions.
   * Canonical suspension/completion owns persistence; submission has no effects.
   * @since   Oct. 18, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeFindingRecording {
@@ -98,7 +99,8 @@ private[smworkflow] object GoalPhaseNativeFindingRecording {
           if (source.controller.stage == O.Stage.PhaseClosing) None else source.controller.completed.lastOption.map(_.step),
           source.findings.pending.map(p => R.Item(p.sourceReference, p.sourceKind, p.stepIdentity, p.observation,
             if (p.observation.category == "HYGIENE") policy.hygiene else policy.developmentCandidate)),
-          source.issues, Some(GoalPhaseRepairProgress.snapshot(source.controller)))
+          source.issues, Some(GoalPhaseRepairProgress.snapshot(source.controller)),
+          Option.when(source.controller.acceptedStepBases.nonEmpty)(source.controller.acceptedStepBases))
         _ <- capturedC(source, d, request)
       } yield Right(request)
     }
@@ -110,7 +112,9 @@ private[smworkflow] object GoalPhaseNativeFindingRecording {
     _ <- if (eligible(source) && request.instanceIdentity == source.from.identity.value &&
         request.sourceRevision == source.from.revision.value.toString && request.batchIdentity == identity(source).value &&
         request.selectedPlan == source.controller.plan && request.originalBase == source.controller.base &&
-        request.completed == source.controller.completed && request.items.map(_pending) == source.findings.pending &&
+        request.completed == source.controller.completed &&
+        request.acceptedStepBases.toVector.flatten == source.controller.acceptedStepBases &&
+        request.items.map(_pending) == source.findings.pending &&
         request.requiredIssues == source.issues && request.repairProgress == Some(GoalPhaseRepairProgress.snapshot(source.controller)) &&
         request.stepIdentity == (if (source.controller.stage == O.Stage.PhaseClosing) None else source.controller.completed.lastOption.map(_.step)))
       Consequence.unit else F.invalid("saved recording request differs from its contiguous actual source")

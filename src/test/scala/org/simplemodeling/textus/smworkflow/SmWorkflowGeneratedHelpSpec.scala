@@ -19,7 +19,7 @@ import org.scalatest.wordspec.AnyWordSpec
  * @since   Oct.  5, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec.  8, 2026
+ * @version Dec. 23, 2026
  * @author  ASAMI, Tomoharu
  */
 /**
@@ -41,7 +41,8 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
     SmWorkflowComponent.NativeWorkflowPreparationServiceService -> Vector(
       "prepareGoalStart", "prepareRepositoryStart", "prepareSplitStart", "prepareRepositoryEffect", "prepareAuthority", "prepareEvidence", "projectSemanticWorkResult", "readPreparedImport",
       "prepareExecution", "recordExecution", "prepareCallerInformation", "recordCallerInformation",
-      "prepareStandaloneFixStart", "prepareStandaloneReviewFixStart", "prepareGoalTaskStart", "prepareTaskFixDelivery", "prepareTaskFixAdoption",
+      "prepareStandaloneFixStart", "prepareStandaloneReviewFixStart", "prepareReviewedCommitStart", "prepareDirectCommitStart",
+      "prepareGoalTaskStart", "prepareTaskFixDelivery", "prepareTaskFixAdoption",
       "prepareDelegateTaskStart", "prepareDelegateTaskScopeCorrection", "prepareGoalTaskScopeCorrection", "prepareDelegateTaskCandidateContinuation"
     ),
     SmWorkflowComponent.GoalPhaseServiceService -> Vector(
@@ -52,6 +53,7 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
       "describeGoalPhaseClosureRecovery", "recoverGoalPhaseClosure",
       "describeGoalPhaseSourceHistoryRecovery", "recoverGoalPhaseSourceHistory",
       "describeGoalPhaseSourceHistoryNormalization", "adoptGoalPhaseSourceHistoryNormalization",
+      "describeGoalPhaseProtectedHistoryReview", "adoptGoalPhaseProtectedHistoryReview",
       "describeGoalPhaseCandidateRecovery", "recoverGoalPhaseCandidate",
       "describeGoalPhaseWholePhaseCandidateRecovery", "recoverGoalPhaseWholePhaseCandidate",
       "describeGoalPhaseCandidateObservationContinuation", "continueGoalPhaseCandidateObservation",
@@ -82,15 +84,17 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
       "adoptRepositorySyncRepairScopeCorrection",
       "submitNativeMergeReview", "submitNativeMergeRepair", "submitRepositoryConflictDecision", "submitRepositorySyncPolicyDecision"
     ),
-    SmWorkflowComponent.StandaloneFixServiceService -> Vector("startStandaloneFix", "startStandaloneReviewFix", "advanceStandaloneFix",
+    SmWorkflowComponent.StandaloneFixServiceService -> Vector("startStandaloneFix", "startStandaloneReviewFix",
+      "startReviewedCommit", "startDirectCommit", "advanceStandaloneFix",
       "submitStandaloneFixWorkResult", "resolveStandaloneFixDiagnosticInformation",
+      "describeStandaloneFixRepairContinuation", "resumeStandaloneFixRepair",
       "describeStandaloneFixValidationRecovery", "recoverStandaloneFixValidation"),
     SmWorkflowComponent.StandaloneFixRepairServiceService -> Vector("repairStandaloneFix"),
     SmWorkflowComponent.StandaloneFixReviewServiceService -> Vector("reviewStandaloneFix"),
     SmWorkflowComponent.StandaloneFixSemanticAdmissionServiceService -> Vector("admitStandaloneFixReview"),
     SmWorkflowComponent.GoalTaskServiceService -> Vector("startGoalTask", "advanceGoalTask", "submitGoalTaskWorkResult", "resolveGoalTaskDiagnosticInformation",
       "describeGoalTaskMalformedIssuedWorkRecovery", "recoverGoalTaskMalformedIssuedWork",
-      "describeGoalTaskScopeCorrection", "correctGoalTaskScope", "describeGoalTaskRepairContinuation", "resumeGoalTaskRepair",
+      "describeGoalTaskScopeCorrection", "correctGoalTaskScope", "describeGoalTaskRelatedDelivery", "describeGoalTaskRepairContinuation", "resumeGoalTaskRepair",
       "describeGoalTaskValidationContinuation", "adoptGoalTaskValidationContinuation",
       "describeGoalTaskUnverifiedValidationContinuation", "adoptGoalTaskUnverifiedValidationContinuation"),
     SmWorkflowComponent.DelegateTaskServiceService -> Vector("startDelegateTask", "advanceDelegateTask",
@@ -230,7 +234,8 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
 
   "SmWorkflow generated Help" must afterWord("in spec:repository-sync-native-merge-repair, example:C1, rules:R5,R6") {
     "retained importer descriptions" which {
-      Vector("prepareGoalStart", "prepareStandaloneFixStart", "prepareStandaloneReviewFixStart", "prepareGoalTaskStart",
+      Vector("prepareGoalStart", "prepareStandaloneFixStart", "prepareStandaloneReviewFixStart", "prepareReviewedCommitStart",
+        "prepareDirectCommitStart", "prepareGoalTaskStart",
         "prepareDelegateTaskStart", "prepareDelegateTaskScopeCorrection", "prepareRepositoryStart", "prepareSplitStart",
         "prepareRepositoryEffect", "prepareAuthority", "prepareEvidence").foreach { name =>
         s"expose confirmed retention and explicit complete compatibility on $name" in {

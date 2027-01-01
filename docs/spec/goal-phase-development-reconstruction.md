@@ -32,6 +32,12 @@ Pending review findings retain their existing exactly-once recording frontier
 after the actual committed Step. `GoalPhaseCurrentInventoryContinuationSpec`
 and `NativeGoalHumanInventoryCliSpec` specify this boundary.
 
+## Assessment of unreadable history
+
+When Advance cannot replay a later retained record, its refusal also carries a
+read-only assessment of the remaining obligations. See
+[Session reconstruction](session-reconstruction.md).
+
 ## Shared management reconstruction policy
 
 GoalPhase and unstarted DelegateTask requester correction use the same
@@ -100,6 +106,10 @@ against its first parent, including the result of a merge. The first-parent
 chain must reach the preceding accepted tip. If the retained candidate proof
 reached that tip through a secondary parent, the runtime separately observes
 the bounded first-parent chain. Disjoint regular-file changes qualify.
+An intervening modification of a gitlink or an executable file also qualifies
+when the path is disjoint from protected inputs, both Git object IDs are present
+and distinct, and the mode stays `160000` or `100755` respectively. The runtime
+uses the recorded object IDs for gitlinks without traversing their targets.
 The runtime assesses the complete interval before permitting advisory design
 for readable history with protected changes. Advisory design requires a clean
 accepted base or a qualified linear descendant. Each affected commit binds the actual first
@@ -114,6 +124,12 @@ must match the previous and adopted Plans, retaining the same checklist
 selection and bindings. Text outside the block must match, including its
 opening and closing lines. The runtime obtains both texts from the verified
 Git delta and consumes an adoption at most once along that lineage.
+
+A separate commit can also edit the prose of one `docs/phase/phase-*.md` document,
+even when a completed Step owns that document. The commit must modify only that
+regular file, and its Plan block must stay as it was, or stay absent. The Session
+retains its own Plan, so such an edit changes no requirement of the running
+Session. The Phase checklist stays protected.
 
 Other changes to a completed Step's owned paths or the selected documents
 still stop implementation and renewed validation or repair. Unsupported Git
@@ -146,6 +162,42 @@ Replay uses the admitted qualification in the native Phase history. Existing
 qualifications read through the same native references and ignore the older
 result digest. A completed review prepared under the earlier format retains
 its native Phase frontier reference and can be adopted through the same route.
+
+### Review with a compatibility prerequisite
+
+When the original protected-history review stopped after a terminal check
+failure, the owning caller can propose a clean compatibility commit on the
+same repository and branch. Use the optional `compatibility` value on both
+`describeGoalPhaseProtectedHistoryReview` and
+`adoptGoalPhaseProtectedHistoryReview`. Supply the original stopped native
+review Session and revision (`priorReviewSessionId`, `priorReviewRevision`),
+the actual `successorHead` and `successorTree`, and the literal changed
+`paths`. The compatibility commit must be an immediate single-parent
+successor of the original protected-history base, with a clean index and
+worktree. Its exact regular-file delta must be disjoint from the protected
+predecessor inputs, documents and current Step ownership.
+
+The description retains the original history target and returns the exact
+`compatibility-review` input for a separately approved native StandaloneFix
+review. Its typed binding fixes the successor commit and selected checks
+before Start. The stopped earlier review must retain a completed TestOnly failure
+with complete output and the literal selected suites. The reviewer evaluates
+the original protected effects and the exact prerequisite delta on the clean
+successor. When every changed path is under `src/test/`, select only the
+original TestOnly binding and require actual nonempty test evidence. A
+successful original Compile remains attached to the original tree. Other
+eligible paths require the original Compile and TestOnly bindings on the
+successor. A failed compatibility check leaves its actual outcome for Human
+direction and incomplete evidence waits. The new independent review must
+accept all selected conditions before adoption.
+
+Adopt the exact description with the completed `reviewSessionId` and the same
+`compatibility` value. Adoption retains the original accepted predecessor
+tip, Phase base, Plan and counters. The next ordinary Advance verifies the
+qualified successor is still clean, then requests the current Step design
+against that source if its binding changed. Implementation submission and
+candidate capture retain that commit as the Step parent. Normal Step issuance,
+validation, independent review and closure continue on the same Phase Session.
 
 Earlier results remain attached to the candidates they actually qualified.
 The next Step receives the current accepted base and uses its own required
@@ -332,6 +384,15 @@ Actual saved candidate/check/review evidence is applicable only when typed
 observed HEAD and index tree match the actual candidate and every covered
 selected worktree entry is clean. Changed contents prepare fresh capture and
 affected checks. A changed candidate running the same check is ordinary work.
+
+A selected Step check that ended with a confirmed timeout stops at Decision and
+has no failure to repair. When the selected source has changed since that check,
+reconstruction records the termination, returns the Step to `InspectCandidate`
+and leaves the timed-out result in history. The next ordinary Advance captures
+the new candidate and runs the selected checks. Repair counts are unchanged.
+Cancelled, unconfirmed and output-limited checks, unchanged source and an
+unresolved effect keep the Decision. A reconstruction saved without the recorded
+termination keeps its original Decision when history is read.
 
 Normal candidate construction owns source-history selection and normalization.
 An unchanged source comment requires no File write. Current typed status proving

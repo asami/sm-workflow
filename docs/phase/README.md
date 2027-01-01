@@ -40,10 +40,27 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–21 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and output contracts | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [37](phase-37.md) (automatic Session reconstruction and recovery) → [38](phase-38.md) (runtime-managed chat delegation) → [36](phase-36.md) (semantic diagnostics for compiler repair) → [35](phase-35.md) (review and repair routing effectiveness) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) |
-| 22–26 | Routine development operations, publication, investigation, and shared work | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [39](phase-39.md) (project release publication) → [14](phase-14.md) (investigation) → [40](phase-40.md) (shared routine-work intake and delivery) |
-| 27–30 | AI and runtime stabilization, instruction reuse, and Scala lint | [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 6–17 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, bounded AI inputs, and convergence | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [37](phase-37.md) (automatic Session reconstruction and recovery) → [36](phase-36.md) (reliable local and free AI for review and repair, including former Phase 35) → [23](phase-23.md) (strategic convergence) |
+| 18–20 | Lint and frequent development work | [28.3](phase-28.3.md) (Scala equality diagnostics) → [40](phase-40.md) (Session lifecycle and local commits) → [21](phase-21.md) (recursive repository catch-up) |
+| 21–24 | Structured output, AI tuning and investigation | [31](phase-31.md) (generated schemas, conditional on Cozy Phase 95) → [25.6](phase-25.6.md) (AI stabilization) → [25.5](phase-25.5.md) (repair strategies and instruction reuse) → [14](phase-14.md) (investigation) |
+| 25–30 | Workspace, publication, plan intake, delegation and quality | [15](phase-15.md) → [39](phase-39.md) → [40.1](phase-40.1.md) → [38](phase-38.md) → [22](phase-22.md) → [29](phase-29.md) |
 | 31–34 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| Unscheduled | Strategic convergence follow-up | [23.1](phase-23.1.md) ([checklist](phase-23.1-checklist.md)) — S08, the S09 DelegateTask double-reopen check after requester adoption, and S10–S12 |
+
+Phase 28.3 remains next after Phase 23. Phase 23.1 has a separate delivery.
+
+Current scheduling update — 2026-12-31. Phase 37 closed on 2026-12-25 at
+`aca6d58b` and Phase 36 on 2026-12-29 at `bd92a1b0`. After Phase 23, follow
+the table above. Phase 40 closes independently before Phase 21. Phase 40.1
+owns plan intake and checklist updates after Phase 39. Target Phase 31
+immediately after Phase 21, subject to Cozy Phase 95 delivery. Later Phases keep their order. [Phase 35](phase-35.md)
+is merged into Phase 36, which closed with adopted reviews and compiler-error repairs on the
+local LLM and the free OpenAI allowance, and failed-test repairs on the free allowance only. Tuning continues in ordinary operation. Phase 36 covers work
+within one chat. Phase 38 qualifies the same routes for delegated work, and
+chat delegation problems remain until then. See the [evidence and decision](../journal/2026/12/2026-12-25-bounded-review-evidence.md).
+Where an earlier dated update below gives another order, this one applies.
+The March 10 demo priority in those updates is a past record and no longer
+applies to sm-workflow.
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
@@ -86,8 +103,8 @@ effects across the five workflows. See the [design rationale](../journal/2026/12
 and continuation into sm-workflow. Its [checklist](phase-38-checklist.md)
 covers shared caller behavior and actual delivery across two hosts.
 See the [implementation design](../journal/2026/12/2026-12-15-delegate-task-runtime-orchestration.md).
-Phase 36 enriches the shared P17-07 compiler repair path across all five
-workflows. Phase 35 uses the measurements to improve routing efficiency.
+Phase 36 bounds review and failed-test evidence and enriches the shared
+P17-07 compiler repair path, then improves routing through acceptance.
 The Phase 6.8 operational residual stays assigned to
 [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
 This scheduling and ownership change does not close the Phase 6.8 Session.
@@ -114,8 +131,7 @@ before Phase 25.6. The content-review choice reuses applicable reviews from the
 Session. Explicit restart can accept disclosed gaps in the old Session’s
 history. Phase 40 uses [Phase 37](phase-37.md) evidence to start a new
 Session at the earliest unverified prerequisite.
-[P40-05](phase-40.md#p40-05--start-goalphase-from-ordinary-development-plans)
-also lets `sm-goal-phase` interpret existing development plans without
+[Phase 40.1](phase-40.1.md) lets `sm-goal-phase` interpret existing development plans without
 rewriting them. The runtime validates and retains the execution Plan.
 Checklists and HOCON, YAML or JSON execution settings are optional.
 
@@ -128,7 +144,7 @@ phase prerequisites and acceptance boundaries. The early Phase 15 initializer
 remains independent of Phase 21, and Phase 14 gains no implementation dependency
 on Phase 15. This scheduling change starts no Phase or Session.
 
-Current scheduling update — 2026-12-15: following the formal completion of
+Scheduling update — 2026-12-15: following the formal completion of
 [Phase 18](phase-18.md), the order is [Phase 32](phase-32.md) →
 [Phase 33](phase-33.md) → [Phase 34](phase-34.md) → [Phase 17](phase-17.md).
 NICT work is complete. Immediately after Phase 17, run [Phase 37](phase-37.md) →
@@ -147,10 +163,10 @@ and verified daily completion and to qualify Claude independently of the API
 input ceiling. See the [checklist](phase-35-checklist.md) and
 [implementation rationale](../journal/2026/12/2026-12-13-review-repair-routing.md).
 
-The December 18 [Phase 35 follow-up](phase-35-checklist.md#mini-follow-up-qualification)
-uses Phase 38 destination references and Phase 36 repair evidence to measure
-ordinary Claude CLI routing, validated local repairs, API admission and
-avoidable Codex fallback across GoalPhase and DelegateTask.
+The December 18 [follow-up](phase-36-checklist.md#mini-follow-up-qualification)
+uses this evidence to measure ordinary Claude CLI routing, validated local
+repairs, API admission and avoidable Codex fallback in GoalPhase. Phase 38
+qualifies the same routes for DelegateTask.
 
 [Phase 32 acceptance](phase-32-checklist.md) covers purpose-specific prompts
 and spot work under a Codex parent. The eligible opportunity order is local
@@ -175,7 +191,8 @@ See the [checklist](phase-34-checklist.md) and
 [implementation rationale](../journal/2026/12/2026-12-10-worktree-scala-repair.md).
 
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
-(experimentation). Phase 7.1 remains on hold. Phase 7.2 keeps its existing
+(experimentation), and the [language support](phase-36.md#deferred-language-support)
+removed from Phase 36. Phase 7.1 remains on hold. Phase 7.2 keeps its existing
 dependency delivery and local Phase closure boundaries.
 
 [Phase 7](phase-7.md) and [Phase 9](phase-9-checklist.md#actual-local-completion)
@@ -865,13 +882,13 @@ in Phase 6, using the corrected runtime contract.
 | [6.11: Directory-list RepositorySync](phase-6.11.md) | Runtime-owned batch synchronization and selected validation | Closed with unverified items (2026-11-11); ForcedClosed / NotAccepted; results/history retained |
 | [7: Multi-repository synchronization and artifact overlay](phase-7.md) | Minimum managed parallel A/B lanes first, then assigned-chat/FIFO and remaining workspace/artifact scenarios | Prioritize parallel development within Phase 7; retain all related-project, overlay and synchronization acceptance |
 | [15: Development Workspace Operations](phase-15.md) | Workspace status, early project initialization and selected upgrade routes | Reuse Phase 7 resources and Phase 21 catch-up where relevant; early INIT and Phase 8 startup integration keep their separate dependencies |
-| [17: Task and standalone FIX extensions](phase-17.md) | Wider inputs, dirty/focused/full options, multi-unit composition and authorized investigation/related-project integration | Scheduled after Phase 34; reuses 6.7; [checklist](phase-17-checklist.md); Phase 7/14 dependencies are scenario-specific |
+| [17: Task and standalone FIX extensions](phase-17.md) | Wider inputs, dirty/focused/full options, multi-unit composition and authorized investigation/related-project integration | Closed 2026-12-24 at `99772926`; unconfirmed cases moved to [P22-24 to P22-27](phase-22.md#p22-24--heavy-specification-qualification); reuses 6.7; [checklist](phase-17-checklist.md); Phase 7/14 dependencies are scenario-specific |
 | [18: Tool-neutral validation and Flutter](phase-18.md) | Common validation results, retained SBT semantics and Flutter integration | Closed on 2026-12-05 under Plan 12; reuses 6.7 and consumes CNCF Phase 117 for Flutter W4–W5; [checklist](phase-18-checklist.md) |
 | [19: Docker installation and customization qualification](phase-19.md) | Empty-environment install/use, configuration, preserved customization, update/failure and owned cleanup | Independent HEAVY track; consume INIT and profile producers per case; [checklist](phase-19-checklist.md); no active Phase gate |
 | [20: Phase Completion AI Consumption Summary](phase-20.md) | Aggregate attributable usage across one Phase execution, including repair and closure | Depends on accepted Phase 13 measurement; [checklist](phase-20-checklist.md); planned, not started |
 | [21: Recursive Repository Catch-up](phase-21.md) | Existing local repository/worktree and registered dependency catch-up from remote/local main; fast-forward, explicit rebase/merge and resumable Human decisions | Restores former P13-01–06 as P21-01–06; scheduled between Phases 17 and 15; [checklist](phase-21-checklist.md); no implicit push/publication |
 | [8: Runtime extensions and practical closure](phase-8.md) | Resolve necessary Phase 2 carryover and observed operational problems, including [work classification](phase-8.md#work-classification-in-practice--selected-for-phase-8), [review handoffs](phase-8.md#review-handoff-between-assignments) and [completion reports](phase-8.md#completion-reports-for-consumers) | FORMAL local release closed 2026-11-19; additional validation/review NOT RUN — USER-APPROVED; residuals in Phase 22; next 8.1 |
-| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements, native management reconciliation and [automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion) | Scheduled after Phase 25.5; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
+| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements, native management reconciliation, [automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion) and the heavy specification runs, P17-07 evidence, unconfirmed cases and later P17-07 requirements moved from Phase 17 (P22-24 to P22-27) | Scheduled after Phase 25.5; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
 | [24: Context Packaging and practical API-credit use](phase-24.md) | Deterministic bounded context, existing textus-ai/OpenAI connection, ordinary acceptance, bounded agent handoff and no-paid-overage setup | [Formal local release](phase-24.md#formal-local-release--2026-11-22) on 2026-11-22; operational qualification follows the release; [checklist](phase-24-checklist.md) |
 | [25: textus-ai Task API and provider expansion](phase-25.md) | Reusable task contract, capability/quota-aware provider selection and selected additional-provider integration | Immediately after 28, followed by 28.1; [checklist](phase-25-checklist.md) |
 | [25.1: OpenAI daily allowance reservation and settlement](phase-25.1.md) | Request-sized reservations for code review and bounded bug fixes, followed by settlement that returns unused tokens | After 28.1 and before 25.2; [checklist](phase-25.1-checklist.md) |

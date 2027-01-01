@@ -1,8 +1,11 @@
 # Phase 37: Automatic Session Reconstruction and Recovery
 
-Status: planned, execution not started
+Status: closed on 2026-12-25 at `aca6d58b`, with two exceptions that the user accepted.
+The whole-Phase check passed (3,665 tests, 0 failures) and the independent review
+accepted the result. [Phase 22](phase-22.md) and [Phase 40](phase-40.md) own the
+exceptions; the results are under P37-05 below.
 Planned: 2026-12-15 (Asia/Tokyo)
-Schedule: [Phase 17](phase-17.md) → Phase 37 → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Schedule: Phase 37 → [Phase 36](phase-36.md) → [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Checklist: [Phase 37 acceptance](phase-37-checklist.md)
 Design rationale: [Reconstructing the next action](../journal/2026/12/2026-12-15-session-reconstruction.md)
 
@@ -19,7 +22,7 @@ Build on [P17-07](phase-17.md#x6--shared-routing) and
 [runtime-owned repair control](../spec/runtime-owned-repair-control.md).
 Phase 17 supplies normal execution and its existing recovery paths. Phase 37
 reconciles contradictory or incomplete progress across those paths. Keep
-the March 10 demo priority and the Phase 17 compiler baseline for Phase 36.
+the Phase 17 compiler baseline for Phase 36.
 
 ## Delivery order
 
@@ -149,11 +152,121 @@ of Phase 40 successor creation. Compare
 actual launches and outcomes against an independently specified set of
 required actions. Reject false success as well as unnecessary replay.
 
+#### Qualification record
+
+- **Candidate:** the packaged Component runs through the installed CNCF command
+  in isolated hosts and repositories. The shared installed `sm-workflow` command
+  is not replaced.
+- **Freeze:** the Git tree of `src/main` was
+  `6c7212fb2ed3b461add4ccb452ff06088f55b4a3` before the independent reviewer wrote
+  the held-out cases. The candidate of the first run had the tree
+  `790ed316799db8fb368e822c02ebef39b64f0b6c`. It differs only in two `@version`
+  dates that sm-workflow normalized.
+- **First run:** 27 of 47 cases passed: all cases of GoalTask, DelegateTask and
+  both Standalone Fix entries. The other 20, for GoalPhase, its legacy record and
+  RepositorySync, failed in the setup of their episodes, before any recovery. The
+  setup did not answer the design request of a Phase, changed the wrong field for
+  the legacy record, and passed an incomplete review request. These setups were
+  corrected. The held-out rows and their required actions were not changed.
+- **Corrected known cases:** two RepositorySync cases named the inspection of the
+  merge instead of the test. One now names the test, and the other has a correct
+  name and reason. Two cases were added after the first run: a started test is
+  collected, and a merge commit is adopted after its saved intent.
+- **Product change after the freeze:** the held-out case "adopt the commit that an
+  older store copy does not know" showed a defect in manual trials. Advance refused
+  although the specification promises the adoption. `GoalPhaseNativeWorkContinuation`
+  now adopts the commit. The case is therefore not evidence for the frozen
+  build, whatever the later runs show.
+- **Cases:** [NativeSessionReconstructionCliSpec](../../src/test/scala/org/simplemodeling/textus/smworkflow/admission/NativeSessionReconstructionCliSpec.scala)
+  lists each case with its required work and number of checks. The 32 known cases
+  are 6 for GoalPhase and 1 for its legacy record, 9 for GoalTask, 3 for
+  DelegateTask, 6 for RepositorySync, 4 for Standalone Fix and 3 for Standalone
+  Review Fix. The reviewer added 17 held-out cases: 5 for GoalPhase and 2 for its
+  legacy record with a corrected result, and 2 for each other workflow. The
+  held-out case "stop at a damaged check receipt" names an inspection of the merge,
+  not the test.
+- **Held-out miss:** "close on a result that all refs already show" is not met. The
+  prepared expectation was completion without work or checks. Advance refuses
+  instead and changes nothing. The case keeps its expectation, and the report marks
+  it as not met. At most 16 of the 17 held-out cases can be met.
+- **Second run:** on the tree `0d7e20b4dd67503634a9deb96824daceeea76d71`, 45 of 49
+  cases were met: 31 of 32 known cases and 14 of 17 held-out cases. No case that
+  completed had a Human question, a duplicate commit or publication, or a false
+  acceptance. Besides the held-out miss above, three GoalPhase cases failed:
+  "assess an absent Session without an effect" (known), and "assess an absent
+  Session after every Step commit" and "repeat only the lost check of the whole
+  Phase" (held-out).
+- **Corrections after the second run:** the three cases showed two product defects
+  that the in-process fixture hid. In the installed command, `StandardWorkflowRuntime`
+  read the retained Start before it selected the Advance handler, so an absent
+  Session never reached the assessment. The shipped configuration declares a
+  publication target, and any target blocked the repeat of a lost check of the
+  whole Phase. Now only a target that must be published before the checks does.
+  `GoalPhaseReconstructionAdvanceSpec` reproduces both through the same runtime
+  selection and the same target. The cases and their required actions were not
+  changed. Repeated by hand with a package that holds the corrected classes, the
+  two absent cases report `AbsentSession` and change nothing, and the lost check
+  runs once and leads to the review and the completion. They count as misses of
+  the second run, and they are not held-out evidence for the corrected build. The
+  complete suite was not repeated on the final build.
+- **Standard configuration:** the review of the whole Phase found that GoalPhase
+  recovery was never reached on a host without a runtime definition. That host
+  reads its candidate paths from the Session history before it selects the Advance
+  handler, and a damaged record refused this reading. Every packaged GoalPhase case
+  had used a host with a definition. Advance now takes the paths from the last
+  readable state, and its handler decides. `NativeStandardSessionReconstructionCliSpec`
+  runs the GoalPhase cases on the standard configuration with the same required
+  actions, and `GoalPhaseReconstructionAdvanceSpec` covers a lost review and a
+  stopped recovery there. By hand with a package that holds the corrected classes,
+  a lost check of each Step and of the whole Phase ran once, and a damaged commit
+  receipt adopted its commit. Each Session then completed with the ordinary reviews.
+  `NativeStandardSessionReconstructionCliSpec` itself has not been run, and a lost
+  review on that host is covered only in-process. [P22-24](phase-22.md#p22-24--heavy-specification-qualification)
+  owns the run.
+- **Accepted exception:** on 2026-12-25 the user accepted that a synchronization
+  which a person completes after the accepted review is outside P37-04-AC-03 and
+  P37-05-AC-03. [P22-28](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review)
+  owns the correction. The held-out miss above is this case and stays not met.
+- **Accepted exception:** on 2026-12-25 the user accepted that the assessment is
+  not returned when the whole Session record is lost on a host without a runtime
+  definition. Nothing names the Phase there, so only the original refusal is
+  returned and nothing changes. The explicit restart of
+  [P40-02](phase-40.md#p40-02--restart-from-current-state) handles this case.
+- **Only in-process:** the adoption of a person's commit under the default grant
+  of planned Step commits was not run through the packaged command.
+- **Counts:** the run writes the required and actual work, the checks, Human
+  questions, authority confirmations, duplicate commits, duplicate publications
+  and false acceptances of each case to
+  `target/sm-workflow/work/native-cli/session-reconstruction-qualification.json`.
+  Human questions, duplicates and false acceptances must be zero.
+- **Comparison of Session states:** `GoalPhaseReconstructionAdvanceSpec` compares
+  an intact, a trailing and an absent Session with equivalent evidence.
+
+These cases stay unresolved and stop with a stated reason:
+
+| Case | Behavior |
+| --- | --- |
+| The launch record of a check, a formatter, work or a commit is lost | `UncertainEffect`; its owner settles the effect |
+| A RepositorySync record cannot be decoded while the synchronization is in progress | The storage refusal; the storage owner restores the record |
+| RepositorySync history ends at a started inspection of the merge without a result | The inspection is not repeated |
+| The accepted synchronization is already in every ref, and the Session has no commit intent. A store copy from before the intent causes this, and so does a person who commits and pushes after the accepted review | Advance refuses and changes nothing. The message names no owner or next action. Closing this gap changes the synchronization lifecycle; [P22-28](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review) owns it |
+| The Session record is lost on a host without a runtime definition, which is the standard configuration | Only the original refusal, because nothing names the Phase. [Phase 40](phase-40.md) owns the restart |
+| A commit was selected and Git does not show it | The answer is `Incomplete`; nothing is committed again |
+| A store copy from before the accepted review is restored after the commit was made | Checks and review are assigned again; completion after that review is not exercised |
+| Files that formatting actually changed, with a lost capture record | Not exercised with a real formatter |
+| A damaged record followed by readable later records, a repeated loss, an unrelated synchronization tip | Covered in-process by the P37-03 and P37-04 specifications, not through the command |
+| A lowered receipt limit in the workflows other than GoalPhase | Not exercised |
+
 ## Handoff
+
+The cases above, the case table of `NativeSessionReconstructionCliSpec` and the
+[specification](../spec/session-reconstruction.md) are the references for these
+handoffs.
 
 Supply the rejected-input, unreadable-state and interrupted-effect cases
 to [P22-20](phase-22.md#p22-20--workflow-state-integrity) for cross-workflow
-qualification. Phase 37 can qualify with existing observations and isolated
+qualification. Supply the synchronization exception to
+[P22-28](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review). Phase 37 can qualify with existing observations and isolated
 fixtures before Phase 22 runs.
 
 Provide [P40-02](phase-40.md#p40-02--restart-from-current-state) with the
@@ -161,7 +274,7 @@ same assessment and lost-Session fixtures. Phase 37 determines what remains.
 Phase 40 owns explicit cancellation, new identity and admission.
 
 Pass the reconstruction contract and interruption cases to
-[Phase 38](phase-38.md) for delegated delivery and then to
-[Phase 36](phase-36.md) for semantic evidence reuse. Keep provider selection
+[Phase 36](phase-36.md) for semantic evidence reuse. [Phase 38](phase-38.md)
+later uses the same contract for delegated delivery. Keep provider selection
 and diagnostic enrichment in their owning Phases. Close only against the
 [acceptance checklist](phase-37-checklist.md).

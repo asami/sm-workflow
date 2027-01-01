@@ -12,7 +12,7 @@ import org.goldenport.cncf.processexecution.*
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowSbtValidation {
@@ -57,6 +57,14 @@ private[smworkflow] object WorkflowSbtValidation {
     given Decoder[Kind] = Decoder.decodeString.emap(value =>
       Kind.values.find(_.wire == value).toRight("Unknown SBT validation kind"))
   }
+  private[admission] def capturesCompilerEvidence(operation: SbtOperation): Boolean = operation match {
+    case SbtOperation.Compile | SbtOperation.TestCompile | SbtOperation.Test | SbtOperation.TestOnly => true
+    case _ => false
+  }
+
+  private[admission] def capturesCompilerEvidence(kind: Kind): Boolean =
+    kind != null && capturesCompilerEvidence(WorkflowManagedProcessExecution.validationOperation(kind))
+
   enum Outcome(val wire: String) {
     case Succeeded extends Outcome("succeeded")
     case AdmissionEmpty extends Outcome("admission-empty")
@@ -70,12 +78,38 @@ private[smworkflow] object WorkflowSbtValidation {
     given Decoder[Outcome] = Decoder.decodeString.emap(value =>
       Outcome.values.find(_.wire == value).toRight("Unknown SBT validation outcome"))
   }
-  final case class Selection(testClasses: Vector[String], completedSuites: Int, testsRun: Long) {
-    def valid: Boolean = testClasses != null && testClasses.nonEmpty && testClasses.size <= 16 &&
+  /** Literal suites selected by the workflow plan before CNCF admits an execution. */
+  final case class TestOnlySuites(classes: Vector[String]) {
+    def valid: Boolean = TestOnlySuites.validClasses(classes)
+    def verifies(selection: Selection): Boolean =
+      selection.valid && selection.testClasses == classes
+    def matches(facts: Facts): Boolean = facts.kind == Kind.TestOnly &&
+      facts.selection.forall(verifies) &&
+      (facts.outcome != Outcome.Succeeded || facts.selection.nonEmpty)
+  }
+  object TestOnlySuites {
+    val checkPrefix = "test-only."
+
+    def fromCheckIdentity(identity: String): Option[TestOnlySuites] =
+      Option(identity).filter(_.startsWith(checkPrefix)).map(id => TestOnlySuites(Vector(id.stripPrefix(checkPrefix))))
+        .filter(_.valid)
+
+    private[admission] def validClasses(testClasses: Vector[String]): Boolean =
+      testClasses != null && testClasses.nonEmpty && testClasses.size <= 16 &&
       testClasses.forall(x => x != null && x.length <= 256 &&
         x.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) &&
       testClasses.distinct.size == testClasses.size &&
-      testClasses.map(_.split('.').last).distinct.size == testClasses.size &&
+      testClasses.map(_.split('.').last).distinct.size == testClasses.size
+
+    given Encoder[TestOnlySuites] = Encoder.encodeVector[String].contramap(_.classes)
+    given Decoder[TestOnlySuites] = Decoder.decodeVector[String].emap { classes =>
+      val suites = TestOnlySuites(classes)
+      Either.cond(suites.valid, suites, "TestOnly requires distinct fully qualified suite names")
+    }
+  }
+
+  final case class Selection(testClasses: Vector[String], completedSuites: Int, testsRun: Long) {
+    def valid: Boolean = TestOnlySuites.validClasses(testClasses) &&
       completedSuites == testClasses.size && testsRun > 0
   }
   object Selection {
@@ -111,8 +145,111 @@ private[smworkflow] object WorkflowSbtValidation {
     } yield value)
   }
   /** CNCF distinguishes confirmed selection failure from unavailable observation. */
-  def formalTestFailure(reason: Option[String]): Boolean = reason.exists(Set(
-    "FailedTests", "ZeroTests", "SuiteMismatch", "ScenarioMismatch", "InventoryMismatch"))
+  def formalTestFailure(reason: Option[String]): Boolean = _selection_failure(reason).exists(_formal_test_failure)
+
+  private def _selection_failure(reason: Option[String]): Option[SbtTestSelectionFailure] =
+    reason.flatMap(value => SbtTestSelectionFailure.values.find(_.toString == value))
+
+  private def _formal_test_failure(reason: SbtTestSelectionFailure): Boolean = {
+    import SbtTestSelectionFailure.*
+    reason match {
+      case FailedTests | ZeroTests | SuiteMismatch | ScenarioMismatch | InventoryMismatch => true
+      case _ => false
+    }
+  }
+
+  /** A retained reason can select report repair only after the original execution is verified. */
+  private[admission] def testReportFailure(facts: Facts): Option[SbtTestSelectionFailure] =
+    if (facts.valid && facts.outcome == Outcome.Unverified && facts.batch.isEmpty)
+      _selection_failure(facts.reason).filter { reason =>
+        facts.kind match {
+          case Kind.Test if facts.effectiveTestScope == SbtTestScope.Full =>
+            reason == SbtTestSelectionFailure.FailedTests && facts.mode.isEmpty
+          case Kind.TestOnly | Kind.Test => _formal_test_failure(reason) || reason == SbtTestSelectionFailure.InvalidReport
+          case _ => false
+        }
+      }
+    else None
+
+  private[admission] def terminalTestProcessFailure(facts: Facts, exitCode: Option[Int]): Boolean =
+    facts.valid && (facts.kind == Kind.Test || facts.kind == Kind.TestOnly) &&
+      facts.outcome == Outcome.Failed && exitCode.exists(_ != 0)
+
+  private[admission] def confirmedFullReportFailure(evidence: SbtCompletionEvidence): Boolean =
+    evidence.outcome == SbtExecutionOutcome.Succeeded &&
+      evidence.fullReport.contains(Left(SbtTestSelectionFailure.FailedTests))
+
+  /** Check the producer's sealed negative interpretation. Aggregate observations do not name defective tests. */
+  private[admission] def verifiedTestReportFailure(facts: Facts, evidence: SbtCompletionEvidence,
+    selectedSuites: Option[TestOnlySuites] = None): Boolean =
+    _verified_test_report_failure(facts, evidence, selectedSuites, legacyzero = false)
+
+  private[admission] def verifiedLegacyZeroTestReport(evidence: SbtCompletionEvidence): Boolean =
+    _verified_test_report_failure(Facts(Kind.TestOnly, Outcome.Unverified, None,
+      Some(SbtTestSelectionFailure.ZeroTests.toString)), evidence, None, legacyzero = true)
+
+  private def _verified_test_report_failure(facts: Facts, evidence: SbtCompletionEvidence,
+    selectedsuites: Option[TestOnlySuites], legacyzero: Boolean): Boolean =
+    testReportFailure(facts).exists { reason =>
+      if (facts.kind == Kind.Test && facts.effectiveTestScope == SbtTestScope.Full)
+        confirmedFullReportFailure(evidence) && selectedsuites.isEmpty && evidence.testSelection.isEmpty &&
+          evidence.testObservation.isEmpty && evidence.admissionReport.isEmpty && evidence.validationMode.isEmpty &&
+          evidence.discovery.isEmpty && evidence.batch.isEmpty
+      else {
+        val rejected = evidence.outcome == SbtExecutionOutcome.TestValidationFailed(reason) ||
+          evidence.outcome == SbtExecutionOutcome.UnverifiedTests(reason)
+        rejected && evidence.fullReport.isEmpty && evidence.batch.isEmpty && (if (facts.kind == Kind.TestOnly) {
+          evidence.admissionReport.isEmpty && evidence.testSelection.contains(SbtTestSelectionResult.Rejected(reason)) &&
+            (reason match {
+              case SbtTestSelectionFailure.FailedTests => evidence.testObservation.exists { observed =>
+                _failed_test_observation(observed) || _unquantified_multi_suite_failure(observed, selectedsuites)
+              }
+              case SbtTestSelectionFailure.ZeroTests => evidence.testObservation.exists(_zero_test_observation(_, legacyzero))
+              case _ => evidence.testObservation.forall(_.captureComplete)
+            })
+        } else evidence.testSelection.isEmpty && evidence.admissionReport.exists { report =>
+          report.disposition.contains(reason) &&
+            report.selected.map((suite, test) => AdmissionCase(suite, test)) == facts.admissionCases.getOrElse(Vector.empty)
+        })
+      }
+    }
+
+  private def _zero_test_observation(observed: SbtTestObservation, legacy: Boolean): Boolean =
+    observed.captureComplete && observed.suiteNames.isEmpty && observed.testsRun.contains(0L) &&
+      observed.completedSuites.contains(0L) && observed.abortedSuites.contains(0L) && observed.failed.contains(0L) &&
+      (if (legacy) observed.succeeded.forall(_ == 0L) && observed.canceled.forall(_ == 0L)
+       else observed.succeeded.contains(0L) && observed.canceled.contains(0L))
+
+  private def _failed_test_observation(observed: SbtTestObservation): Boolean = {
+    val demonstrated = for {
+      total <- observed.testsRun
+      succeeded <- observed.succeeded
+      failed <- observed.failed
+      canceled <- observed.canceled
+      aborted <- observed.abortedSuites
+    } yield total >= 0L && succeeded >= 0L && succeeded <= total && failed == total - succeeded &&
+      canceled >= 0L && aborted >= 0L && (failed > 0L || canceled > 0L || aborted > 0L)
+    observed.captureComplete && demonstrated.contains(true) &&
+      Vector(observed.completedSuites, observed.ignored, observed.pending).forall(_.forall(_ >= 0L))
+  }
+
+  /** Several explicit suite invocations can have a sealed verdict without one aggregate summary. */
+  private def _unquantified_multi_suite_failure(observed: SbtTestObservation, selectedsuites: Option[TestOnlySuites]): Boolean =
+    observed.captureComplete && selectedsuites.exists(suites => suites.valid && suites.classes.size > 1 &&
+      _consistent_multi_suite_names(observed, suites)) &&
+      Vector(observed.testsRun, observed.completedSuites, observed.abortedSuites, observed.succeeded, observed.failed,
+        observed.canceled, observed.ignored, observed.pending).forall(_.isEmpty)
+
+  private def _consistent_multi_suite_names(observed: SbtTestObservation, suites: TestOnlySuites): Boolean =
+    observed.nameConfirmation match {
+      case SbtSuiteNameConfirmation.Complete =>
+        observed.suiteNames.size == suites.classes.size && suites.classes.forall { name =>
+          val shortname = name.substring(name.lastIndexOf('.') + 1)
+          observed.suiteNames.exists(actual => actual == name || actual == shortname)
+        }
+      case SbtSuiteNameConfirmation.Partial | SbtSuiteNameConfirmation.Unknown => true
+      case SbtSuiteNameConfirmation.Contradictory => false
+    }
 
   final case class AdmissionCase(suite: String, test: String)
   object AdmissionCase {
@@ -168,7 +305,7 @@ private[smworkflow] object WorkflowSbtValidation {
         case Outcome.Failed => selection.isEmpty &&
           (reason.isEmpty || (kind == Kind.TestOnly && formalTestFailure(reason)))
         case Outcome.Unverified => selection.isEmpty &&
-          (((kind == Kind.TestOnly || kind == Kind.Test) && reason.exists(x => SbtTestSelectionFailure.values.exists(_.toString == x))) ||
+          (((kind == Kind.TestOnly || kind == Kind.Test) && _selection_failure(reason).nonEmpty) ||
             (kind == Kind.TestCompile && reason.contains("DiscoveryUnavailable") && mode.isEmpty && batch.isEmpty))
         case _ => selection.isEmpty && reason.isEmpty
       })
@@ -279,6 +416,31 @@ private[smworkflow] object WorkflowSbtValidation {
       else Consequence.stateConflict("SBT observation has invalid capture or contradictory facts")
   } yield WorkflowValidation.Attempt(request, commonProcess(result.processResult.termination),
     commonVerdict(facts.outcome), commonEvidence(facts))
+
+  /** Translate only authoritative same-process compiler observations; retain
+    * the original sidecar separately so absent and non-authoritative evidence
+    * remain distinguishable in the owning receipt. */
+  def compilerEvidenceC(candidate: WorkflowDevelopmentController.Candidate,
+    result: SbtExecutionResult): Consequence[Option[WorkflowValidation.CompilerEvidenceInput]] = {
+    if (result == null || result.processResult == null || result.compilerEvidenceJson == null)
+      Consequence.stateConflict("SBT compiler evidence has no actual process")
+    else result.compilerEvidenceJson match {
+      case None => WorkflowValidation.compilerEvidenceC(candidate, None)
+      case Some(raw) => SbtCompilerEvidence.decodeRetainedC(raw, result.processResult).flatMap { evidence =>
+        if (evidence.disposition != SbtCompilerEvidenceDisposition.Authoritative ||
+          evidence.configurations.size != 1 || evidence.diagnostics.isEmpty)
+          WorkflowValidation.compilerEvidenceC(candidate, None)
+        else {
+          val provider = new WorkflowValidation.CompilerEvidenceProvider {
+            def evidenceC(current: WorkflowDevelopmentController.Candidate) = Consequence.success(Some(
+              WorkflowValidation.CompilerEvidenceInput(candidate, evidence.configurations.head.identity,
+                evidence.diagnostics.map(_.message), evidence.diagnostics.map(_.source.path).distinct)))
+          }
+          WorkflowValidation.compilerEvidenceC(candidate, Some(provider))
+        }
+      }
+    }
+  }
 
   /** Independently retained fields observed on the actual SBT target. */
   final case class ObservedTarget(workspace: String, selectionInput: Option[WorkflowValidation.SelectionInput],

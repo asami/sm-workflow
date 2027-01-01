@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import SplitPhaseExplicitProposalPrecheck.{SourceReference, WorkItemIdentity}
 import SplitPhaseExplicitBoundaryValidation.Validated
@@ -40,7 +42,7 @@ private[smworkflow] object SplitPhaseExplicitPartitionComputation {
   final class Candidate private[SplitPhaseExplicitPartitionComputation] (
     val cutAfterIndices: Vector[Int], val children: Vector[ChildRange]
   )
-  final case class UnresolvedItem(identity: WorkItemIdentity, reason: String)
+  final case class UnresolvedItem(identity: WorkItemIdentity, reason: String) derives io.circe.Codec.AsObject
   enum NoCandidateReason { case NoAuthorizedSplitBoundary, EverySplitExceedsEightHours }
   sealed trait Outcome { def input: Input }
   final class Enumerated private[SplitPhaseExplicitPartitionComputation] (

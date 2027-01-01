@@ -7,7 +7,8 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult}
+import org.goldenport.cncf.processexecution.{ProcessExecutionTermination,
+  SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -17,13 +18,16 @@ import GoalPhaseOrderedProgression as O
 import GoalPhaseNativeValidation as V
 import GoalPhaseRuntimeRepairControl as R
 import GoalPhaseDependencySourceRevision as D
+import WorkflowSbtValidation as S
+import RepositorySyncNativeMergeValidation as M
 
-/** Append-only ordinary repair for a genuinely ended selected Step TestOnly
+/** Append-only ordinary repair for a genuinely ended selected Step test check
   * whose complete native report was unverified. Historical validation
   * remains failed and unverified. No old process is replayed or reclassified.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseStepTestReportRepair {
@@ -104,13 +108,15 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         actualcandidate.payload.candidate.contains(actualvalidation.payload.candidate) &&
         controller.decision.contains("Selected native checks failed: " + _checks_reference(actualvalidation)),
         "Decision changes its original candidate, Step or failed receipt identity")
+      _ <- _check(_managed_report_reference(actualvalidation.payload).forall(_.intent.ownerContext.session == from.identity),
+        "managed test report completion crosses its original Session")
       _ <- _dependency_source_c(from, controller, actualcandidate.payload, actualvalidation.payload, requiredchecks, dependencyChain)
       _ <- _coverage_c(controller.stepValidationChecks, requiredchecks, actualvalidation.payload)
       directive = _directive(actualvalidation.payload, reason)
       _ <- controller.continueStepTestReportRepairC(_checks_reference(actualvalidation), directive)
       encoded <- WorkflowInstanceRecordJsonV1.encodeC(from)
       native <- io.circe.parser.parse(encoded).fold(e => F.invalid(e.getMessage), Consequence.success)
-    } yield Some(new Source(from, controller, actualcandidate, actualvalidation, reason, directive, native))
+    } yield Some(new Source(from, controller, actualcandidate, actualvalidation, reason.toString, directive, native))
   } yield selected
 
   final case class FrozenDependencyBranch(contract: String, binding: ContextReference,
@@ -221,6 +227,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     saved <- retained match {
       case Some(value) => Consequence.success(value)
       case None => for {
+        _ <- _verify_managed_report_c(core, source.validation.payload)
         value <- Consequence.success(payload(source))
         state <- admittedStateC(source, value)
         _ <- _relation_c(source.exhausted, source.targetStage)
@@ -269,28 +276,121 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
       value.newAttempts.isEmpty && value.dependencyExecutions.isEmpty && value.assessment.isEmpty && value.receipts.nonEmpty &&
       value.receipts.size <= value.selected.size &&
       V.successful(value.receipts.dropRight(1), value.selected) &&
-      value.receipts.zip(value.selected).forall { (receipt, check) =>
-        receipt.identity == check.identity && receipt.sbt.exists(facts => facts.kind == check.kind && facts.valid &&
-          (receipt.managedSbt.exists(ref => ref.stdoutComplete && ref.stderrComplete &&
-            (facts.outcome == WorkflowSbtValidation.Outcome.Succeeded ||
-              ref.diagnosis.exists(_.sources.forall(_.textStatus == "complete")))) ||
-            receipt.processObservation.exists(process => WorkflowSbtCapture.valid(process, facts) &&
-              WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
-              WorkflowSbtCapture.text(process.stderr).textStatus == "complete")))
-      } && {
-        val last = value.receipts.last
-        val check = value.selected(value.receipts.size - 1)
-        check.dependency.isEmpty && check.kind == WorkflowSbtValidation.Kind.TestOnly &&
-          last.termination == "exited" && last.exitCode.contains(0) &&
-          last.sbt.exists(facts => facts.kind == WorkflowSbtValidation.Kind.TestOnly &&
-            facts.outcome == WorkflowSbtValidation.Outcome.Unverified && facts.selection.isEmpty) &&
-          _report_reason(value).nonEmpty
-      }
+      value.receipts.dropRight(1).forall(receipt => receipt.sbt.forall(facts =>
+        receipt.managedSbt.exists(ref => ref.stdoutComplete && ref.stderrComplete) ||
+          _complete_inline_report(receipt, facts))) && _report_reason(value).nonEmpty
 
-  private def _report_reason(value: V.Payload): Option[String] =
-    value.receipts.lastOption.flatMap(_.sbt).flatMap(_.reason).filter {
-      case "ZeroTests" => _zero_test_program(value).nonEmpty
-      case reason => Set("InvalidReport", "SuiteMismatch")(reason)
+  private def _complete_inline_report(receipt: M.Receipt, facts: S.Facts): Boolean =
+    receipt.processObservation.exists(process => WorkflowSbtCapture.valid(process, facts) &&
+      WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
+      WorkflowSbtCapture.text(process.stderr).textStatus == "complete")
+
+  private def _last_report(value: V.Payload): Option[(V.Check, M.Receipt, S.Facts)] = for {
+    check <- value.selected.lift(value.receipts.size - 1).filter(_.dependency.isEmpty)
+    receipt <- value.receipts.lastOption.filter(r => r.identity == check.identity &&
+      r.termination == "exited" && r.exitCode.contains(0))
+    facts <- receipt.sbt.filter(f => f.kind == check.kind && f.valid && f.outcome == S.Outcome.Unverified)
+  } yield (check, receipt, facts)
+
+  private def _legacy_complete_report(receipt: M.Receipt, facts: S.Facts): Boolean =
+    receipt.managedSbt.exists(ref => ref.stdoutComplete && ref.stderrComplete &&
+      (facts.outcome == S.Outcome.Succeeded || ref.diagnosis.exists(_.sources.forall(_.textStatus == "complete")))) ||
+      _complete_inline_report(receipt, facts)
+
+  /** Preserve the original v1 proof even when an old managed archive is no longer readable. */
+  private def _legacy_report_reason(value: V.Payload): Option[SbtTestSelectionFailure] = for {
+    report <- _last_report(value)
+    (check, receipt, facts) = report
+    if check.kind == S.Kind.TestOnly
+    reason <- Vector(SbtTestSelectionFailure.InvalidReport, SbtTestSelectionFailure.SuiteMismatch,
+      SbtTestSelectionFailure.ZeroTests).find(reason => facts.reason.contains(reason.toString))
+    if _legacy_complete_report(receipt, facts) &&
+      value.receipts.dropRight(1).forall(r => r.sbt.exists(_legacy_complete_report(r, _)))
+    if reason != SbtTestSelectionFailure.ZeroTests ||
+      ordinaryZeroTestReference(value).nonEmpty || _zero_test_program(value).nonEmpty
+  } yield reason
+
+  private def _report_reason(value: V.Payload): Option[SbtTestSelectionFailure] =
+    _legacy_report_reason(value).orElse(_last_report(value).flatMap { case (check, receipt, facts) =>
+      S.testReportFailure(facts).filter(_ => _new_managed_report_reference(value, check, receipt).nonEmpty)
+    })
+
+  private def _managed_report_reference(value: V.Payload): Option[WorkflowSbtCompletion.Reference] =
+    _legacy_report_reason(value) match {
+      case Some(SbtTestSelectionFailure.ZeroTests) => ordinaryZeroTestReference(value)
+      case Some(_) => None
+      case None => _last_report(value).flatMap { case (check, receipt, facts) =>
+        S.testReportFailure(facts).flatMap(_ => _new_managed_report_reference(value, check, receipt))
+      }
+    }
+
+  /** The owning native validation replay already binds the selected position and the actual attempt ordinal. */
+  private def _new_managed_report_reference(value: V.Payload, check: V.Check, receipt: M.Receipt):
+      Option[WorkflowSbtCompletion.Reference] =
+    if (check.native.isEmpty && !check.carLint && value.dependency.isEmpty && value.dependencySource.isEmpty &&
+        value.sourceConsumption.isEmpty && value.reviewFollowupFailure.isEmpty && value.sbtIntent.isEmpty &&
+        value.admissionReuse.isEmpty && value.fixCheckResumption.isEmpty && value.qualification.forall(q =>
+          !GoalPhaseReviewFollowup.applies(q.target) && !GoalPhaseReviewTestReselection.applies(q.target) &&
+            q.target.required.contains(check)))
+      _bound_report_reference(value, check, receipt)
+    else None
+
+  private def _bound_report_reference(value: V.Payload, check: V.Check, receipt: M.Receipt):
+      Option[WorkflowSbtCompletion.Reference] = for {
+    ref <- receipt.managedSbt.filter(r => r.valid && _text(r.program) && !r.program.exists(_.isControl) &&
+      r.termination == "exited" && r.exitCode.contains(0) && r.stdoutComplete && r.stderrComplete)
+    intent = ref.intent
+    target = intent.target
+    context = intent.ownerContext
+    if intent.operation == WorkflowManagedProcessExecution.validationOperation(check.kind) &&
+      target.workspace.value == check.workspaceIdentity && target.testScope == check.effectiveTestScope &&
+      target.testOnlySuites == check.testOnlySuites && !target.discovery && target.batch.isEmpty &&
+      context.attempt >= 0 && context.step.contains(value.step) &&
+      context.sourceRevision.value.toString == value.sourceRevision &&
+      context.candidateHead.value == value.candidate.head && context.candidateTree.value == value.candidate.tree &&
+      context.check == check.identity
+  } yield ref
+
+  /** Select the compact receipt without loading process evidence during replay. */
+  private[admission] def ordinaryZeroTestReference(value: V.Payload): Option[WorkflowSbtCompletion.Reference] = for {
+    payload <- Option(value).filter(v => v.qualification.isEmpty && v.dependency.isEmpty &&
+      v.dependencySource.isEmpty && v.sourceConsumption.isEmpty && v.reviewFollowupFailure.isEmpty &&
+      v.outcome.contains("failed") && v.sbtIntent.isEmpty && v.newAttempts.isEmpty && v.stopped.isEmpty &&
+      v.admissionFailures.isEmpty && v.uncertainties.isEmpty)
+    report <- _last_report(payload)
+    (check, receipt, facts) = report
+    if facts.reason.contains(SbtTestSelectionFailure.ZeroTests.toString) && check.kind == S.Kind.TestOnly &&
+      check.metadata.isEmpty && check.operation.isEmpty && check.native.isEmpty && check.hostIdentity.isEmpty &&
+      !check.carLint && check.testOnlySuites.isEmpty
+    ref <- _bound_report_reference(payload, check, receipt)
+    target = ref.intent.target
+    if ref.intent.ownerContext.attempt == 0 && target.scenario.isEmpty && target.estimate.isEmpty &&
+      target.validationMode.isEmpty && target.validationProvider.isEmpty
+  } yield ref
+
+  /** The authorized reader already checks the retained intent and execution context. */
+  private[admission] def ordinaryZeroTestEvidenceValid(ref: WorkflowSbtCompletion.Reference,
+    observed: WorkflowSbtCompletion.Observed): Boolean =
+    _complete_report_evidence(ref, observed) && S.verifiedLegacyZeroTestReport(observed.evidence)
+
+  private def _complete_report_evidence(ref: WorkflowSbtCompletion.Reference, observed: WorkflowSbtCompletion.Observed): Boolean = {
+    val completion = observed.completion
+    completion.provenance.programIdentity == ref.program && completion.termination == ProcessExecutionTermination.Exited(0) &&
+      completion.stdout.complete && completion.stdout.retainedBytes == ref.stdoutBytes &&
+      completion.stderr.complete && completion.stderr.retainedBytes == ref.stderrBytes
+  }
+
+  private def _verify_managed_report_c(core: ActionCall.Core, value: V.Payload): Consequence[Unit] =
+    _managed_report_reference(value).fold(Consequence.unit) { ref =>
+      val legacyzero = _legacy_report_reason(value).contains(SbtTestSelectionFailure.ZeroTests)
+      WorkflowManagedProcessExecution.readSbtCompletionC(core, ref.intent).flatMap {
+        case None => F.invalid("Step test report repair: original managed test completion is absent or unfinished")
+        case Some(observed) =>
+          val valid = if (legacyzero) ordinaryZeroTestEvidenceValid(ref, observed)
+            else _complete_report_evidence(ref, observed) && observed.completion.elapsedMillis == ref.elapsedMillis &&
+              value.receipts.last.sbt.exists(S.verifiedTestReportFailure(_, observed.evidence, ref.intent.target.testOnlySuites))
+          _check(valid, "original managed completion differs from its retained program, complete streams or typed test report")
+      }
     }
 
   private def _zero_test_program(value: V.Payload): Option[GoalPhaseReleaseFocusedTests.Program] = for {
@@ -419,16 +519,26 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     _ <- _check(afterroot == root && after == actual, "repair source drifted during read-only observation")
   } yield ()
 
-  private def _directive(value: V.Payload, reason: String): O.RepairDirective = {
+  private def _directive(value: V.Payload, reason: SbtTestSelectionFailure): O.RepairDirective = {
     val failed = value.selected(value.receipts.size - 1)
-    val selection = if (reason == "ZeroTests") _zero_test_program(value).map { program =>
+    val legacy = _legacy_report_reason(value).contains(reason)
+    val selection = if (legacy && reason == SbtTestSelectionFailure.ZeroTests) _zero_test_program(value).map { program =>
       " Make the fixed selection execute all intended tests in " + program.classes.mkString(", ") +
         " and verify that the new result covers those suites."
-    }.getOrElse("") else ""
-    O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " + reason,
-      Vector("Retain the original failed/unverified receipt for " + value.step + "; repair the selected test orchestration " +
-        "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +
-        "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract + selection))
+    }.orElse(ordinaryZeroTestReference(value).map { ref =>
+      " Repair discovery for the intended fixed selection of program " + ref.program + " in workspace " +
+        ref.intent.target.workspace.value + " (check " + failed.identity + "). Use normal TestOnly selection for fresh validation."
+    }).getOrElse("") else ""
+    if (legacy)
+      O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " + reason,
+        Vector("Retain the original failed/unverified receipt for " + value.step + "; repair the selected test orchestration " +
+          "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +
+          "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract + selection))
+    else
+      O.RepairDirective("Correct selected Step test validation for " + failed.identity + " after terminated unverified " + reason,
+        Vector("Retain the original failed/unverified receipt for " + value.step + ". Resolve the observed test failure or " +
+          "the unverified report and selection within the adopted Step scope. Use existing authority for any selection correction. " +
+          "Submit fresh semantic work before all applicable checks and independent review. Runtime contract: " + correctionContract))
   }
   private def _relation_c(exhausted: Boolean, stage: String): Consequence[Unit] =
     _check(domain.statemachine.GoalPhaseRunLifecycle.permits("Decision",

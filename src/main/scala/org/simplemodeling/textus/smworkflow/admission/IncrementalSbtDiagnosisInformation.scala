@@ -19,7 +19,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * paged case history. No work assignment, repair charge or execution occurs.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object IncrementalSbtDiagnosisInformation {
@@ -66,6 +67,9 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
 
   trait SourceReader {
     def readC(path: String): Consequence[Option[String]]
+    /** The retained receipt with its stored output, when only a reference was kept. */
+    def receiptC(receipt: RepositorySyncNativeMergeValidation.Receipt): Consequence[RepositorySyncNativeMergeValidation.Receipt] =
+      Consequence.success(receipt)
   }
   private def _selection(v: V.GoalPhaseDiagnosticSelection): Selection =
     Selection(v.identity, v.kind, v.reason, v.check, v.stream, v.occurrenceLine, v.path)
@@ -161,7 +165,10 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
 
   def itemsC(work: WorkContext, selections: Vector[Selection], files: SourceReader): Consequence[Vector[Item]] = {
     val observed = scala.collection.mutable.Map.empty[String, Consequence[Option[String]]]
+    val receipts = scala.collection.mutable.Map.empty[String, Consequence[RepositorySyncNativeMergeValidation.Receipt]]
     val samecall = new SourceReader {
+      override def receiptC(receipt: RepositorySyncNativeMergeValidation.Receipt) =
+        receipts.getOrElseUpdate(receipt.identity, files.receiptC(receipt))
       def readC(path: String) = observed.getOrElseUpdate(path, files.readC(path))
     }
     selections.foldLeft(Consequence.success(Vector.empty[Item])) { (acc, selection) => for {
@@ -188,7 +195,9 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
       val result = for {
         failure <- work.failure
         check <- failure.selected.find(_.identity == s.check.get)
-        receipt <- failure.receipts.find(_.identity == check.identity)
+        retained <- failure.receipts.find(_.identity == check.identity)
+        // An unreadable record leaves the reference, which has no text to return.
+        receipt = files.receiptC(retained).fold(_ => retained, identity)
         view = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, failure.sourceRevision, failure.candidate)
         source <- view.sources.find(_.stream == s.stream.get)
       } yield {
@@ -371,6 +380,8 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
         val store = CommonEvidence.storage(core, policy)
         val workContext = context(work)
         val read = new SourceReader {
+          override def receiptC(receipt: RepositorySyncNativeMergeValidation.Receipt) =
+            WorkflowSbtCompletion.withOutputC(core, receipt)
           def readC(path: String) = if (workContext.finite) for {
             snapshot <- workContext.candidate.map(Consequence.success).getOrElse(Consequence.stateConflict("Retained candidate unavailable"))
             tree <- GitObjectId.parseC(snapshot.tree)

@@ -149,9 +149,22 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
     _setup(repository, (Vector("add", "--") ++ paths)*)
     _setup(repository, "commit", "--no-verify", "--no-gpg-sign", "-m", "Specification-owned tiny source baseline")
   }
-  private def _submit(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult, result: Json, label: String): F.Result =
+  private def _submit(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult, result: Json, label: String): F.Result = {
+    val reference = V.WorkflowArtifactReference("specification-" + label, "1")
+    val role = request.work.flatMap(_.operatingProfile).flatMap(value =>
+      json(value).hcursor.downField("dispatch").get[String]("role").toOption)
+    val execution = role.map { selected =>
+      val executor = "specification-formal-source-implementation"
+      val requirement = json(request.issuedWorkContext.get.executionRequirement).hcursor.downField("disposition")
+      val origin = requirement.get[String]("origin_context_identity")
+        .orElse(requirement.get[String]("originContextIdentity")).toOption.get
+      V.WorkflowExecutionEvidence(Vector(reference), Some(executor), None,
+        Some(V.WorkflowExecutionObservation(requirement.get[String]("placement").toOption.get, origin, executor, selected)))
+    }
     scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
-      "--result", result.noSpaces, "--resultReference", json(V.WorkflowArtifactReference("specification-" + label, "1").toRecord()).noSpaces))
+      "--result", result.noSpaces, "--resultReference", json(reference.toRecord()).noSpaces) ++
+      execution.toVector.flatMap(value => Vector("--executionEvidence", json(value.toRecord()).noSpaces)))
+  }
   private def _completed(request: V.GoalPhaseAdvanceResult): Json = {
     val dispositions = request.work.get.issues.toVector.flatMap(_.issues).filter(_.status != "RESOLVED").map(issue =>
       V.GoalPhaseIssueDisposition(issue.identity, "FIXED", "SPECIFICATION-OWNED correction in declared source ownership", None))
@@ -162,13 +175,16 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
   }
   private def _evidence(scenario: F.Scenario, purpose: String, described: F.Result,
     answer: Json, reference: V.WorkflowArtifactReference, execution: V.WorkflowExecutionEvidence, label: String,
-    participant: Option[String]): Unit = {
-    val input = V.WorkflowEvidencePreparationInput("GoalPhase", purpose, described.invocation.stdout.toUri.toASCIIString,
+    participant: Option[String], expanded: Option[V.GoalPhaseAdvanceResult] = None): Unit = {
+    val request = expanded.map(value => _save(scenario, label + "-assigned-result", json(value.toRecord())))
+      .getOrElse(described.invocation.stdout.toUri.toASCIIString)
+    val input = V.WorkflowEvidencePreparationInput("GoalPhase", purpose, request,
       _save(scenario, label + "-answer", answer), _save(scenario, label + "-reference", json(reference.toRecord())),
       _save(scenario, label + "-execution", json(execution.toRecord())), "normal-development-host",
       Instant.now().toString, "entity:smworkflow.cli.host_evidence", participant)
-    val prepared = scenario.prepareHostInput("prepareEvidence", input.toRecord())
-    prepared.exitCode shouldBe 0
+    val prepared = scenario.callService("NativeWorkflowPreparationService", "prepareEvidence",
+      Vector("--input", json(input.toRecord()).noSpaces, "--preparationFormat", "legacy-full"))
+    withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
     scenario.selectPreparedImport(prepared)
   }
   private def _close(scenario: F.Scenario, task: Path, review: F.Result, label: String): F.Result = {
@@ -311,21 +327,23 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
     F.reopenInstalledRepository(root, host, plan, 500)
   }
 
-  private def _approve_dependency(scenario: F.Scenario, task: Path, original: V.GoalPhaseAdvanceResult): D.Selection = {
+  private def _approve_dependency(scenario: F.Scenario, task: Path, original: F.Result): D.Selection = {
     val binding = scenario.host.goal.dependencyValidation.get
     val proposal = GoalPhaseDependencyScope.Proposal("report-dependency-scope", "1", "IMPLEMENTATION", binding.requester,
       binding.dependency, ContextReference("report-linked-api", "1"), "SPECIFICATION-OWNED source-linked work", binding.paths,
       Vector("Validate the exact dependency candidate"), Vector(ContextReference("step-1", "1")), Vector.empty)
-    _submit(scenario, original, Json.obj("outcome" -> "decision-needed".asJson, "summary" -> "SPECIFICATION-OWNED dependency request".asJson,
+    val offered = scenario.readGoalPhaseResult(original)
+    _submit(scenario, offered, Json.obj("outcome" -> "decision-needed".asJson, "summary" -> "SPECIFICATION-OWNED dependency request".asJson,
       "findings" -> Json.arr(), "dependencyProposal" -> proposal.asJson), "report-dependency-proposal")
       .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
     val question = scenario.advance(task)
-    val request = question.business[V.GoalPhaseAdvanceResult]
+    val request = scenario.readGoalPhaseResult(question)
     request.kind shouldBe "Human"
     val answer = V.GoalPhaseOrderedDecisionAnswer("ApproveDependencyScope", "SPECIFICATION-OWNED exact source-linked unit")
     val reference = V.WorkflowArtifactReference("report-dependency-approval", "1")
     val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("specification-human"), None, None)
-    _evidence(scenario, "human", question, json(answer.toRecord()), reference, execution, "report-dependency", Some("participant"))
+    _evidence(scenario, "human", question, json(answer.toRecord()), reference, execution,
+      "report-dependency", Some("participant"), Some(request))
     scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
       "--answer", json(answer.toRecord()).noSpaces, "--resultReference", json(reference.toRecord()).noSpaces,
       "--executionEvidence", json(execution.toRecord()).noSpaces)).business[V.GoalPhaseOrderedDecisionSubmissionResult].accepted shouldBe true
@@ -438,6 +456,151 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
     summon[ValueReader[A]].readC(take(new RecordDecoder().json(Files.readString(path)))))
   private def _business(path: Path): V.GoalPhaseAdvanceResult = _public[V.GoalPhaseAdvanceResult](path)
 
+  private[admission] def qualifyFormalRelease(): Path = {
+    import GoalPhaseFormalReleaseEvidence as Release
+    import org.simplemodeling.textus.smworkflow.preparation.NativeDependencySourceRevisionPreparation
+    val scenario = _fresh()
+    val root = scenario.root
+    val primary = Path.of(scenario.host.target.root)
+    val checklist = "docs/checklist.md"
+    scenario.selectOfflineAiRuntime(isolateHome = true)
+    Files.writeString(primary.resolve(checklist), "# Current steps\n")
+    _commit_setup(primary, Vector(checklist))
+    val task = scenario.ownTask("formal-release-source")
+    val prepared = scenario.callService("NativeWorkflowPreparationService", "prepareGoalStart",
+      Vector("--input", json(scenario.selectedGoalPreparationInput.toRecord()).noSpaces, "--preparationFormat", "legacy-full"))
+    withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
+    scenario.selectPreparedImport(prepared)
+    scenario.retain(task, scenario.start().business[V.GoalPhaseStartResult])
+    val session = scenario.retrieve(task)
+    def normalized(value: V.GoalPhaseAdvanceResult): V.GoalPhaseAdvanceResult =
+      value.copy(controlSummary = value.controlSummary.map(record =>
+        GoalPhaseNativeMetadata.record(GoalPhaseNativeMetadata.normalizePublicJson(json(record))
+          .fold(error => fail(error), identity))))
+    val (phase, step) = GoalPhaseStrategyDesignFixture.designs(scenario.plan)
+    var designs = Map("phase" -> phase.asJson, "step" -> step.asJson)
+    var firstResult = scenario.advance(task)
+    var first = scenario.readGoalPhaseResult(firstResult)
+    while (first.kind == "Wait" && designs.nonEmpty) {
+      val ready = normalized(first)
+      val kind = ready.controlSummary.flatMap(_.getString("strategyKind")).getOrElse(fail(ready.message))
+      val caller = ready.controlSummary.flatMap(_.getString("callerIdentity")).getOrElse(fail(ready.message))
+      val design = designs.getOrElse(kind, fail(ready.message))
+      GoalPhaseStrategyDesignFixture.admit(root, session, caller, kind, design, ready,
+        input => scenario.call("command", "claimGoalPhaseStrategicAttempt", Vector(
+          "--input", json(input.toRecord()).noSpaces)).business[V.GoalPhaseStrategicClaimResult],
+        report => normalized(scenario.call("command", "reportGoalPhaseStrategicObservation", Vector(
+          "--input", json(report.toRecord()).noSpaces)).business[V.GoalPhaseAdvanceResult]))
+      designs = designs.removed(kind)
+      firstResult = scenario.advance(task)
+      first = scenario.readGoalPhaseResult(firstResult)
+    }
+    first.work.map(_.kind) shouldBe Some("ImplementStep")
+    val approved = _approve_dependency(scenario, task, firstResult)
+    val issued = scenario.readGoalPhaseResult(scenario.advance(task))
+    val old = scenario.host.goal.dependencyValidation.get
+    val dependency = Path.of(old.root)
+    Files.writeString(primary.resolve("value.txt"), "expected\n")
+    Files.createDirectories(dependency.resolve("src/main/scala"))
+    Files.writeString(dependency.resolve(_marker), "object SourceMarker { def value: String = \"canonical\" }\n")
+    Files.writeString(dependency.resolve("value.txt"), "expected\n")
+    _submit(scenario, issued, _completed(issued).mapObject(_.add("dependencyValidation", approved.asJson)),
+      "formal-source-implementation").business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+
+    _commit_setup(primary, Vector("value.txt"))
+    val projection = GoalPhasePlanRevision.Proposal("formal-release-reconstruction", "1",
+      "Specification-owned reconstruction retains the actual Plan and prior Submit", scenario.plan)
+    val reconstruction = V.GoalPhaseDevelopmentReconstructionInput(session, "docs/phase.md", checklist,
+      GoalPhaseNativeMetadata.record(projection.asJson), "Select the current clean primary checkpoint")
+    val reconstructed = scenario.call("command", GoalPhaseDevelopmentReconstruction.operation, Vector(
+      "--input", json(reconstruction.toRecord()).noSpaces)).business[V.GoalPhaseAdvanceResult]
+    reconstructed.condition shouldBe Some("phase.InspectCandidate")
+    reconstructed.sessionId shouldBe session
+    _commit_setup(dependency, Vector("value.txt", _marker))
+    val publisher = root.resolve("separate-formal-release-producer")
+    _setup(dependency, "clone", "--local", dependency.toString, publisher.toString)
+    val observed = _native(scenario)(RepositorySyncManagedGitObservation.observeInWorkspaceC(_, old.dependency.workspace))
+    val binding = old.copy(revision = 2, base = O.Snapshot(observed.head, observed.tree))
+    val process = _configured(root, "textus.subsystem.process-execution.plan")
+    val all = (_array(process, "gitPrograms") ++ _source_reads(binding, root)).groupBy(p =>
+      (p.hcursor.get[String]("target").toOption, p.hcursor.get[String]("operation").toOption,
+        p.hcursor.get[String]("selectionId").toOption)).values.map(_.last).toVector
+    _update(root, "textus.subsystem.process-execution.plan" ->
+      _grants(process.mapObject(_.add("gitPrograms", all.asJson))))
+    val consumption = R.Consumption(binding.requester.workspace, binding.root, Vector.empty,
+      binding.paths.map(R.ExpectedMode(_, "100644")), _checks.take(2).map(_route) ++ binding.checks.map(check =>
+        R.CheckProgram(check.identity, binding.dependency.workspace, check.kind.wire, binding.dependency.workspace + "-" + check.kind.wire)))
+    _select_source(scenario, binding, consumption)
+    val coverage = R.Coverage(ContextReference("report-dependency-approval", "1"),
+      Vector("Validate the exact dependency candidate"), binding.checks.map(_.identity))
+    val source = R.Proposal(R.sourceSchema, ContextReference(binding.identity, "2"), "committed", Vector.empty,
+      Vector(coverage), consumption)
+    val reference = ContextReference("specification-release-attestation", "1")
+    val delivery = ContextReference("specification-source-delivery", "1")
+    val proposal = C.Proposal(C.formalReleaseProposalSchema, source, C.SourceEvidence.Formal(reference), delivery, None)
+    val descriptionInput = V.GoalPhaseDependencySourceRevisionDescriptionInput(session, GoalPhaseNativeMetadata.record(proposal.asJson))
+    val descriptionArgs = Vector("--input", json(descriptionInput.toRecord()).noSpaces)
+    val missing = scenario.call("command", R.describeOperation, descriptionArgs)
+    missing.exitCode should not be 0
+    Files.readString(missing.invocation.stderr) should include("was not provisioned")
+
+    val component = _native(scenario)(core => Consequence.success(core.component.get.core.instanceId.canonicalKey))
+    val coordinate = Release.MavenCoordinate("org.example", "specification-dependency", "1.0.0")
+    val destination = "https://releases.example.invalid/maven/"
+    val artifacts = Vector("jar", "pom").map(extension =>
+      Release.PublishedArtifact(extension, destination + coordinate.path(extension), "a" * 64, "a" * 64))
+    val receipt = Release.Receipt(Release.schema, Release.context(component, session, "participant", binding),
+      Release.Release(binding.dependency.repository, binding.dependency.identity, binding.base.head, binding.base.tree,
+        "specification-release-publisher", Some(publisher.toString), "specification Maven transfer and public readback",
+        ContextReference("specification-provenance", "1"), ContextReference("specification-terminal-release", "1"), "published",
+        ContextReference("specification-public-readback", "1"), coordinate, destination, artifacts))
+    val release = take(NativeDependencySourceRevisionPreparation.prepareFormalReleaseC(receipt, reference,
+      "normal-development-host", Instant.now()))
+    val importPath = root.resolve("formal-release-import.json")
+    Files.writeString(importPath, Json.obj("datastore" -> Json.arr(Json.obj(
+      "collection" -> "entity:smworkflow.cli.host_evidence".asJson,
+      "records" -> Json.arr(json(release.record).mapObject(_.add("id", release.recordIdentity.asJson)))))).noSpaces)
+    val descriptionResult = scenario.call("command", R.describeOperation, descriptionArgs :+
+      s"--textus.import.data.file=$importPath")
+    val described = descriptionResult.business[V.GoalPhaseDependencySourceRevisionDescriptionResult]
+    val target = take(R.targetC(described.target))
+    target.canonicalOrigin.get.formalRelease.get.receipt shouldBe receipt
+    target.canonicalOrigin.get.formalRelease.get.receipt.release.producerWorkspace should not be Some(binding.root)
+    C.authorityReuse(target) shouldBe None
+    val human = V.WorkflowArtifactReference("specification-formal-source-human", "1")
+    val input = V.GoalPhaseDependencySourceRevisionAdoptionInput(session, described.target, C.choice,
+      "Specification-owned Human adopts this exact described source", human)
+    val adoptArgs = Vector("--input", json(input.toRecord()).noSpaces)
+    scenario.call("command", R.adoptionOperation, adoptArgs).exitCode should not be 0
+    val execution = V.WorkflowExecutionEvidence(Vector(human,
+      V.WorkflowArtifactReference(reference.identity, reference.revision),
+      V.WorkflowArtifactReference(delivery.identity, delivery.revision)), Some("participant"), None, None)
+    _evidence(scenario, "dependency-source-revision", descriptionResult, json(input.toRecord()), human, execution,
+      "formal-release-source", Some("participant"))
+    val atAdoption = _calls(root)
+    scenario.call("command", R.adoptionOperation, adoptArgs)
+      .business[V.GoalPhaseDependencySourceRevisionAdoptionResult].accepted shouldBe true
+    val adopted = _snapshot(scenario, session)
+    scenario.call("command", R.adoptionOperation, adoptArgs)
+      .business[V.GoalPhaseDependencySourceRevisionAdoptionResult].accepted shouldBe true
+    _snapshot(scenario, session) shouldBe adopted
+    _calls(root) shouldBe atAdoption
+
+    val next = scenario.readGoalPhaseResult(scenario.advance(task))
+    next.sessionId shouldBe session
+    next.work.get.kind shouldBe "ReviewStep"
+    next.repairProgress shouldBe reconstructed.repairProgress
+    val review = next.work.get.review.get
+    review.checks.map(_.identity) shouldBe _checks.take(2).map(_.identity)
+    val dependencyReview = GoalPhaseNativeMetadata.normalizePublicJson(json(review.dependencyValidations.last))
+      .fold(error => fail(error), identity)
+    dependencyReview.hcursor.get[Vector[Json]]("checks").toOption.get
+      .map(_.hcursor.get[String]("checkIdentity").toOption.get) shouldBe _dependent.map(_.identity)
+    scenario.invocations.flatMap(invocation => Files.readAllLines(invocation.stderr).toArray.toVector.map(_.toString))
+      .exists(line => line.contains("[cncf-sbt-event]") && line.contains("publish-local")) shouldBe false
+    root
+  }
+
   "Installed same-root canonical Phase check continuation" should {
     "retain the actual old refusals and resume the same Session with its declared Phase route" in {
       val old = _required("smworkflow.spec.sameRootPhaseOldCar")
@@ -458,7 +621,7 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
         scenario.selectPreparedImport(prepared)
         val started = scenario.start().business[V.GoalPhaseStartResult]
         scenario.retain(task, started)
-        val original = scenario.advance(task).business[V.GoalPhaseAdvanceResult]
+        val original = scenario.advance(task)
         val selection = _approve_dependency(scenario, task, original)
         val resumed = scenario.advance(task).business[V.GoalPhaseAdvanceResult]
         Files.writeString(Path.of(scenario.host.target.root).resolve("value.txt"), "expected\n")
@@ -543,6 +706,18 @@ final class NativeSameRootCanonicalPhaseCheckContinuationCliSpec extends AnyWord
         case Some(value) => sys.props.update("smworkflow.spec.componentFile", value)
         case None => sys.props.remove("smworkflow.spec.componentFile")
       }
+    }
+  }
+}
+
+@DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.DependencyValidationTestDeclaration])
+final class NativeFormalReleaseDependencySourceCliSpec extends AnyWordSpec {
+  "Installed canonical adoption of a formal release" should {
+    "require trusted scoped and actual Human evidence before one ordinary Advance" in {
+      val root = new NativeSameRootCanonicalPhaseCheckContinuationCliSpec().qualifyFormalRelease()
+      info("FORMAL_RELEASE_INSTALLED_FIXTURE=" + root)
     }
   }
 }

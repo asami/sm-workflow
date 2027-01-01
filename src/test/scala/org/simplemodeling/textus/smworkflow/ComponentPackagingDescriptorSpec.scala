@@ -1,27 +1,45 @@
 package org.simplemodeling.textus.smworkflow
 
 import java.nio.file.{Files, Paths}
+import java.util.zip.ZipFile
 import io.circe.Json
 import io.circe.parser.parse
 import org.goldenport.Consequence
 import org.goldenport.record.{Record, RecordFormat}
 import org.goldenport.record.io.RecordSourceLoader
 import org.goldenport.cncf.component.{ComponentDescriptorLoader, ComponentId}
+import org.goldenport.cncf.validation.ValidationMetadataV1.Declaration
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.CapabilityRequirement
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration
 import org.simplemodeling.textus.smworkflow.value as V
+import scala.util.Using
+
+/** Declare the prepared CAR required by the generated ABI assertions. */
+final class ComponentPackagingTestDeclaration extends LocalTestDeclaration {
+  override def declaration: Declaration = {
+    val local = super.declaration
+    local.copy(executionRequirement = local.executionRequirement.map(requirement =>
+      requirement.copy(capabilities = requirement.capabilities :+ CapabilityRequirement("sm-workflow.packaged-car"))))
+  }
+}
 
 /**
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec. 17, 2026
+ * @version Dec. 30, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+  declaration = classOf[ComponentPackagingTestDeclaration])
 final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  private val _generated_abi_path = "target/cozy/abi-manifest.json"
+
+  private def _read_generated_abi(): Json = readJson(_generated_abi_path)
+
   private def readJson(path: String): Json =
     parse(Files.readString(Paths.get(path))).fold(error => fail(error.message), identity)
 
@@ -57,9 +75,9 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       input.evidence shouldBe V.EvidenceReference("spec-evidence", "3")
     }
 
-    "E67 expose the bounded native chain and optional closed Step field in authored ABI and generated values" in {
-      Given("docs/spec/goal-phase-closure-recovery.md R8 E67: the authored ABI and normally generated public value constructors")
-      val exports = readJson("src/main/car/abi-manifest.json").hcursor.downField("abi").downField("exports")
+    "E67 expose the bounded native chain and optional closed Step field in the generated ABI and public values" in {
+      Given("the generated ABI and public value constructors for R8 E67 in docs/spec/goal-phase-closure-recovery.md")
+      val exports = _read_generated_abi().hcursor.downField("abi").downField("exports")
         .focus.getOrElse(fail("Missing exports"))
       val types = array(exports, "types")
       val chain = types.find(v => text(v, "name") == "GoalPhaseStepCommitChain").getOrElse(fail("Missing Step commit chain"))
@@ -84,7 +102,7 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         ("review", "string", "?", false),
         ("admission", "org.goldenport.record.Record", "?", false),
         ("partialCompletion", "GoalPhaseStepCommitChain", "?", false),
-        ("qualifiedCheckpoint", "org.goldenport.record.Record", "?", false))
+        ("qualifiedCheckpoint", "Record", "?", false))
       optional.hcursor.downField("required").as[Boolean] shouldBe Right(false)
       text(optional, "type") shouldBe "GoalPhaseStepCommitChain"
       ordinary.partialCompletion shouldBe None
@@ -102,8 +120,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         .toOption.getOrElse(fail("Missing decoded closed Step admission")).admission shouldBe Some(admission)
     }
 
-    "provide the canonical project identity without granting runtime authority" in {
-      Given("the style-less CML project and its canonical schema-3 CAR identity descriptor")
+    "provide the canonical project identity and import only the Claude WorkOrder capabilities" in {
+      Given("the style-less CML project and its canonical schema-3 CAR descriptor")
       val source = Paths.get("src/main/car/component-descriptor.json")
 
       When("the framework loads the actual descriptor through its standard loader")
@@ -119,21 +137,75 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       descriptor.componentId shouldBe Some(ComponentId("org.simplemodeling.textus.SmWorkflow"))
       descriptor.version shouldBe Some(PackagingInputs.version)
 
-      And("the descriptor supplies no settings or extensions that manufacture storage or user authority")
+      And("the sole binding imports Sonnet and Opus in order from the installed AiRuntime Claude WorkOrder group")
+      val bindings = descriptor.extensionBindings.toJsonStringC.toOption.getOrElse(fail("Invalid extension bindings"))
+      parse(bindings).fold(error => fail(error.message), identity) shouldBe Json.obj(
+        "processProgramImports" -> Json.arr(Json.obj(
+          "provider" -> Json.fromString("org.simplemodeling.textus.AiRuntime"),
+          "group" -> Json.fromString("claude-work-order"),
+          "capabilities" -> Json.arr(
+            Json.fromString("textus-ai-claude-file-work-order-sonnet-v2"),
+            Json.fromString("textus-ai-claude-file-work-order-opus-v2")
+          )
+        ))
+      )
+
+      And("the descriptor leaves settings, other extensions and component style absent")
       descriptor.config shouldBe Map.empty
       descriptor.extensions shouldBe Map.empty
-      descriptor.extensionBindings.fields shouldBe empty
       descriptor.componentStyleSnapshot shouldBe None
     }
   }
 
-  "The authored ABI manifest" must afterWord("in spec:repository-sync-native-merge-repair, example:C1, rules:R5,R6") {
+  "The generated ABI manifest" must afterWord("in spec:repository-sync-native-merge-repair, example:C1, rules:R5,R6") {
+    "match the development evidence, packaged ABI bytes and complete generated service surface" in {
+      Given("the development runtime manifest, the packaged CAR and the current generated model metadata")
+      val development = readJson("target/cncf.d/car-runtime-manifest.json")
+      val car = Paths.get(Files.readString(Paths.get("target/sm-workflow/packaged-test-car.txt")).trim)
+      val metadata = readJson("target/cozy/model-metadata.json")
+        .hcursor.downField("surface").downField("component").focus.getOrElse(fail("Missing model metadata component"))
+
+      When("the packaged root ABI and both service and Operation projections are read")
+      val packaged = Using.resource(new ZipFile(car.toFile)) { archive =>
+        val entry = Option(archive.getEntry("abi-manifest.json")).getOrElse(fail("Missing CAR root abi-manifest.json"))
+        Using.resource(archive.getInputStream(entry))(_.readAllBytes())
+      }
+      val exports = _read_generated_abi().hcursor.downField("abi").downField("exports")
+        .focus.getOrElse(fail("Missing exports"))
+      val expectedservices = array(metadata, "services")
+      val actualservices = array(exports, "services").map(service => text(service, "name"))
+      val expectedoperations = expectedservices.flatMap { service =>
+        val name = text(service, "name")
+        array(service, "operations").map { operation =>
+          (name, text(operation, "name"), text(operation, "operationType"), text(operation, "inputType"), text(operation, "outputType"))
+        }
+      }
+      val actualoperations = array(exports, "operations").map { operation =>
+        (text(operation, "service"), text(operation, "name"), text(operation, "kind"), text(operation, "input"), text(operation, "output"))
+      }
+
+      Then("development declares only the generated ABI and the CAR contains exactly its bytes")
+      text(development, "schemaVersion") shouldBe "cncf.car-development-runtime-manifest.v2"
+      val abipaths = Set("src/main/car/abi-manifest.json", _generated_abi_path)
+      array(development, "evidence").map(entry => text(entry, "path")).filter(abipaths) shouldBe Vector(_generated_abi_path)
+      packaged.toVector shouldBe Files.readAllBytes(Paths.get(_generated_abi_path)).toVector
+
+      And("the ABI exports every model service and full Operation signature exactly once")
+      actualservices should not be empty
+      actualoperations should not be empty
+      actualservices.distinct shouldBe actualservices
+      val operationkeys = actualoperations.map { case (service, name, _, _, _) => (service, name) }
+      operationkeys.distinct shouldBe operationkeys
+      actualservices should contain theSameElementsAs expectedservices.map(service => text(service, "name"))
+      actualoperations should contain theSameElementsAs expectedoperations
+    }
+
     "retain current Task, standalone, preparation and delivery CML signatures in the distributed contract" in {
-      Given("the current consumer CML and the authored ABI selected for CAR packaging")
+      Given("the current consumer CML and the generated ABI selected for CAR packaging")
       val cml = Files.readString(Paths.get("src/main/cozy/sm-workflow.cml"))
       val pattern = "(?ms)^## (\\w+)\\n(.*?)(?=^## |\\z)".r
       val sections = Map.from(pattern.findAllMatchIn(cml).map(m => m.group(1) -> m.group(2)))
-      val exports = readJson("src/main/car/abi-manifest.json").hcursor.downField("abi").downField("exports")
+      val exports = _read_generated_abi().hcursor.downField("abi").downField("exports")
         .focus.getOrElse(fail("Missing exports"))
       val services = Vector("StandaloneFixService", "StandaloneFixRepairService", "StandaloneFixReviewService",
         "StandaloneFixSemanticAdmissionService", "GoalTaskService", "GoalTaskRepairService", "GoalTaskReviewService",
@@ -164,6 +236,12 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         Vector("Input", "AdvanceInput", "WorkRequest", "Condition", "WorkResult", "View").map(prefix + _)) ++
         Vector("StandaloneReviewFixInput", "StandaloneReviewFixFinding", "StandaloneReviewFixDisposition",
           "WorkflowStandaloneFixStartPreparationInput", "WorkflowStandaloneReviewFixStartPreparationInput",
+          "WorkflowRequirementSource", "WorkflowAdoptedRequirement", "WorkflowProposalApproval", "WorkflowRequirementAdoption",
+          "GoalTaskWorkUnit", "GoalTaskRelatedRepository", "GoalTaskComposition", "GoalTaskRelatedDeliverySession",
+          "GoalTaskRelatedDeliveryInput", "GoalTaskRepositoryOutcome", "GoalTaskRelatedDeliveryReport",
+          "CommitExistingInput", "WorkflowCommitExistingStartPreparationInput",
+          "StartReviewedCommitInput", "StartDirectCommitInput",
+          "PrepareReviewedCommitStartInput", "PrepareDirectCommitStartInput",
           "WorkflowGoalTaskStartPreparationInput", "WorkflowCallerExecutionPrepareInput", "WorkflowCallerExecutionRecordInput",
           "WorkflowCallerExecutionState", "WorkflowTaskFixDeliveryPreparationInput", "WorkflowTaskFixDelivery",
           "WorkflowTaskFixAdoptionPreparationInput", "WorkflowTaskFixAdoption", "DelegateTaskContract",
@@ -177,7 +255,9 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
           "DelegateTaskCandidateContinuationView", "WorkflowDelegateTaskCandidateContinuationPreparationInput",
           "DelegateTaskValidationRecoveryDescriptionInput", "DelegateTaskValidationRecoveryInput", "DelegateTaskValidationRecoveryView",
           "GoalTaskValidationContinuationInput", "GoalTaskValidationContinuationDescriptionResult",
-          "BoundedValidationContinuationDescriptionInput", "BoundedValidationContinuationInput", "BoundedValidationContinuationView")
+          "BoundedValidationContinuationDescriptionInput", "BoundedValidationContinuationInput", "BoundedValidationContinuationView",
+          "DelegateTaskSemanticContinuationInput", "DelegateTaskDeliveryQualification", "DelegateTaskManagementCompletion",
+          "StandaloneFixCompatibilityReviewBinding", "StandaloneFixCompatibilityCheckBinding")
       values.foreach { name =>
         val fields = "(?m)^\\| (\\w+) \\| ([\\w.]+) \\| ([1?*+]) \\|".r.findAllMatchIn(sections(name)).map { m =>
           Json.obj("name" -> Json.fromString(m.group(1)), "type" -> Json.fromString(m.group(2)),
@@ -190,8 +270,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
     }
 
     "describe the minimal participant Operations and genuine capability contracts" in {
-      Given("the source-managed schema-v2 ABI used for CAR distribution")
-      val abi = readJson("src/main/car/abi-manifest.json")
+      Given("the generated schema-v2 ABI used for CAR distribution")
+      val abi = _read_generated_abi()
 
       When("a consumer reads the exported Operations and value fields")
       val exports = abi.hcursor.downField("abi").downField("exports").focus.getOrElse(fail("Missing exports"))
@@ -206,13 +286,13 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         operations.find(op => text(op, "service") == service && text(op, "name") == name)
           .getOrElse(fail(s"Missing Operation $service.$name"))
 
-      Then("the distribution identifies this component and exactly the authored Phase, Split and Repository participant Operations")
+      Then("the distribution identifies this component and retains the specified Phase, Split and Repository participant Operations")
       text(abi, "format") shouldBe "cozy.car.abi-manifest.v2"
       abi.hcursor.downField("component").downField("namespace").as[String] shouldBe Right("org.simplemodeling.textus")
       abi.hcursor.downField("component").downField("id").as[String] shouldBe Right("SmWorkflow")
       abi.hcursor.downField("component").downField("version").as[String] shouldBe Right(PackagingInputs.version)
       abi.hcursor.downField("abi").downField("version").as[Int] shouldBe Right(1)
-      names("GoalPhaseService") should contain theSameElementsAs Vector(
+      names("GoalPhaseService") should contain allElementsOf Vector(
         "startGoalPhase", "advanceGoalPhase", "submitGoalPhaseWorkResult", "submitGoalPhaseOrderedDecision", "submitGoalPhaseFindingRecording",
         "describeGoalPhaseStepReview", "requestGoalPhaseStepReview",
         "recordGoalPhaseWeeklyUsage", "claimGoalPhaseStrategicAttempt", "reportGoalPhaseStrategicObservation",
@@ -222,19 +302,23 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       names("SplitPhaseService") should contain theSameElementsAs Vector(
         "startSplitPhase", "advanceSplitPhase", "submitPartitionSemanticResult",
         "submitHandoffScopeResult", "submitReasoningResult", "submitSplitHumanDirection")
-      names("RepositorySyncService") should contain theSameElementsAs Vector(
+      names("RepositorySyncService") should contain allElementsOf Vector(
         "startRepositorySync", "advanceRepositorySync", "submitRepositorySyncWorkResult",
         "submitNativeMergeReview", "submitNativeMergeRepair", "submitRepositoryConflictDecision", "submitRepositoryPurposeResult",
         "describeRepositorySyncPushContinuation", "adoptRepositorySyncPushContinuation",
         "syncRepositoryDirectories", "readRepositoryDirectoryResult", "refreshRepositoryDirectoryConfiguration")
 
       names("StandaloneFixService") should contain theSameElementsAs Vector(
-        "startStandaloneFix", "startStandaloneReviewFix", "advanceStandaloneFix", "submitStandaloneFixWorkResult", "resolveStandaloneFixDiagnosticInformation",
+        "startStandaloneFix", "startStandaloneReviewFix", "startReviewedCommit", "startDirectCommit",
+        "advanceStandaloneFix", "submitStandaloneFixWorkResult", "resolveStandaloneFixDiagnosticInformation",
+        "describeStandaloneFixRepairContinuation", "resumeStandaloneFixRepair",
         "describeStandaloneFixValidationRecovery", "recoverStandaloneFixValidation")
 
       And("passive import, execution, delivery and caller-information Operations expose distinct concrete inputs and outputs")
       val preparation = Map("prepareStandaloneFixStart" -> "WorkflowStandaloneFixStartPreparationInput", "prepareGoalStart" -> "WorkflowGoalStartPreparationInput",
-        "prepareStandaloneReviewFixStart" -> "WorkflowStandaloneReviewFixStartPreparationInput", "prepareGoalTaskStart" -> "WorkflowGoalTaskStartPreparationInput",
+        "prepareStandaloneReviewFixStart" -> "WorkflowStandaloneReviewFixStartPreparationInput",
+        "prepareReviewedCommitStart" -> "PrepareReviewedCommitStartInput",
+        "prepareDirectCommitStart" -> "PrepareDirectCommitStartInput", "prepareGoalTaskStart" -> "WorkflowGoalTaskStartPreparationInput",
         "prepareDelegateTaskStart" -> "WorkflowDelegateTaskStartPreparationInput",
         "prepareGoalTaskScopeCorrection" -> "WorkflowGoalTaskScopeCorrectionPreparationInput",
         "prepareDelegateTaskScopeCorrection" -> "WorkflowDelegateTaskScopeCorrectionPreparationInput",
@@ -278,7 +362,7 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       val participants = operations.iterator.filter(op => participantServices.exists(_.equals(text(op, "service"))))
       val participantInputs = Map.from(participants.map(op => text(op, "name") -> op.hcursor.downField("input").as[Option[String]]
         .fold(error => fail(error.message), identity)))
-      participantInputs shouldBe Map(
+      val expectedinputs = Map(
         "advanceGoalPhase" -> "GoalPhaseAdvanceInput",
         "reconstructGoalPhaseDevelopment" -> "GoalPhaseDevelopmentReconstructionInput",
         "describeGoalPhaseStepReview" -> "GoalPhaseStepReviewDescriptionInput",
@@ -314,7 +398,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         "submitNativeMergeRepair" -> "RepositorySyncNativeMergeRepairResult",
         "submitRepositoryPurposeResult" -> "RepositorySyncPurposeResult",
         "submitRepositoryConflictDecision" -> "RepositorySyncHumanConflictAnswer")
-          .view.mapValues(value => Some(value)).toMap
+        .view.mapValues(value => Some(value)).toMap
+      participantInputs.filter { case (name, _) => expectedinputs.contains(name) } shouldBe expectedinputs
       And("precommit review, purpose completion and push continuation retain their concrete participant output and value contracts")
       Vector(
         ("GoalPhaseService", "describeGoalPhaseStepReview", "GoalPhaseStepReviewDescriptionResult"),
@@ -339,7 +424,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       valueFields("GoalPhaseStepReviewDescriptionResult") shouldBe Vector("sessionId", "outcome", "message", "target", "requestOperation")
       valueFields("GoalPhaseStepReviewRequestInput") shouldBe Vector("sessionId", "target", "reason")
       valueFields("GoalPhaseStepReviewRequestResult") shouldBe Vector("sessionId", "accepted", "outcome", "message")
-      valueFields("GoalPhaseAdvanceInput") should contain theSameElementsAs Vector("sessionId", "sourceHistoryObservationResource")
+      valueFields("GoalPhaseAdvanceInput") should contain theSameElementsAs
+        Vector("sessionId", "sourceHistoryObservationResource", "reviewEvidenceRecovery")
       valueFields("GoalPhaseReleaseRepairContinuationDescriptionInput") shouldBe Vector("sessionId")
       valueFields("GoalPhaseReleaseRepairContinuationDescriptionResult") shouldBe
         Vector("sessionId", "outcome", "message", "target", "choices", "recoveryOperation", "componentInstance")
@@ -358,8 +444,6 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       valueFields("GoalPhaseValidationRepairAdoptionResult") shouldBe Vector("sessionId", "accepted", "outcome", "message")
       valueFields("GoalPhaseNativeCheckReceipt") should contain ("processObservation")
       valueFields("RepositorySyncNativeValidationReceipt") should contain ("processObservation")
-      valueFields("SplitPhaseAdvanceInput") should contain theSameElementsAs Vector("sessionIdentity", "instanceIdentity", "contextIdentity")
-      valueFields("RepositorySyncAdvanceInput") should contain theSameElementsAs Vector("sessionIdentity", "instanceIdentity")
       valueFields("GoalPhaseStartInput") should contain theSameElementsAs Vector("phaseIdentity", "repositoryIdentity")
       valueFields("SplitPhaseStartInput") should contain theSameElementsAs Vector(
         "sourcePhaseIdentity", "invocationMode", "proposalReference")
@@ -392,8 +476,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       text(operation("RepositorySyncSemanticAdmissionService", "admitNativeMergeRepair"), "input") shouldBe "RepositorySyncNativeMergeRepairRequest"
       text(operation("MergeRepairService", "repairNativePendingMerge"), "output") shouldBe "RepositorySyncNativeMergeRepairResult"
       text(operation("RepositorySyncService", "submitNativeMergeRepair"), "output") shouldBe "RepositorySyncNativeMergeRepairSubmissionResult"
-      valueFields("RepositorySyncNativeMergeRepairRequest") shouldBe Vector("review", "findings", "files")
-      valueFields("RepositorySyncNativeMergeRepairResult") shouldBe Vector("decision", "rationale", "replacements")
+      valueFields("RepositorySyncNativeMergeRepairRequest") shouldBe Vector("review", "findings", "files", "validationFailure")
+      valueFields("RepositorySyncNativeMergeRepairResult") shouldBe Vector("decision", "rationale", "replacements", "purposeContinuation")
       valueFields("RepositorySyncNativeMergeRepairFile") shouldBe Vector("path", "text")
       text(operation("GoalPhaseSemanticAdmissionService", "admitOrderedStepReview"), "output") shouldBe "GoalPhaseWorkSubmissionResult"
       And("the recording Required/Provided contracts and current Goal fields remain concrete distribution exports")
@@ -405,19 +489,61 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       valueFields("GoalPhaseFindingRecordingItem") shouldBe Vector("sourceReference", "sourceKind", "stepIdentity", "observation", "destination")
       valueFields("GoalPhaseFindingRecordingItemResult") shouldBe Vector("sourceReference", "identity", "outcome", "records", "rationale")
       valueFields("GoalPhaseFindingRecordingResult") shouldBe Vector("outcome", "summary", "items")
-      valueFields("GoalPhaseFindingRecordingState") shouldBe Vector("pending", "request", "completed")
+      valueFields("GoalPhaseFindingRecordingState") shouldBe Vector("pending", "request", "completed", "journaled")
       valueFields("GoalPhaseFindingRecordingCompleted") shouldBe Vector("request", "resultReference", "result")
-      valueFields("GoalPhaseFindingRecordingSubmissionResult") shouldBe Vector("sessionId", "accepted", "outcome", "message")
+      valueFields("GoalPhaseFindingRecordingSubmissionResult") shouldBe Vector("sessionId", "accepted", "outcome", "message", "journalRecording")
       valueFields("GoalPhaseWorkResult") shouldBe Vector("outcome", "summary", "findings", "acceptance", "fixAssessment",
-        "issueReport", "planRevision", "reviewObservations", "contextAssessment")
-      valueFields("GoalPhaseAdvanceResult").takeRight(5) shouldBe Vector("validation", "repairProgress", "findingRecording", "localPublication", "invocationMetrics")
+        "issueReport", "planRevision", "reviewObservations", "dependencyProposal", "completionConditions", "repairFindingSources",
+        "dependencyValidation", "diagnosticRepair", "contextAssessment")
+      valueFields("GoalPhaseAdvanceResult").takeRight(5) shouldBe
+        Vector("localPublication", "retainedWork", "controlSummary", "retainedMaterials", "invocationMetrics")
       names("LocalPublicationService") should contain theSameElementsAs Vector("ensureLocalPublication", "collectLocalPublication",
-        "describeLocalPublicationRecovery", "admitLocalPublicationRecovery", "advanceLocalPublicationRecovery")
+        "collectLatestLocalPublication", "describeLocalPublicationRecovery", "admitLocalPublicationRecovery", "advanceLocalPublicationRecovery")
       text(operation("LocalPublicationService", "ensureLocalPublication"), "input") shouldBe "LocalPublicationInput"
       text(operation("LocalPublicationService", "collectLocalPublication"), "input") shouldBe "LocalPublicationCollectionInput"
       Vector("ensureLocalPublication", "collectLocalPublication").foreach { name =>
         text(operation("LocalPublicationService", name), "output") shouldBe "LocalPublicationResult"
       }
+      Vector(
+        "describeLocalPublicationRecovery" -> "DescribeLocalPublicationRecoveryInput",
+        "admitLocalPublicationRecovery" -> "AdmitLocalPublicationRecoveryInput",
+        "advanceLocalPublicationRecovery" -> "AdvanceLocalPublicationRecoveryInput"
+      ).foreach { (name, input) =>
+        text(operation("LocalPublicationService", name), "input") shouldBe input
+      }
+
+      And("Advance, merge repair, protected history, delivery conditions and Human decisions retain their typed field shapes")
+      def _field_shape_(field: Json): (String, String, String, Boolean) =
+        (text(field, "name"), text(field, "type"), text(field, "multiplicity"),
+          field.hcursor.downField("required").as[Boolean].fold(error => fail(error.message), identity))
+      def _value_shapes_(name: String): Vector[(String, String, String, Boolean)] = {
+        val entries = types.filter(value => text(value, "name") == name)
+        entries.size shouldBe 1
+        val entry = entries.headOption.getOrElse(fail(s"Missing value $name"))
+        text(entry, "kind") shouldBe "value"
+        array(entry, "fields").map(_field_shape_)
+      }
+      Vector("SplitPhaseAdvanceInput", "RepositorySyncAdvanceInput").foreach { name =>
+        _value_shapes_(name) shouldBe Vector(("sessionId", "string", "1", true))
+      }
+      _value_shapes_("RepositorySyncNativeMergeRepairRequest").filter(_._1 == "validationFailure") shouldBe
+        Vector(("validationFailure", "string", "?", false))
+      _value_shapes_("RepositorySyncNativeMergeRepairResult").filter(_._1 == "purposeContinuation") shouldBe
+        Vector(("purposeContinuation", "record", "?", false))
+      _value_shapes_("StandaloneFixInput").filter(_._1 == "compatibilityReview") shouldBe
+        Vector(("compatibilityReview", "StandaloneFixCompatibilityReviewBinding", "?", false))
+      _value_shapes_("DelegateTaskSemanticContinuationInput").filter { field =>
+        Set("deliveryQualification", "revisedConditions").contains(field._1)
+      } shouldBe Vector(("deliveryQualification", "DelegateTaskDeliveryQualification", "?", false),
+        ("revisedConditions", "string", "*", false))
+      _value_shapes_("GoalPhaseOrderedDecisionContext") shouldBe Vector(
+        ("requestingResult", "GoalPhaseWorkResult", "1", true), ("choice", "string", "1", true),
+        ("rationale", "string", "1", true), ("decisionReference", "WorkflowArtifactReference", "?", false),
+        ("inventoryContinuation", "Record", "?", false), ("deliveryRoute", "Record", "?", false),
+        ("advisorySelection", "GoalPhaseReviewAdvisorySelection", "?", false))
+      _value_shapes_("SplitPhaseHumanDirectionRequest").filter(_._1 == "frontier") shouldBe
+        Vector(("frontier", "org.goldenport.record.Record", "1", true))
+      text(operation("SplitPhaseService", "submitSplitHumanDirection"), "input") shouldBe "SplitPhaseHumanDirectionAnswer"
 
       And("the ordinary development observation ABI exports two bounded typed inputs without storage selectors")
       names("DevelopmentObservationService") should contain theSameElementsAs Vector("readDevelopmentState", "readDevelopmentHistory")

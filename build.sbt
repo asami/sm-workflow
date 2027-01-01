@@ -5,7 +5,7 @@ import org.goldenport.cozy.CozyDevelopmentArtifactOverlay.{Coordinate, ProjectRe
 import sbt.Keys.*
 lazy val scalaLintInput: Project = project.in(file("scala-lint-rules/input"))
   .settings(
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     semanticdbEnabled := true,
     // Qualification inputs use the project's actual published Goldenport APIs;
     // these dependencies never enter the independent rules artifact.
@@ -17,7 +17,7 @@ lazy val scalaLintInput: Project = project.in(file("scala-lint-rules/input"))
 // compiler. This project does not load the standalone fixture's nested build.
 lazy val scalaLintConsumerInput: Project = project.in(file("scala-lint-rules/consumer-input"))
   .settings(
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     semanticdbEnabled := true,
     publish / skip := true,
     Compile / unmanagedSourceDirectories := Seq(
@@ -26,7 +26,7 @@ lazy val scalaLintConsumerInput: Project = project.in(file("scala-lint-rules/con
       baseDirectory.value.getParentFile / "fixtures" / "no-project-config" / "src" / "test" / "scala")
   )
 
-// The host runs Scala 2.13; analyzed source remains Scala 3.3.8.
+// The host runs Scala 2.13; analyzed source remains Scala 3.9.0.
 // This artifact has no dependency on the application or any CNCF runtime.
 lazy val scalaLintRules: Project = project.in(file("scala-lint-rules"))
   .disablePlugins(_root_.scalafix.sbt.ScalafixPlugin)
@@ -36,6 +36,8 @@ lazy val scalaLintRules: Project = project.in(file("scala-lint-rules"))
     moduleName := "scala-lint-rules",
     version := "0.1.0-SNAPSHOT",
     scalaVersion := "2.13.14",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies ++= Seq(
       "ch.epfl.scala" %% "scalafix-core" % "0.12.1" % Provided,
       "ch.epfl.scala" % "scalafix-interfaces" % "0.12.1" % Provided,
@@ -94,12 +96,16 @@ lazy val prepareScalaToolFixture = taskKey[Unit]("Resolve isolated Scala tool cl
 lazy val scalafmtToolFixture = project.in(file("target/sm-workflow/scala-tool-build/scalafmt"))
   .settings(
     scalaVersion := "2.13.16",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies += "org.scalameta" %% "scalafmt-cli" % "3.8.6",
     publish / skip := true
   )
 lazy val scalafixToolFixture = project.in(file("target/sm-workflow/scala-tool-build/scalafix"))
   .settings(
     scalaVersion := "2.13.14",
+    // Metals would add a compiler plugin that no repair needs and that is not in the local cache.
+    semanticdbEnabled := false,
     libraryDependencies += "ch.epfl.scala" % "scalafix-cli_2.13.14" % "0.12.1",
     publish / skip := true
   )
@@ -110,9 +116,8 @@ def needsScalaToolFixture(selected: Seq[LabelledTests.Selected]): Boolean =
     test.definition.name == "org.simplemodeling.textus.smworkflow.admission.DeterministicRepairSpec")
 lazy val cncfSourceDirectory = SmWorkflowCncfDevelopmentBuild.resolve(file("."), sys.env.get("TEXTUS_SM_WORKFLOW_CNCF_SOURCE_ROOT"))
 lazy val cncfSourceProject = cncfSourceDirectory.map(source => RootProject(source.toURI))
-lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "0.2.3-SNAPSHOT"
+lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "1.0.0"
 lazy val selectedTextusAiDependency = settingKey[ModuleID]("Selected task-private Textus AI dependency")
-lazy val phase251AllowanceFixtureJar = settingKey[Option[File]]("Verified task-private provider JAR for offline allowance fixtures")
 lazy val validateCncfSource = taskKey[Unit]("Validate the selected source dependency against the declared CNCF coordinates")
 lazy val validateCncfPublicationClasspath = taskKey[Unit]("Verify the normal attributed source JAR in the application publication closure")
 lazy val strictGeneratedQualification = settingKey[Boolean]("Explicitly qualify fresh B04 generated strict consumers")
@@ -166,6 +171,8 @@ lazy val cncfSourceSettings: Seq[Def.Setting[_]] = cncfSourceProject.toSeq.flatM
   }
 ) }
 
+lazy val requireBraces = taskKey[Unit]("Refuses indentation syntax in the handwritten main sources")
+
 // A real authoring target, separate from deliberately rule-violating lint inputs
 // and legacy mixed consumer scopes. Compile owns the B02 model and selected B04
 // generated representatives; Test discovers each consumer specification once.
@@ -178,9 +185,9 @@ lazy val scalaStrictAuthoring: Project = project.in(file("scala-lint-rules/stric
         Coordinate("org.simplemodeling", "scala-lint-rules_2.13", "0.1.0-SNAPSHOT"), "scalafix", "scalafix")
     )),
     cozyDevelopmentModules := Seq.empty,
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     scalacOptions ++= Seq(
-      "-language:strictEquality", "-Yexplicit-nulls", "-Ysafe-init",
+      "-language:strictEquality", "-Yexplicit-nulls", "-Yno-flexible-types", "-Wsafe-init",
       "-Wvalue-discard", "-Wnonunit-statement", "-Wunused:imports,privates,locals",
       "-unchecked", "-deprecation", "-feature", "-Werror"),
     semanticdbEnabled := true,
@@ -242,7 +249,7 @@ lazy val scalaStrictAuthoring: Project = project.in(file("scala-lint-rules/stric
     // alone does not establish delivery. Missing APIs fail explicit qualification.
     libraryDependencies ++= {
       if (strictCoreQualification.value)
-        Seq("org.goldenport" %% "goldenport-core" % "0.4.3-SNAPSHOT")
+        Seq("org.goldenport" %% "goldenport-core" % "1.0.0")
       else Nil
     },
     Compile / unmanagedSourceDirectories ++= {
@@ -368,31 +375,6 @@ lazy val root: Project = project
       labelledTestExecution := Defaults.inputTests(labelledTestExecution).evaluated
     )))
   .settings(
-    phase251AllowanceFixtureJar := {
-      val path = sys.env.get("SM_WORKFLOW_SPEC_P251_ALLOWANCE_JAR")
-      val expected = sys.env.get("SM_WORKFLOW_SPEC_P251_ALLOWANCE_SHA256")
-      (path, expected) match {
-        case (None, None) => None
-        case (Some(p), Some(hash)) if p.nonEmpty && hash.matches("[0-9a-fA-F]{64}") =>
-          val jar = file(p)
-          require(jar.isFile && jar.canRead, "P251 allowance fixture JAR must be a readable file")
-          val digest = java.security.MessageDigest.getInstance("SHA-256")
-          val input = new java.io.FileInputStream(jar)
-          try {
-            val buffer = new Array[Byte](8192)
-            var count = input.read(buffer)
-            while (count != -1) {
-              digest.update(buffer, 0, count)
-              count = input.read(buffer)
-            }
-          } finally input.close()
-          val actual = digest.digest().map(b => f"${b & 0xff}%02x").mkString
-          require(actual.equalsIgnoreCase(hash), "P251 allowance fixture JAR SHA-256 mismatch")
-          Some(jar)
-        case _ => sys.error("Set both P251 allowance fixture JAR and SHA-256, with a valid SHA-256")
-      }
-    },
-    Test / unmanagedJars ++= phase251AllowanceFixtureJar.value.toSeq.map(Attributed.blank),
     cozyDevelopmentProjectReferences := Some(Seq(
       ProjectReference(ProjectRef(thisProjectRef.value.build, "scalaLintRules"),
         Coordinate("org.simplemodeling", "scala-lint-rules_2.13", "0.1.0-SNAPSHOT"), "scalafix", "scalafix")
@@ -416,6 +398,29 @@ lazy val root: Project = project
     name := moduleName.value,
     version := ProjectYamlBuild.version(projectIdentityEvidence.value, cozyProjectMetadata.value),
     scalaVersion := ProjectYamlBuild.requiredValue(cozyProjectMetadata.value, "build.scalaVersion"),
+    // Braces everywhere. Generated main sources still use indentation, so the option
+    // cannot cover Compile; its handwritten sources go through the parser instead.
+    Test / scalacOptions += "-no-indent",
+    requireBraces := {
+      val log = streams.value.log
+      val jars = scalaInstance.value.allJars.toSeq
+      val output = streams.value.cacheDirectory / "require-braces-output"
+      IO.createDirectory(output)
+      val check = FileFunction.cached(streams.value.cacheStoreFactory.sub("require-braces"),
+        FileInfo.hash, FileInfo.exists) { (changes, _) =>
+        val changed = (changes.modified -- changes.removed).toSeq.map(_.getAbsolutePath).sorted
+        if (changed.nonEmpty) {
+          val exit = Fork.java(ForkOptions().withOutputStrategy(LoggedOutput(log)).withRunJVMOptions(Vector("-Xss8m")),
+            Seq("-cp", Path.makeString(jars), "dotty.tools.dotc.Main", "-usejavacp", "-color:never",
+              "-no-indent", "-Ystop-after:parser", "-d", output.getAbsolutePath) ++ changed)
+          if (exit != 0) sys.error("Handwritten Scala sources must use braces, not indentation")
+        }
+        changes.checked
+      }
+      check((Compile / unmanagedSources).value.filter(_.getName.endsWith(".scala")).toSet)
+      ()
+    },
+    Compile / compile := (Compile / compile).dependsOn(requireBraces).value,
     resolvers += Resolver.defaultLocal,
     resolvers += "SimpleModeling.org" at "https://www.simplemodeling.org/repository/maven",
     libraryDependencies ++= ProjectYamlBuild.dependencies(cozyProjectMetadata.value),
@@ -528,14 +533,7 @@ lazy val root: Project = project
     Test / unmanagedSources := {
       val strictspec = baseDirectory.value /
         "src/test/scala/org/simplemodeling/textus/smworkflow/admission/WorkflowStrictComparisonSpec.scala"
-      val fixtureSources = Set(
-        baseDirectory.value / "src/test/scala/org/simplemodeling/textus/smworkflow/admission/Phase251OfflineAllowanceIntegrationSpec.scala",
-        baseDirectory.value / "src/test/scala/org/simplemodeling/textus/ai/runtime/Phase251OfflineAllowanceFixture.scala",
-        baseDirectory.value / "src/test/scala/org/simplemodeling/textus/ai/runtime/Phase253TwoGroupAllowanceFixture.scala",
-        baseDirectory.value / "src/test/scala/org/simplemodeling/textus/smworkflow/admission/Phase253TwoGroupAllowanceIntegrationSpec.scala"
-      )
-      (Test / unmanagedSources).value.filterNot(source =>
-        source == strictspec || (phase251AllowanceFixtureJar.value.isEmpty && fixtureSources(source)))
+      (Test / unmanagedSources).value.filterNot(_ == strictspec)
     },
     Test / compile := {
       val compiled = (Test / compile).value
@@ -549,10 +547,14 @@ lazy val root: Project = project
     labelledFullTests := LabelledTests.select((Test / fullClasspath).value.files,
       (Test / classDirectory).value, version.value, "FULL", (Test / definedTests).value),
     Test / test / definedTests := labelledFullTests.value.map(_.definition),
-    preparePackagedTestCar := {
-      val car = cozyBuildCar.value
-      IO.write(target.value / "sm-workflow" / "packaged-test-car.txt", car.getCanonicalPath, java.nio.charset.StandardCharsets.UTF_8)
-    },
+    preparePackagedTestCar := Def.taskDyn {
+      // Development evidence and CAR packaging both produce the generated ABI.
+      cozyPrepareRuntime.value
+      Def.task {
+        val car = cozyBuildCar.value
+        IO.write(target.value / "sm-workflow" / "packaged-test-car.txt", car.getCanonicalPath, java.nio.charset.StandardCharsets.UTF_8)
+      }
+    }.value,
     prepareScalaToolFixture := {
       val format = (scalafmtToolFixture / Compile / dependencyClasspath).value.files
       val fixes = (scalafixToolFixture / Compile / dependencyClasspath).value.files
@@ -565,11 +567,10 @@ lazy val root: Project = project
     prepareFullTests := Def.taskDyn {
       val selected = labelledFullTests.value
       if (needsScalaToolFixture(selected)) Def.task {
-        cozyPrepareRuntime.value
         prepareTestArtifacts.value
         preparePackagedTestCar.value
         prepareScalaToolFixture.value
-      } else if (selected.exists(_.requiresPackagedCar)) Def.task { cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; () }
+      } else if (selected.exists(_.requiresPackagedCar)) Def.task { prepareTestArtifacts.value; preparePackagedTestCar.value; () }
       else if (selected.exists(_.requiresRuntime)) Def.task { cozyPrepareRuntime.value; prepareTestArtifacts.value; () }
       else Def.task { prepareTestArtifacts.value; () }
     }.value,
@@ -617,9 +618,9 @@ lazy val root: Project = project
           val done = Def.task { log.info("CNCF-ADMISSION-V1 completed") }
           val run = Def.sequential(runs :+ done)
           val prepared = if (needsScalaToolFixture(selected)) Def.taskDyn {
-            cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; prepareScalaToolFixture.value; run
+            prepareTestArtifacts.value; preparePackagedTestCar.value; prepareScalaToolFixture.value; run
           } else if (selected.exists(_.requiresPackagedCar)) Def.taskDyn {
-            cozyPrepareRuntime.value; prepareTestArtifacts.value; preparePackagedTestCar.value; run
+            prepareTestArtifacts.value; preparePackagedTestCar.value; run
           } else if (selected.exists(_.requiresRuntime)) Def.taskDyn {
             cozyPrepareRuntime.value; prepareTestArtifacts.value; run
           } else Def.taskDyn { prepareTestArtifacts.value; run }
@@ -677,13 +678,11 @@ lazy val root: Project = project
             resultLogger.run(log, execution.value, "Test / labelledTestExecution")
           }
           val prepared = if (needsScalaToolFixture(selected)) Def.taskDyn {
-            cozyPrepareRuntime.value
             prepareTestArtifacts.value
             preparePackagedTestCar.value
             prepareScalaToolFixture.value
             runs
           } else if (selected.exists(_.requiresPackagedCar)) Def.taskDyn {
-            cozyPrepareRuntime.value
             prepareTestArtifacts.value
             preparePackagedTestCar.value
             runs

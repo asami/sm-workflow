@@ -1,15 +1,53 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
+import java.util.Base64
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
-import org.goldenport.protocol.Request
+import org.goldenport.protocol.{Property, Request}
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
 import SplitPhaseExplicitPartitionFixture.take
 
 final class RepositorySyncDurableSbtOperationSpec extends AnyWordSpec with ThreeWorkflowManagedRepositoryFixture {
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit =
+    if (scenario == "Diverged" && !Files.exists(root.resolve("repository/build.sbt")))
+      TypedSbtHostPlanFixture.build(root, successful = false)
+    else super._prepare_sbt_build_(root, scenario)
+
   "RepositorySync durable SBT validation" should {
+    "expose the exact failed merge validation before review without executing it again" in {
+      val parent = Files.createDirectories(Path.of("target/sm-workflow/work/durable-repository-sync").toAbsolutePath)
+      val root = Files.createTempDirectory(parent, "merge-output-").toRealPath()
+      val candidate = ThreeWorkflowNormalHostFixture.definition(root).repository.input
+      val selection = _repository_selection_(candidate, "merge-output-selection", "merge-output-start")
+      _with_runtime_(root, "Diverged") { (owner, component, actor, prepare) =>
+        prepare(call => call.setupC(_setup_commands_(root, "Diverged").size).flatMap(_ =>
+          _prepare_input_(call, candidate, selection, root, merged = true)))
+        val started = take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "RepositorySyncService", operation = "startRepositorySync",
+          properties = NativeWorkflowOperationInputFixture.repository(candidate)), actor))
+        val session = read_control_value[V.RepositorySyncStartResult](started).sessionId
+        val advance = take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "RepositorySyncService", operation = "advanceRepositorySync",
+          properties = NativeWorkflowOperationInputFixture.advance(session)), actor))
+        val result = read_control_value[V.RepositorySyncAdvanceResult](advance)
+        val ref = result.retainedMaterials.find(_.fieldName == "validation").get.reference
+        ref.materialKind shouldBe "native-payload"
+        val marker = root.resolve("sbt-executions.txt")
+        val launched = Files.readString(marker)
+        launched.linesIterator.size shouldBe 1
+        val range = V.WorkflowRetainedCaptureRange("test", "stdout", 0L, 16384, None)
+        val read = take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = WorkflowRetainedWork.serviceName, operation = WorkflowRetainedSnapshot.readOperation,
+          properties = List(Property("input", ref.toRecord(), None), Property("outputRange", range.toRecord(), None))), actor))
+        val material = read_control_value[V.WorkflowRetainedSnapshotReadResult](read).material
+        new String(Base64.getDecoder.decode(material.getString("contentBase64").get), UTF_8) should include("actual product input differs")
+        Files.readString(marker) shouldBe launched
+      }
+    }
+
     "collect a clean-integration result after losing acknowledgement without starting another SBT process" in {
       val parent = Files.createDirectories(Path.of("target/sm-workflow/work/durable-repository-sync").toAbsolutePath)
       val root = Files.createTempDirectory(parent, "local-ahead-").toRealPath()

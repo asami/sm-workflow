@@ -23,7 +23,7 @@ import S.given
   * SPECIFICATION-OWNED. They establish no actual consumer consent or delivery.
   * @since   Nov.  5, 2026
   *  version Nov. 23, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 29, 2026
   */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -55,7 +55,7 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
       val descriptor = scenario.root.resolve(".textus/assembly.yaml")
       val contents = Files.readString(descriptor)
       if (!contents.contains("id: AiRuntime")) Files.writeString(descriptor, contents.replace("security:",
-        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" +
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n" +
         "    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, " +
         "textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\nsecurity:"))
       Vector("--component-file", path.toString, "--textus.ai.profile=codex-cli", "--textus.ai.bounded-task.openai=false",

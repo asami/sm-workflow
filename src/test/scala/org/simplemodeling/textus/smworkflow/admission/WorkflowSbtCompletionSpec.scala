@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import org.goldenport.cncf.processexecution.{ProcessCompletionContextCodec, SbtOperation, StoredProcessExecutionId}
+import org.goldenport.cncf.processexecution.{ProcessCompletionContextCodec, SbtOperation, SbtTestScope, StoredProcessExecutionId}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import SplitPhaseExplicitPartitionFixture.take
@@ -24,6 +24,24 @@ final class WorkflowSbtCompletionSpec extends AnyWordSpec with Matchers {
   private val previous = Json.obj("executionId" -> id.asJson, "ownerContext" -> caller, "target" -> target)
 
   "The durable SBT workflow boundary" should {
+    "keep the exact suite selection in the managed target across a reload" in {
+      val original = previous.as[Intent].fold(error => fail(error.toString), identity)
+      val suites = WorkflowSbtValidation.TestOnlySuites(Vector("org.example.FirstSpec", "org.example.SecondSpec"))
+      val typed = original.copy(operation = SbtOperation.TestOnly,
+        target = original.target.copy(testOnlySuites = Some(suites), compilerEvidenceRequested = true))
+      typed.asJson.as[Intent] shouldBe Right(typed)
+      typed.target.sbt.suiteClasses shouldBe Some(suites.classes)
+      typed.target.sbt.compilerEvidenceRequested shouldBe true
+      val evidenceTarget = original.target.copy(compilerEvidenceRequested = true)
+      original.copy(target = evidenceTarget).asJson.as[Intent].isRight shouldBe true
+      val admission = original.copy(target = evidenceTarget.copy(testScope = SbtTestScope.Admission))
+      admission.asJson.as[Intent] shouldBe Right(admission)
+      admission.target.sbt.testScope shouldBe SbtTestScope.Admission
+      admission.target.sbt.compilerEvidenceRequested shouldBe true
+      original.copy(operation = SbtOperation.FixCheck, target = evidenceTarget).asJson.as[Intent].isLeft shouldBe true
+      typed.target.identity.suiteClasses shouldBe Some(suites.classes)
+      typed.copy(operation = SbtOperation.Test).asJson.as[Intent].isLeft shouldBe true
+    }
     "read the stored UUID intent and prior caller record into the same typed identities" in {
       val intent = previous.as[Intent].fold(error => fail(error.toString), identity)
       intent.executionId shouldBe take(StoredProcessExecutionId.parseC(id))
@@ -36,6 +54,29 @@ final class WorkflowSbtCompletionSpec extends AnyWordSpec with Matchers {
       take(codec.decodeLegacy(oldContext)) shouldBe intent.ownerContext
       take(codec.decode(take(codec.encode(intent.ownerContext)))) shouldBe intent.ownerContext
       intent.asJson.as[Intent] shouldBe Right(intent)
+    }
+
+    "disambiguate repeated managed checks only within their admitted candidate and Step" in {
+      import WorkflowValidationOutput.{Scope, Selector, Subject, Selected}
+      val intent = previous.as[Intent].toOption.get
+      val retry = intent.copy(executionId = take(StoredProcessExecutionId.parseC("619786cb-62bd-478f-af40-b25fe87b3e12")),
+        ownerContext = intent.ownerContext.copy(attempt = 1))
+      val failed = WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Outcome.Failed, None, None)
+      def _receipt_(value: Intent) = RepositorySyncNativeMergeValidation.managedSbtReceipt("test", failed,
+        WorkflowSbtCompletion.Reference(value, "fixture", 123L, 0L, true, true, 1L, "exited", Some(1)))
+      val original = _receipt_(intent)
+      val second = _receipt_(retry)
+      val subject = Subject("session", "2" * 40, Some("1" * 40), Scope.Snapshot(Some("step-1"), 20))
+      WorkflowValidationOutput.selectC(subject, Vector(original, second), Selector("test")).isSuccess shouldBe false
+      take(WorkflowValidationOutput.selectC(subject, Vector(original, second), Selector("test", Some(retry.executionId)))) shouldBe
+        Selected.Managed(second.managedSbt.get)
+      take(WorkflowValidationOutput.selectC(subject, Vector(second, second), Selector("test"))) shouldBe
+        Selected.Managed(second.managedSbt.get)
+      for (foreign <- Vector(subject.copy(session = "foreign"), subject.copy(tree = "3" * 40),
+        subject.copy(head = Some("4" * 40)), subject.copy(scope = Scope.Snapshot(Some("foreign-step"), 20)),
+        subject.copy(scope = Scope.Snapshot(Some("step-1"), 16)))) {
+        WorkflowValidationOutput.selectC(foreign, Vector(second), Selector("test", Some(retry.executionId))).isSuccess shouldBe false
+      }
     }
 
     "reject a historical intent with a different operation, workspace or check scope" in {

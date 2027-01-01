@@ -538,317 +538,26 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       GoalPhaseApiReview.blockedReason(Consequence.stateConflict("ai.cost-budget").conclusion) shouldBe None
       GoalPhaseApiReview.blockedReason(Consequence.operationIllegal("ai.input-budget.extra", "denied").conclusion) shouldBe None
     }
-    "bind bounded reviews to an advertised producer and the exact issued task" in {
-      Given("one legacy runner and one producer advertising the bounded-task capability")
-      val execution = ExecutionContext.create()
-      val input = V.GoalPhaseApiReviewInput("session", "work:exact", "attempt", "file:///package", Some(true))
-      var calls = 0
-      var captured: Option[AiRecordRequest] = None
-      var metadata = Map.empty[String, String]
-      var model: Option[String] = Some("actual-model")
-      var terminal: Option[String] = None
-      var report = Option.empty[Record]
-      val runner = new AiRunner {
-        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = Consequence.operationInvalid("unexpected")
-        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = Consequence.operationInvalid("unexpected")
-        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-          calls += 1
-          captured = Some(req)
-          terminal match {
-            case Some(operation) =>
-              val failed = Consequence.operationIllegal(operation, "provider outcome").conclusion
-              Consequence.Failure(failed.copy(observation = failed.observation.copy(properties =
-                failed.observation.properties ++ metadata)))
-            case None =>
-              val result = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
-              val returned = report.fold(result)(value => result.appendField("acceptance", value))
-              Consequence.success(AiRecordResponse(returned, model, metadata))
-          }
-        }
-      }
-      val providerid = ComponentId("org.example.BoundedReviewFixture")
-      val legacy = new AiRunnerSocketSet {}
-      legacy.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-        SpiMemberMetadata("ai-runner", "legacy", ComponentInstanceId.default(providerid), isDefault = true))))
-      val bounded = new AiRunnerSocketSet {}
-      bounded.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-        SpiMemberMetadata("ai-runner", "bounded", ComponentInstanceId.default(providerid), capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
-      def run(socket: AiRunnerSocketSet, packet: String = "package"): V.GoalPhaseApiReviewResult =
-        GoalPhaseApiReview.reviewWithSocketC(Some(socket), true, input, "continuation", packet)(using execution)
-          .toOption.getOrElse(fail("Expected transport result"))
-      When("only the legacy runner is available")
-      Then("selection is unavailable without invoking that runner")
-      run(legacy).status shouldBe "UNAVAILABLE"
-      calls shouldBe 0
-      When("the advertised producer echoes the task binding and reports its actual provider and model")
-      metadata = Map("ai.task.contract" -> "textus-ai.bounded-task.v1", "ai.task.id" -> "attempt",
-        "ai.task.continuation" -> "continuation", "ai.task.input-reference" -> "work:exact", "ai.execution.provider" -> "openai")
-      run(bounded).status shouldBe "COMPLETED"
-      val request = captured.getOrElse(fail("Expected request"))
-      request.metadata shouldBe (metadata - "ai.execution.provider" + ("ai.task.kind" -> "independent-review"))
-      request.requirement.provider shouldBe Some("openai")
-      request.requirement.tools shouldBe empty
-      request.properties should contain (Property("ai.record.retry-limit", "0", None))
-      When("the ordinary bounded review receives an attributed OpenAI group")
-      for ((selectedmodel, group) <- Vector("gpt-5.6-sol" -> "openai-daily-group-1",
-        "gpt-6-astra" -> "openai-daily-group-1", "gpt-5.6-terra" -> "openai-daily-group-2")) {
-        model = Some(selectedmodel)
-        metadata = metadata.updated("ai.usage.model_group", group).updated("ai.execution.model", selectedmodel)
-        val selected = run(bounded)
-        selected.status shouldBe "COMPLETED"
-        selected.model shouldBe Some(selectedmodel)
-        selected.metadata.flatMap(_.getString("ai.usage.model_group")) shouldBe Some(group)
-      }
-      metadata = metadata - "ai.usage.model_group" - "ai.execution.model"
-      model = Some("actual-model")
-      When("any task binding is missing or mismatched, or actual execution identity is absent")
-      val matching = metadata
-      for (key <- Vector("ai.task.contract", "ai.task.id", "ai.task.continuation", "ai.task.input-reference", "ai.execution.provider")) {
-        metadata = matching - key
-        val missing = run(bounded)
-        missing.status shouldBe "UNCERTAIN"
-        missing.result shouldBe None
-        missing.providerRecord shouldBe None
-        metadata = matching.updated(key, if (key == "ai.execution.provider") "" else "crossed")
-        run(bounded).status shouldBe "UNCERTAIN"
-      }
-      metadata = matching
-      model = None
-      val unqualified = run(bounded)
-      Then("unqualified results cannot complete or expose the provider record")
-      unqualified.status shouldBe "UNCERTAIN"
-      unqualified.result shouldBe None
-      unqualified.providerRecord shouldBe None
-
-      When("the producer declines or refuses its allowance before dispatch")
-      terminal = Some("ai.task.declined")
-      metadata = matching.updated("ai.usage.pre_dispatch_exhaustions",
-        """[{"provider":"openai","model":"gpt-6-astra","modelGroup":"openai-daily-group-1","allocationProvenance":"allocation","externalUsageProvenance":"external","externalUsageTokens":7,"providerInvoked":false}]""")
-      val declined = run(bounded)
-      declined.status shouldBe "DECLINED"
-      val declinedfacts = declined.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
-        .getOrElse(fail("Expected pre-dispatch evidence"))
-      declinedfacts.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
-      val refusalkey = "ai.usage.allowance_refusal"
-      val prior = metadata
-      val refusals = Vector("ai.task.declined" -> "no-verified-candidate", "ai.task.declined" -> "known-exhausted",
-        "ai.task.declined" -> "unknown", "ai.task.uncertain" -> "known-exhausted").map { (operation, reason) =>
-        terminal = Some(operation)
-        metadata = prior.updated(refusalkey, reason)
-        run(bounded).metadata.flatMap(_.getString(refusalkey))
-      }
-      refusals shouldBe Vector(Some("no-verified-candidate"), Some("known-exhausted"), None, None)
-      metadata = prior
-      terminal = Some("ai.cost-budget")
-      val refused = run(bounded)
-      refused.status shouldBe "BLOCKED"
-      refused.message shouldBe "ai.cost-budget"
-      refused.result shouldBe None
-      val refusedfacts = refused.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
-        .getOrElse(fail("Expected bounded refusal evidence"))
-      val exhausted = refusedfacts.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray
-      exhausted.get[String]("model").toOption shouldBe Some("gpt-6-astra")
-      exhausted.get[String]("modelGroup").toOption shouldBe Some("openai-daily-group-1")
-      exhausted.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
-
-      Then("the compiler path receives the original conclusion for each nonstart")
-      val task = GoalPhaseApiReview.BoundedRecordTask("compiler-repair", "attempt", "continuation",
-        "work:exact", "prompt", Record.dataAuto("type" -> "object"))
-      for (operation <- Vector("ai.task.declined", "ai.cost-budget")) {
-        terminal = Some(operation)
-        var nonstart = Option.empty[org.goldenport.Conclusion]
-        val result = GoalPhaseApiReview.boundedRecord(runner, task,
-          conclusion => nonstart = Some(conclusion), conclusion => nonstart = Some(conclusion))(using execution)
-        if (operation == "ai.task.declined") result shouldBe GoalPhaseApiReview.BoundedRecordResult.Declined
-        else result shouldBe GoalPhaseApiReview.BoundedRecordResult.Blocked("ai.cost-budget")
-        val observed = nonstart.flatMap(GoalPhaseApiReview.boundedFailureEvidence).getOrElse(fail("Expected nonstart evidence"))
-        observed.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
-      }
-
-      When("a retained strategic attempt requests the exact daily Astra route")
-      terminal = None
-      model = Some("gpt-6-astra")
-      metadata = Map("ai.task.contract" -> "textus-ai.bounded-task.v1", "ai.task.id" -> "strategy-attempt",
-        "ai.task.continuation" -> "strategy-continuation", "ai.task.input-reference" -> "work:strategy",
-        "ai.task.allowance-mode" -> "verified-daily", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
-      val strategy = GoalPhaseApiReview.BoundedRecordTask("strategic-design", "strategy-attempt", "strategy-continuation",
-        "work:strategy", "prompt", Record.dataAuto("type" -> "object"), Some("gpt-6-astra"))
-      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
-        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Completed] shouldBe true
-      captured.get.requirement.model shouldBe Some("gpt-6-astra")
-      GoalPhaseApiReview.boundedRecord(runner, strategy.copy(executionClass = Some("advanced-thinking")))(using execution)
-      captured.get.requirement.executionClass.map(_.id) shouldBe Some("advanced-thinking")
-      captured.get.metadata("ai.task.kind") shouldBe "strategic-design"
-      captured.get.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
-      val ordinary = GoalPhaseApiReview.BoundedRecordTask("independent-review", "review-attempt", "review-continuation",
-        "work:review", "prompt", Record.dataAuto("type" -> "object"))
-      ordinary.binding.contains("ai.task.allowance-mode") shouldBe false
-      metadata = metadata.updated("ai.usage.reservation_basis", "verified-promotional-credit-reservation")
-      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
-        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
-      metadata = metadata - "ai.usage.reservation_basis"
-      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
-        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
-      model = Some("different-model")
-      metadata = metadata.updated("ai.usage.reservation_basis", "verified-daily-reservation")
-      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
-        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
-
-      When("the producer reports a final failure or an uncertain dispatch")
-      metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "observed-model",
-        "ai.provider.http.request-id" -> "req_terminal_fixture", "untrusted-extra" -> "secret",
-        "ai.usage.total_tokens" -> "7", "ai.usage.total_tokens_source" -> "observed")
-      terminal = Some("ai.task.failed")
-      val failed = run(bounded)
-      failed.status shouldBe "FAILED"
-      failed.provider shouldBe Some("openai")
-      failed.model shouldBe Some("observed-model")
-      failed.result shouldBe None
-      val receipt = failed.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
-        .getOrElse(fail("Expected retained provider failure facts"))
-      receipt.hcursor.get[String]("ai.usage.total_tokens").toOption shouldBe Some("7")
-      receipt.hcursor.get[String]("ai.execution.model").toOption shouldBe Some("observed-model")
-      receipt.hcursor.downField("untrusted-extra").focus shouldBe None
-      receipt.hcursor.downField("providerHttp").get[String]("requestId").toOption shouldBe Some("req_terminal_fixture")
-      terminal = Some("ai.task.uncertain")
-      val uncertain = run(bounded)
-      uncertain.status shouldBe "UNCERTAIN"
-      uncertain.provider shouldBe Some("openai")
-      uncertain.model shouldBe Some("observed-model")
-
-      When("the configured Plan contains only a Phase condition for this Step review")
-      metadata = matching
-      model = Some("actual-model")
-      terminal = None
+    "ask for acceptance and for the purpose that the issued review has" in {
+      Given("a plan with one Phase condition and an ordinary Step review")
+      val limit = WorkflowAiDispatch.reviewMaximumBytes
       val packet = """{"kind":"ReviewStep","contract":{"effectiveAcceptance":{"conditions":[
         {"identity":"phase-ready","scope":"phase","required":true,"description":"The Phase is ready.","source":"adopted"}
       ]}}}"""
-      val missingReport = run(bounded, packet)
-      missingReport.status shouldBe "FAILED"
-      missingReport.result shouldBe None
-      val submitted = captured.getOrElse(fail("Expected acceptance-bound request"))
-      val required = submitted.schema.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption)
-        .flatMap(_.hcursor.get[Vector[String]]("required").toOption).getOrElse(fail("Expected schema requirements"))
-      required should contain ("acceptance")
-      submitted.prompt should include ("even when no conditions apply")
-      submitted.prompt should include ("acceptance.conditions must be an empty array")
-      report = Some(Record.dataAuto("conditions" -> Vector.empty[Record], "advisories" -> Vector.empty[String]))
-      val completed = run(bounded, packet)
-      completed.status shouldBe "COMPLETED"
-      completed.result.flatMap(_.acceptance).map(_.conditions.size) shouldBe Some(0)
-      captured.getOrElse(fail("Expected Step completion request")).prompt should include (
-        "Review the completed Step against its issued purpose")
-      val rereview = packet.dropRight(1) + ",\"reviewContext\":{\"priorReviews\":[{\"findings\":[\"prior finding\"]}]}}"
-      val rereviewResult = run(bounded, rereview)
-      rereviewResult.status shouldBe "COMPLETED"
-      rereviewResult.result.flatMap(_.acceptance).map(_.conditions.size) shouldBe Some(0)
-      val rereviewPrompt = captured.getOrElse(fail("Expected focused re-review request")).prompt
-      rereviewPrompt should include ("Perform a focused Step re-review")
-      rereviewPrompt should include ("prior finding")
-      run(bounded, packet.replace("ReviewStep", "ReviewPhase"))
-      captured.getOrElse(fail("Expected Phase review request")).prompt should include (
-        "Only these condition identities may appear in acceptance.conditions for this issued review: [\"phase-ready\"]")
-    }
-    "bind a native included request to the actual OpenAI allowance response" in {
-      Given("a bounded runner that echoes the request binding with its observed allowance")
-      val execution = ExecutionContext.create()
-      val basis = "ai.usage.reservation_basis"
-      val provider = "ai.execution.provider"
-      val contract = "textus-ai.bounded-included-task.v1"
-      var output = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
-      var facts = Map(provider -> "openai", basis -> "verified-daily-reservation")
-      var missing = Option.empty[String]
-      var refusal = Option.empty[String]
-      var captured = Option.empty[AiRecordRequest]
-      val runner = new AiRunner {
-        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
-          Consequence.operationInvalid("unexpected generate")
-        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
-          Consequence.operationInvalid("unexpected chat")
-        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-          captured = Some(req)
-          refusal match {
-            case Some(value) => Consequence.operationIllegal(value, "fixture")
-            case None => Consequence.success(AiRecordResponse(output, Some("actual-model"),
-              missing.fold(req.metadata ++ facts)(key => (req.metadata ++ facts) - key)))
-          }
-        }
-      }
-      val socket = new AiRunnerSocketSet {}
-      val instance = ComponentInstanceId.default(ComponentId("org.example.IncludedReviewFixture"))
-      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner, SpiMemberMetadata("ai-runner", "bounded",
-        instance, capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
-      val input = V.GoalPhaseApiReviewInput("session", "work:exact", "attempt", "file:///unused", None)
-      def _run_(): V.GoalPhaseApiReviewResult =
-        GoalPhaseApiReview.reviewWithSocketC(Some(socket), false, input, "continuation", "packet", includedOnly = true)(using execution)
-          .toOption.getOrElse(fail("Expected included transport result"))
-
-      When("an included review first sees only the legacy bounded capability")
-      val legacy = _run_()
-      Then("the legacy runner is never called for the included request")
-      legacy.status shouldBe "UNAVAILABLE"
-      captured shouldBe None
-
-      When("the producer advertises the included contract explicitly")
-      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner, SpiMemberMetadata("ai-runner", "included",
-        instance, capabilities = Set(contract), isDefault = true))))
-      var observed = Option.empty[Record]
+      def prompt(text: String): String =
+        GoalPhaseApiReview.includedReviewPrompt(text, limit).toOption.getOrElse(fail("Expected a review prompt"))._1
+      When("the review is the first one, a re-review and a Phase review")
+      val first = prompt(packet)
+      val again = prompt(packet.dropRight(1) + ",\"reviewContext\":{\"priorReviews\":[{\"findings\":[\"prior finding\"]}]}}")
+      val phase = prompt(packet.replace("ReviewStep", "ReviewPhase"))
+      Then("each prompt states its purpose and the conditions that belong to it")
+      first should include ("Review the completed Step against its issued purpose")
+      again should include ("Perform a focused Step re-review")
+      again should include ("prior finding")
+      phase should include ("Only these condition identities may appear in acceptance.conditions for this issued review: [\"phase-ready\"]")
+      And("a correction from the earlier attempt precedes the prompt")
       val correction = "Use only the issued condition IDs."
-      val daily = GoalPhaseApiReview.reviewWithSocketC(Some(socket), false, input, "continuation", "packet",
-        includedOnly = true, verifiedDaily = true, observeReturned = record => observed = Some(record),
-        priorCorrection = Some(correction))(using execution).toOption.get
-      val request = captured.getOrElse(fail("Expected the bounded request"))
-      Then("the exact binding and its verified allowance fact are retained")
-      daily.status shouldBe "COMPLETED"
-      daily.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-daily-reservation")
-      daily.metadata.flatMap(_.getString("ai.task.kind")) shouldBe Some("independent-review")
-      observed shouldBe Some(output)
-      request.prompt should include (correction)
-      request.prompt shouldBe GoalPhaseApiReview.includedReviewPrompt("packet", WorkflowAiDispatch.reviewMaximumBytes,
-        Some(correction)).toOption.get._1
-      request.requirement.provider shouldBe Some("openai")
-      request.metadata shouldBe Map("ai.task.contract" -> contract, "ai.task.id" -> "attempt",
-        "ai.task.continuation" -> "continuation", "ai.task.input-reference" -> "work:exact",
-        "ai.task.kind" -> "independent-review", "ai.task.allowance-mode" -> "verified-daily")
-      facts = facts.updated(basis, "verified-promotional-credit-reservation")
-      val promotional = _run_()
-      promotional.status shouldBe "COMPLETED"
-      promotional.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-promotional-credit-reservation")
-
-      When("the included reviewer reports missing context with the exact nonverdict shape")
-      output = Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "Need the dependency interface",
-        "findings" -> Vector.empty[String])
-      val incomplete = _run_()
-      Then("the provider and allowance are retained without emitting a business verdict or body")
-      incomplete.status shouldBe "CONTEXT_INCOMPLETE"
-      incomplete.result shouldBe None
-      incomplete.providerRecord shouldBe None
-      incomplete.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-promotional-credit-reservation")
-      request.prompt should include ("insufficient-context")
-      output = Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "Need source",
-        "findings" -> Vector("This is not a nonverdict"))
-      _run_().status shouldBe "FAILED"
-      output = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
-
-      When("execution or allowance is missing, crossed or paid")
-      val matching = facts
-      for ((key, value) <- Vector(provider -> "other", basis -> "authorized-paid", basis -> "unverified",
-        "ai.usage.allowance_admission" -> "authorized-paid")) {
-        facts = matching.updated(key, value)
-        val response = _run_()
-        response.status shouldBe "UNCERTAIN"
-        response.result shouldBe None
-      }
-      facts = matching
-      for (key <- Vector(basis, provider, "ai.task.kind", "ai.task.continuation", "ai.task.contract")) {
-        missing = Some(key)
-        _run_().status shouldBe "UNCERTAIN"
-      }
-      missing = None
-      refusal = Some("ai.cost-budget")
-      _run_().status shouldBe "BLOCKED"
-      refusal = Some("ai.task.uncertain")
-      _run_().status shouldBe "UNCERTAIN"
+      GoalPhaseApiReview.includedReviewPrompt("packet", limit, Some(correction)).toOption.get._1 should include (correction)
     }
     "decline an oversized UTF-8 package before looking up review material" in {
       GoalPhaseApiReview.packageC("あ" * 200000, null, "sm-workflow-work:fixture", 512 * 1024).toOption shouldBe Some(false)
@@ -915,7 +624,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         Vector(V.GoalPhaseOrderedStep("step", "review change", Vector("code"), Vector.empty, Vector.empty, None, None)), Vector.empty,
         10, None, None, Vector.empty, None, None, None, None, None)
       val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, candidate, Vector.empty,
-        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None)
+        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None, None)
       val disposition = Record.dataAuto("placement" -> "DELEGATED", "independence" -> "REQUIRED")
       val context = V.WorkflowIssuedWorkContext("review", "schema", Record.empty, "session", "continuation", "1",
         "submitGoalPhaseWorkResult", Record.empty, None, Some("GoalPhaseWorkResult"),
@@ -969,16 +678,15 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
               "ai.provider.http.status" -> "200", "ai.provider.http.body" -> successBody)))
         }
       }
-      val socket = new AiRunnerSocketSet {}
-      val providerId = ComponentId("org.example.ReviewFixture")
-      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-        SpiMemberMetadata("ai-runner", "review-fixture", ComponentInstanceId.default(providerId), isDefault = true))))
-      val component = new Component() {}.withPort(Component.Port.input(socket))
-      val core = ActionCall.Core(null, execution, Some(component), None)
       val input = V.GoalPhaseApiReviewInput("session", resource, "attempt", url, None)
       def run(text: String): Consequence[V.GoalPhaseApiReviewResult] =
-        GoalPhaseApiReview.runC(core, input, "continuation", text)
-      When("the supplied review completes through the runner SPI")
+        Consequence.success(runner.generateRecord(AiRecordRequest(GoalPhaseApiReview.includedReviewPrompt(text, 512 * 1024).toOption.get._1,
+          Record.dataAuto("type" -> "object")))(using execution) match {
+          case Consequence.Success(value) => GoalPhaseApiReview.providerResult(input.attemptIdentity, "continuation",
+            value.record, value.model, value.metadata)
+          case Consequence.Failure(conclusion) => GoalPhaseApiReview.failureResult(input.attemptIdentity, "continuation", conclusion)
+        })
+      When("the supplied review completes")
       val result = GoalPhaseApiReview.acquireAndReviewC(execution, ResourceReference.parseC(url).toOption.getOrElse(fail("Expected successful result")),
         512 * 1024, actual, input, "continuation", run).toOption.getOrElse(fail("Expected successful result"))
       Then("the serialized result retains the available HTTP response evidence")
@@ -991,9 +699,6 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val recorded = requests.headOption.getOrElse(fail("Expected recorded request"))
       recorded.prompt should endWith (reviewPacket)
       recorded.prompt should include (originalText)
-      recorded.requirement.tools shouldBe empty
-      recorded.properties should contain (Property("ai.record.retry-limit", "0", None))
-      recorded.properties should contain (Property("ai.record.capture-provider-http", "true", None))
       def serializedHttp(value: V.GoalPhaseApiReviewResult): io.circe.Json = {
         val wire = io.circe.parser.parse(value.toRecord().toJsonStringC.toOption.getOrElse(fail("Expected serialization")))
           .toOption.getOrElse(fail("Expected JSON"))
@@ -1123,6 +828,40 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         .toOption shouldBe Some(None)
       val duplicate = native.copy(work = Some(work.copy(issues = Some(state.copy(issues = state.issues :+ first)))))
       GoalPhaseApiReview.nativeMaterialLimitC(duplicate, workresource, limit, scope).toOption shouldBe Some(None)
+
+      Given("the full scoped packet and a partial group cut from the same material")
+      val scopedjson = io.circe.parser.parse(scoped).toOption.getOrElse(fail("Expected scoped packet JSON"))
+      val partial = scopedjson.mapObject(_.add("split", io.circe.Json.obj("role" -> io.circe.Json.fromString("group")))).noSpaces
+      val joining = scopedjson.mapObject(_.add("split", io.circe.Json.obj("role" -> io.circe.Json.fromString("joining")))).noSpaces
+      val selectedpacket = scopedjson.mapObject(_.remove("files").add("schema", io.circe.Json.fromString("sm-workflow.supplied-review.v3"))).noSpaces
+      def _schema_cursor_(schema: Record) = io.circe.parser.parse(schema.toJsonStringC.toOption.getOrElse(fail("Expected result schema")))
+        .toOption.getOrElse(fail("Expected result schema JSON")).hcursor
+      def _disposition_fields_(schema: Record) = _schema_cursor_(schema).downField("properties").downField("issueReport")
+        .downField("properties").downField("dispositions").downField("items").downField("properties")
+
+      When("the provider prompts and schemas are prepared")
+      val scopedschema = GoalPhaseApiReview.packageReviewSchema(scoped)
+      val partialschema = GoalPhaseApiReview.packageReviewSchema(partial)
+      val scopedprompt = GoalPhaseApiReview.nativeReviewPrompt(scoped, limit).toOption.get._1
+      val partialprompt = GoalPhaseApiReview.nativeReviewPrompt(partial, limit).toOption.get._1
+      val joiningprompt = GoalPhaseApiReview.nativeReviewPrompt(joining, limit).toOption.get._1
+      val selectedprompt = GoalPhaseApiReview.nativeReviewPrompt(selectedpacket, limit).toOption.get._1
+
+      Then("only full verdicts get the exact issued IDs and required REVIEW rows without changing insufficient-context")
+      WorkflowAiOutputSchema._read_c(scopedschema).isSuccess shouldBe true
+      _disposition_fields_(scopedschema).downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe
+        Some(Vector(first.identity, second.identity))
+      _disposition_fields_(scopedschema).downField("disposition").get[Vector[String]]("enum").toOption shouldBe
+        Some(GoalPhaseFixIssues.reviewDispositions)
+      _schema_cursor_(scopedschema).get[Vector[String]]("required").toOption.toVector.flatten should not contain "issueReport"
+      scopedprompt should include ("required REVIEW issue ID [\"issue-9\"]")
+      scopedprompt should include ("Omit issueReport for insufficient-context.")
+      joiningprompt should include ("required REVIEW issue ID [\"issue-9\"]")
+      selectedprompt should include ("definition:<symbol>")
+      selectedprompt should include ("path:start-end")
+      partialprompt should not include "required REVIEW issue ID ["
+      nativeprompt should not include "required REVIEW issue ID ["
+      _disposition_fields_(partialschema).downField("issueIdentity").get[Vector[String]]("enum").toOption shouldBe None
 
       Given("a public package for an issued review with the prior exact issue marker")
       val publicwork = work.copy(issues = Some(V.GoalPhaseIssueState(Vector(first), Vector.empty, None)))

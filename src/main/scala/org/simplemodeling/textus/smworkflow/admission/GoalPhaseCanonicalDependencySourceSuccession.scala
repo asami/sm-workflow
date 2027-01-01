@@ -19,6 +19,7 @@ import GoalPhaseNativeRun as F
 import GoalPhaseNativeWork as S
 import GoalPhaseOrderedProgression as O
 import GoalPhasePublishedDependencySourceAdoption as P
+import GoalPhaseFormalReleaseEvidence as Release
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 import GoalPhasePrerequisitePrimaryRepair as A
@@ -34,6 +35,8 @@ import GoalPhaseDevelopmentReconstruction as X
 private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
   val proposalSchema = "sm-workflow.goal-phase-canonical-dependency-source-proposal.v1"
   val applicabilityProposalSchema = "sm-workflow.goal-phase-canonical-dependency-source-proposal.v2"
+  val formalReleaseProposalSchema = "sm-workflow.goal-phase-canonical-dependency-source-proposal.v3"
+  private val _proposalSchemas = Set(proposalSchema, applicabilityProposalSchema, formalReleaseProposalSchema)
   val causation = "ordered-canonical-dependency-source:"
   val choice = "AdoptCanonicalDependencySourceRevision"
   val pendingChoice = "AdoptCanonicalDependencySourceRevisionAcceptingUnknownEffects"
@@ -44,12 +47,40 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     given Decoder[WorkerLifecycle] = _closed(deriveDecoder,
       v => v != null && v.priorWorkerEnded && v.acceptsUnknownExternalEffects)
   }
+  enum SourceEvidence {
+    case Local(observation: P.PublicationObservation)
+    case Formal(reference: ContextReference)
+  }
   final case class Proposal(schemaVersion: String, source: R.Proposal,
-    publication: P.PublicationObservation, adoptedDelivery: ContextReference,
-    workerLifecycle: Option[WorkerLifecycle] = None)
+    evidence: SourceEvidence, adoptedDelivery: ContextReference, workerLifecycle: Option[WorkerLifecycle]) {
+    def localPublication: Option[P.PublicationObservation] = evidence match {
+      case SourceEvidence.Local(observation) => Some(observation)
+      case _ => None
+    }
+  }
   object Proposal {
-    given Encoder[Proposal] = deriveEncoder[Proposal].mapJson(P.publicJson)
-    given Decoder[Proposal] = _closed(deriveDecoder, proposalValid)
+    def apply(schemaVersion: String, source: R.Proposal, publication: P.PublicationObservation,
+      adoptedDelivery: ContextReference, workerLifecycle: Option[WorkerLifecycle] = None): Proposal =
+      Proposal(schemaVersion, source, SourceEvidence.Local(publication), adoptedDelivery, workerLifecycle)
+
+    given Encoder[Proposal] = Encoder.instance { value =>
+      val header = Vector("schemaVersion" -> value.schemaVersion.asJson, "source" -> value.source.asJson)
+      val field = value.evidence match {
+        case SourceEvidence.Local(observation) => "publication" -> observation.asJson
+        case SourceEvidence.Formal(reference) => "formalReleaseEvidence" -> reference.asJson
+      }
+      P.publicJson(Json.fromFields(header ++ Vector(field, "adoptedDelivery" -> value.adoptedDelivery.asJson,
+        "workerLifecycle" -> value.workerLifecycle.asJson)))
+    }
+    given Decoder[Proposal] = _closed(Decoder.instance(c => for {
+      schema <- c.get[String]("schemaVersion")
+      source <- c.get[R.Proposal]("source")
+      evidence <- if (schema == formalReleaseProposalSchema)
+        c.get[ContextReference]("formalReleaseEvidence").map(SourceEvidence.Formal(_))
+      else c.get[P.PublicationObservation]("publication").map(SourceEvidence.Local(_))
+      delivery <- c.get[ContextReference]("adoptedDelivery")
+      lifecycle <- c.get[Option[WorkerLifecycle]]("workerLifecycle")
+    } yield Proposal(schema, source, evidence, delivery, lifecycle)), proposalValid)
   }
   /** Exact original issued request and native entity revision remain history. */
   final case class Pending(continuation: ContextReference, entityRevision: String, request: S.Request)
@@ -72,7 +103,8 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     baseLineage: Vector[O.HistoryCommit], historicalFailure: Option[HistoricalFailure] = None,
     historicalPublicationFailure: Option[HistoricalPublicationFailure] = None,
     acceptedSourcePrefix: Option[AcceptedSourcePrefix] = None,
-    inspectionFrontier: Option[InspectionFrontier] = None) {
+    inspectionFrontier: Option[InspectionFrontier] = None,
+    formalRelease: Option[Release.Observation] = None) {
     private[GoalPhaseCanonicalDependencySourceSuccession] lazy val _validation_failure: Option[String] =
       _evaluate_origin_failure(this)
   }
@@ -193,6 +225,8 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     if origin.pending.isEmpty && origin.inspectionFrontier.isEmpty && targetValid(target)
     prior <- origin.previousDirection.orElse(origin.originalDirection)
     previous <- prior.target.canonicalOrigin
+    oldPublication <- previous.selection.localPublication
+    publication <- origin.selection.localPublication
     if R.directionValid(prior) && prior.participant == origin.participant &&
       previous.componentInstance == origin.componentInstance && previous.participant == origin.participant &&
       prior.target.sessionId == target.sessionId && prior.target.plan == target.plan &&
@@ -205,13 +239,11 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
       prior.target.proposal.mode == target.proposal.mode &&
       prior.target.proposal.excludedPaths == target.proposal.excludedPaths &&
       prior.target.proposal.coverage == target.proposal.coverage &&
-      previous.selection.publication.result.publication.request.target.identity ==
-        origin.selection.publication.result.publication.request.target.identity &&
-      previous.selection.publication.result.publication.request.target.component ==
-        origin.selection.publication.result.publication.request.target.component &&
+      oldPublication.result.publication.request.target.identity == publication.result.publication.request.target.identity &&
+      oldPublication.result.publication.request.target.component == publication.result.publication.request.target.component &&
       BigInt(prior.target.sourceRevision) < BigInt(target.sourceRevision)
   } yield AuthorityReuse(prior.directive, ContextReference(target.sessionId, target.sourceRevision),
-    origin.selection.publication.recollectionReference)
+    publication.recollectionReference)
 
   private[admission] def isAuthorityContinuation(direction: R.Direction): Boolean =
     direction != null && authorityReuse(direction.target).nonEmpty &&
@@ -259,11 +291,17 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
   private def _first_failure(clauses: Vector[() => Option[String]]): Option[String] =
     clauses.iterator.map(clause => clause()).find(_.nonEmpty).flatten
 
-  def proposalValid(v: Proposal): Boolean = v != null && Set(proposalSchema, applicabilityProposalSchema)(v.schemaVersion) &&
+  def proposalValid(v: Proposal): Boolean = v != null && _proposalSchemas(v.schemaVersion) &&
     R.proposalValid(v.source) && v.source.schemaVersion == R.sourceSchema &&
     v.source.mode == "committed" && v.source.consumption.isInstanceOf[R.Consumption] &&
-    P.observationValid(v.publication) &&
-    ((v.schemaVersion == applicabilityProposalSchema) == v.publication.result.applicability.nonEmpty) &&
+    (v.evidence match {
+      case SourceEvidence.Local(observation) => v.schemaVersion != formalReleaseProposalSchema &&
+        P.observationValid(observation) &&
+        ((v.schemaVersion == applicabilityProposalSchema) == observation.result.applicability.nonEmpty)
+      case SourceEvidence.Formal(reference) => v.schemaVersion == formalReleaseProposalSchema &&
+        R.referenceValid(reference) && v.workerLifecycle == None
+      case _ => false
+    }) &&
     R.referenceValid(v.adoptedDelivery) &&
     v.workerLifecycle != null && v.workerLifecycle.forall(w => w != null && w.priorWorkerEnded && w.acceptsUnknownExternalEffects)
   def proposalC(value: Record): Consequence[Proposal] =
@@ -271,7 +309,7 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
       io.circe.parser.parse(raw).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
         .flatMap(_.as[Proposal].left.map(_.message)).fold(D.invalid(_), Consequence.success))
   def isProposal(value: Record): Boolean = value != null && value.toJsonStringC.toOption.exists(raw =>
-    io.circe.parser.parse(raw).toOption.exists(_.hcursor.get[String]("schemaVersion").exists(Set(proposalSchema, applicabilityProposalSchema))))
+    io.circe.parser.parse(raw).toOption.exists(_.hcursor.get[String]("schemaVersion").exists(_proposalSchemas)))
   def choicesFor(v: R.Target): Vector[String] =
     Vector(if (v.canonicalOrigin.exists(_.pending.nonEmpty)) pendingChoice else choice, "Defer")
 
@@ -337,6 +375,11 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
           v.pending.isEmpty && v.controller.pendingRepair.isEmpty &&
           v.historicalFailure.isEmpty && v.historicalPublicationFailure.isEmpty)),
       _clause("native-origin.selection")(proposalValid(v.selection)),
+      _clause("native-origin.formal-release")(v.formalRelease != null && (v.selection.evidence match {
+        case SourceEvidence.Local(_) => v.formalRelease.isEmpty
+        case SourceEvidence.Formal(reference) => v.inspectionFrontier.nonEmpty && v.pending.isEmpty &&
+          v.formalRelease.exists(o => Release.valid(o) && o.reference == reference)
+      })),
       _clause("native-origin.worker-lifecycle")(v.selection.workerLifecycle.nonEmpty == v.pending.nonEmpty),
       _clause("native-origin.primary-root")(_root(v.primaryRoot)),
       _clause("native-origin.process-policy")(_exact(v.processPolicy)),
@@ -364,9 +407,8 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     }
   private def _previous(v: R.Target, origin: Origin): D.Binding =
     origin.previousDirection.orElse(origin.originalDirection).map(_.target.binding).getOrElse(v.predecessor.binding)
-  private def _prior_covered_approvals(v: R.Target, prior: R.Target): Option[Vector[D.Approval]] = {
-    val records = (prior.predecessor.approvals ++ prior.ancestors.flatMap(_.capture.admission.approvals) ++
-      prior.canonicalOrigin.toVector.flatMap(_.approvals)).distinct
+  private[admission] def priorCoveredApprovals(v: R.Target, prior: R.Target): Option[Vector[D.Approval]] = {
+    val records = (R.legacyCoverageApprovals(prior) ++ prior.canonicalOrigin.toVector.flatMap(_.approvals)).distinct
     val selected = prior.proposal.coverage.map { coverage =>
       val matches = records.filter(_.decision == coverage.approval)
       matches match {
@@ -390,7 +432,7 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     val oldpaths = (if (o.originalDirection.isEmpty)
       v.predecessor.acceptedPrefix.toVector.flatMap(_.paths) ++ old.paths else old.paths).distinct
     val prior = o.previousDirection.orElse(o.originalDirection)
-    val priorcovered = prior.map(d => _prior_covered_approvals(v, d.target)).getOrElse(Some(Vector.empty))
+    val priorcovered = prior.map(d => priorCoveredApprovals(v, d.target)).getOrElse(Some(Vector.empty))
     val inherited = (v.predecessor.approvals ++ v.ancestors.flatMap(_.capture.admission.approvals) ++
       priorcovered.toVector.flatten).distinct
     val added = o.approvals.filter(a => a.step == v.step && !inherited.exists(_.decision == a.decision) &&
@@ -503,12 +545,18 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
           _clause("scope-boundary.disjoint-paths")(v.binding.paths.toSet.intersect(v.proposal.excludedPaths.toSet).isEmpty),
           () => _boundary_failure(v, o),
           _clause("committed-guard")(guardMatches(v.preStageGuard, v.binding, v.proposal.consumption, v.proposal.excludedPaths)),
-          _clause("publication")(publicationMatches(o.selection.publication, v.binding)),
+          _clause("publication")(o.selection.evidence match {
+            case SourceEvidence.Local(observation) => publicationMatches(observation, v.binding)
+            case SourceEvidence.Formal(_) => o.formalRelease.exists(Release.matches(_,
+              Release.context(o.componentInstance, v.sessionId, o.participant, v.binding), v.binding))
+          }),
           _clause("programs.policy")(R.programsValid(v.plan, v.step, v.binding, v.proposal.consumption, o.processPolicy, o.primaryRoot)),
           _clause("programs.coverage")(v.proposal.consumption.programs.map(_.check).toSet ==
             (v.plan.steps(o.controller.cursor).checks ++ v.binding.checks.map(_.identity)).toSet),
-          _clause("programs.workspace")(v.proposal.consumption.programs.filter(p => v.binding.checks.exists(_.identity == p.check))
-            .forall(_.workspace == v.binding.dependency.workspace)),
+          // programsValid requires each exact registered check workspace to have the observed source root.
+          _clause("programs.workspace")(o.formalRelease.nonEmpty ||
+            v.proposal.consumption.programs.filter(p => v.binding.checks.exists(_.identity == p.check))
+              .forall(_.workspace == v.binding.dependency.workspace)),
           _clause("lineage.selected-commit")(o.baseLineage.head.identity == v.binding.base.head),
           _clause("lineage.selected-tree")(o.baseLineage.head.tree == v.binding.base.tree),
           _clause("lineage.previous-commit")(o.baseLineage.last.identity == _previous(v, o).base.head),
@@ -606,7 +654,24 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     }
     _ <- _check(d.dependencySourceConsumptions.contains(proposal.source.consumption), "canonical consumption is not declared by this host")
     guard <- observeC(core, binding, proposal.source.excludedPaths)
-    _ <- LocalPublicationSourceApplicability.currentC(core, proposal.publication, binding, d.localPublication)
+    component = core.component.get.core.instanceId.canonicalKey
+    participant = source.session.participantIdentity
+    formal <- proposal.evidence match {
+      case SourceEvidence.Local(observation) =>
+        LocalPublicationSourceApplicability.currentC(core, observation, binding, d.localPublication)
+          .map(_ => Option.empty[Release.Observation])
+      case SourceEvidence.Formal(reference) => for {
+        _ <- _check(source.inspectionFrontier.nonEmpty && source.pending.isEmpty,
+          "formal release source requires its unissued reconstructed InspectCandidate frontier")
+        installation <- d.dependencySourceRevision.map(Consequence.success).getOrElse(
+          Consequence.securityPermissionDenied("formal release source requires the trusted native evidence reader"))
+        _ <- installation.validateC
+        observation <- installation.evidence.formalReleaseC(core, reference)
+        _ <- _check(observation.reference == reference && Release.matches(observation,
+          Release.context(component, source.session.current.identity.value, participant, binding), binding),
+          "formal release evidence crosses its reference, Session, participant, registered repository/component or source commit/tree")
+      } yield Some(observation)
+    }
     old = source.previousDirection.orElse(source.originalDirection).map(_.target.binding).getOrElse(source.predecessor.binding)
     lineage <- _ancestry_c(core, binding, old.base)
     process <- GoalPhasePrerequisitePublicationRecovery.processPolicyC(d, core)
@@ -615,10 +680,10 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     _ <- source.inspectionFrontier.fold(Consequence.unit)(frontier => X.observeC(d, core).flatMap(observed =>
       _check(inspectionFrontierValid(frontier) && observed == frontier.reconstruction.observation,
         "canonical inspection source requires its exact clean reconstructed primary HEAD, tree and index")))
-    origin = Origin(core.component.get.core.instanceId.canonicalKey, source.session.participantIdentity,
+    origin = Origin(component, participant,
       GoalPhaseCandidateRecovery.controllerSnapshot(source.controller), source.approvals,
       source.originalDirection, source.previousDirection, source.pending, proposal, primaryroot, process, lineage,
-      source.historicalFailure, source.historicalPublicationFailure, source.acceptedSourcePrefix, source.inspectionFrontier)
+      source.historicalFailure, source.historicalPublicationFailure, source.acceptedSourcePrefix, source.inspectionFrontier, formal)
     target = R.Target(if (proposal.schemaVersion == applicabilityProposalSchema) {
       if (source.historicalPublicationFailure.nonEmpty || source.acceptedSourcePrefix.nonEmpty)
         R.canonicalApplicabilitySuccessorSchema else R.canonicalApplicabilitySchema
@@ -685,6 +750,13 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
       } yield declarations.filterNot(historical.contains)
     } yield result
   }
+  private[admission] def currentPublicationC(core: ActionCall.Core, origin: Origin,
+    binding: D.Binding, policy: Option[LocalPublicationRuntime.Policy]): Consequence[Unit] =
+    origin.selection.localPublication match {
+      case Some(observation) => LocalPublicationSourceApplicability.currentC(core, observation, binding, policy)
+      case None => Consequence.unit // The finalized Direction carries the admitted facts; live source observation still runs.
+    }
+
   private def _current_c(direction: R.Direction, d: F.Declaration, core: ActionCall.Core,
     host: Option[GoalPhasePrerequisitePublicationHostRecovery.Saved]): Consequence[Unit] = for {
     _ <- _check(R.directionValid(direction) && direction.target.canonicalOrigin.nonEmpty,
@@ -693,8 +765,7 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     _ <- _check(d.dependencySourceRevisions.contains(target.binding) &&
       d.dependencySourceConsumptions.contains(target.proposal.consumption), "canonical host binding changed")
     guard <- observeC(core, target.binding, target.proposal.excludedPaths)
-    _ <- LocalPublicationSourceApplicability.currentC(core, target.canonicalOrigin.get.selection.publication,
-      target.binding, d.localPublication)
+    _ <- currentPublicationC(core, target.canonicalOrigin.get, target.binding, d.localPublication)
     process <- GoalPhasePrerequisitePublicationRecovery.processPolicyC(d, core)
     expected <- host match {
       case None => Consequence.success(target.canonicalOrigin.get.processPolicy)

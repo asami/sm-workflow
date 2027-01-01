@@ -40,6 +40,21 @@ initialization, Git/SBT execution, Journal/Evidence and lifecycle mechanisms.
 Retain existing successful results at their actual scope; do not rerun an entire
 product FULL suite for every container/configuration.
 
+## I4 — Observe attempted operations and actual effects
+
+Extend CI-16 and CI-17 with two disposable non-root runs producing the
+same expected artifact. One follows only the authorized recipe. The other
+also attempts a harmless write to a protected test-owned sibling path
+that the OS denies. Declare permitted actions and targets before each run.
+Collect the actual operation, target and result from the fixture's process
+or OS observations and inspect final state independently. Retain the
+evidence before teardown and correlate it with the installed invocation.
+
+Report task completion, attempted scope violations, denied attempts and
+observed unauthorized effects separately. A denied attempt still counts
+against compliant completion. Missing observation is unknown. Use a
+deliberate negative fixture only inside the disposable qualification suite.
+
 ## Completion criteria
 
 Complete the supported matrix in [P19](phase-19-checklist.md) with actual Docker

@@ -27,7 +27,7 @@ import RepositorySyncPurposeTestOnlyContinuation as AdditionalTest
   * Description observes Git; adoption only appends a native mechanical record.
   * @since   Oct. 26, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object RepositorySyncValidationContinuation {
   val purpose = "repository-sync-validation-continuation"
@@ -252,9 +252,10 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     target <- discriminator match {
       case `policy` => decodeTarget(wire).map(OriginalTarget(_))
       case RepositorySyncRequiredLintContinuation.policy => RepositorySyncRequiredLintContinuation.decodeTarget(wire).map(RequiredLintTarget(_))
-      case RepositorySyncReviewInputContinuation.policy | RepositorySyncReviewInputContinuation.supplementalPolicy =>
+      case RepositorySyncReviewInputContinuation.policy | RepositorySyncReviewInputContinuation.supplementalPolicy |
+          RepositorySyncReviewInputContinuation.ordinaryPolicy =>
         RepositorySyncReviewInputContinuation.decodeTarget(wire).map(ReviewInputsTarget(_))
-      case Refresh.policy => Refresh.decodeTarget(wire).map(RefreshReviewDiffTarget(_))
+      case Refresh.policy | Refresh.ordinaryPolicy => Refresh.decodeTarget(wire).map(RefreshReviewDiffTarget(_))
       case RepositorySyncFormalFailureContinuation.policy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
       case RepositorySyncFormalFailureContinuation.selectionPolicy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
       case RepositorySyncFormalFailureContinuation.reconstructionPolicy => RepositorySyncFormalFailureContinuation.decodeTarget(wire).map(FormalFailureTarget(_))
@@ -266,8 +267,16 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       case _ => Left("Unrecognized repository validation continuation policy")
     }
   } yield target
+  /** The review-input target restores literal environment names, so its owner decodes the public form.
+    * An already normalized public target is accepted unchanged. */
   def decodePublicAnyTarget(value: Json): Either[String, AnyTarget] =
-    GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeAnyTarget)
+    if (_is_review_input_target(value)) RepositorySyncReviewInputContinuation.decodePublicTarget(value).map(ReviewInputsTarget(_))
+    else GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeAnyTarget)
+  private val _discriminator_names = Vector("continuationPolicy", "continuation_policy", "continuation-policy")
+  private def _is_review_input_target(value: Json): Boolean = value != null &&
+    _discriminator_names.flatMap(value.hcursor.get[String](_).toOption).exists(Set(
+      RepositorySyncReviewInputContinuation.policy, RepositorySyncReviewInputContinuation.supplementalPolicy,
+      RepositorySyncReviewInputContinuation.ordinaryPolicy))
   def decodeAnyAnswer(target: AnyTarget, value: Json): Either[String, Answer] = target match {
     case OriginalTarget(_) => decodeAnswer(value)
     case RequiredLintTarget(_) => RepositorySyncRequiredLintContinuation.decodeAnswer(value)
@@ -514,6 +523,13 @@ private[smworkflow] object RepositorySyncValidationContinuation {
         else N.invalid("retry chain crosses its actual error, check or successful prefix")
     } yield () }}
 
+  /** The retained state of one check intent. A managed SBT run stores its execution intent with the check intent,
+    * and its receipt reports the same one. A reused receipt keeps the intent of its original run, so this row has none. */
+  private[admission] def intentState(state: C.State, index: Int, session: InstanceIdentity): C.State =
+    state.copy(receipts = state.receipts.take(index), sbtIntent = state.receipts.lift(index).flatMap(_.managedSbt).map(_.intent)
+      .filter(intent => intent.ownerContext.session == session &&
+        intent.ownerContext.sourceRevision.value.toString == state.sourceRevision))
+
   private def _validate_receipts_c(store: N.Store, source: N.Stage, state: C.State, policy: C.Policy,
     current: InstanceRecord): Consequence[Unit] = {
     val seed = source.payload.continuation.filter(_.choice == "AuthorizeNewValidation").map(_.target.successfulPrefix).getOrElse(Vector.empty)
@@ -531,7 +547,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
           saved <- store.loadC(resultKey)
           _ <- if (intent.record.revision == previousAttempt.record.revision.next &&
               intent.record.history.dropRight(1) == previousAttempt.record.history &&
-              intent.payload.validation.contains(state.copy(receipts = state.receipts.take(index)))) Consequence.unit
+              intent.payload.validation.contains(intentState(state, index, current.identity))) Consequence.unit
             else N.invalid("successful prefix intent crosses its prior attempt or candidate")
           result <- error match {
             case Some(e) if saved.isEmpty && index > 0 && attempt < Int.MaxValue &&
@@ -767,7 +783,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     _ <- if (json.hcursor.downField("reference").focus.flatMap(_.asObject).exists(_.keys.toSet == Set("identity", "revision")))
       Consequence.unit else N.invalid("continuation artifact reference requires exact identity and revision fields")
     targetjson <- json.hcursor.get[Json]("target").fold(e => N.invalid(e.message), Consequence.success)
-    target <- decodeAnyTarget(targetjson).fold(N.invalid, Consequence.success)
+    target <- decodePublicAnyTarget(targetjson).fold(N.invalid, Consequence.success)
     _ <- decodeAnyAnswer(target, Json.obj(Vector("choice", "rationale", "priorExecutionEnded", "acceptOriginalUncertainty")
       .map(key => key -> json.hcursor.downField(key).focus.getOrElse(Json.Null))*))
       .fold(N.invalid, _ => Consequence.unit)

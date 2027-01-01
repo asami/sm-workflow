@@ -20,7 +20,7 @@ import DelegateTaskValidationRecovery.given
 /** Managed validation recovery and retained-capture qualification.
   * @since   Nov. 12, 2026
   *  version Nov. 23, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -1495,6 +1495,24 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
       }
     }
   }
+  "The recovery policy" should {
+    "require a host plan only for a captured artifact" in {
+      import org.goldenport.configuration.ConfigurationValue
+      Given("a host plan as text, no plan and a value that is not a plan text")
+      val text = Some(ConfigurationValue.StringValue("{\"workspaces\":[]}"))
+      val other = Some(ConfigurationValue.NumberValue(BigDecimal(1)))
+      When("the policy of a managed check and of a captured artifact is read")
+      Then("a present plan text is retained for both")
+      Vector(true, false).foreach { managed =>
+        take(DelegateTaskValidationRecovery.processPlanC(text, managed)) shouldBe io.circe.Json.obj("workspaces" -> io.circe.Json.arr())
+      }
+      And("only the managed check continues without one")
+      Vector(None, other).foreach { value =>
+        take(DelegateTaskValidationRecovery.processPlanC(value, managed = true)) shouldBe io.circe.Json.Null
+        DelegateTaskValidationRecovery.processPlanC(value, managed = false).isSuccess shouldBe false
+      }
+    }
+  }
   "A compact external receipt" should {
     "reopen full actual CNCF mechanical envelopes with escaped metadata and retained history" in {
       import org.goldenport.cncf.workflow.*
@@ -1703,8 +1721,6 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
 
 /** Explicit qualification of only the two previously failed registrations.
   * The base specification retains its complete ordinary test selection.
-  * @since   Nov. 19, 2026
-  * @version Nov. 19, 2026
   */
 @org.scalatest.DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1724,8 +1740,6 @@ final class DelegateTaskTestOnlyRecoveryFailedCasesSpec extends DelegateTaskVali
 
 /** Explicit qualification of the remaining legacy full-Test recovery case.
   * The ordinary base and two-case qualification retain their selections.
-  * @since   Nov. 19, 2026
-  * @version Nov. 19, 2026
   */
 @org.scalatest.DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(

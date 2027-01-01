@@ -3,6 +3,18 @@
   "component": {
     "namespace": "org.simplemodeling.textus",
     "id": "SmWorkflow",
-    "version": "0.1.2-SNAPSHOT"
+    "version": "1.0.1-SNAPSHOT"
+  },
+  "extensionBindings": {
+    "processProgramImports": [
+      {
+        "provider": "org.simplemodeling.textus.AiRuntime",
+        "group": "claude-work-order",
+        "capabilities": [
+          "textus-ai-claude-file-work-order-sonnet-v2",
+          "textus-ai-claude-file-work-order-opus-v2"
+        ]
+      }
+    ]
   }
 }

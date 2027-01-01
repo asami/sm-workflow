@@ -18,6 +18,7 @@ import RepositorySyncDocumentInputs as D
 import RepositorySyncProgramImpact as P
 import RepositorySyncNativeProgressStore as S
 import RepositorySyncManagedGitObservation as G
+import RepositorySyncPostReviewValidation as V
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Pure specification facts only: none of these values proves native effects,
@@ -62,16 +63,81 @@ private[admission] object RepositorySyncReviewInputContinuationFixture {
     ref: ContextReference = reference) = R.bindingC(component, selected, direction, answer.rationale, participant, ref, ended, accepted)
 }
 
+/** Added registered Python coverage for two checked-in JSON examples, in a
+  * candidate whose SBT checks already succeeded. The rows are pure declarations;
+  * no process runs here.
+  */
+private[admission] object RepositorySyncAddedPythonCheckFixture {
+  import org.goldenport.cncf.processexecution.*
+  import org.goldenport.cncf.workspace.WorkspaceId
+  import RepositorySyncReviewInputContinuationFixture as F
+
+  val examples = Vector("examples/ai-profiles/live-review-diagnostic.json", "examples/ai-profiles/live-review-profiles.json")
+  val root = java.nio.file.Path.of(F.target.root)
+  val cases = Vector("LiveAiProfileCheckerSpec.test_checked_in_local_profile_configures_the_requested_caller",
+    "LiveAiProfileCheckerSpec.test_checked_in_diagnostic_requests_the_expected_acceptance_condition")
+    .map("scripts.tests.test_live_ai_profile." + _)
+  def row(check: String): Json = Json.obj("target" -> "python-project".asJson, "checkIdentity" -> check.asJson,
+    "purpose" -> "behavior".asJson, "identity" -> "python-unittest".asJson, "executable" -> "/usr/bin/python3".asJson,
+    "fixedArguments" -> (Vector("-m", "unittest", "-v") ++ cases).asJson)
+  def host(rows: Json*): Json = Json.obj("workspaces" -> Json.arr(Json.obj(
+    "identity" -> "python-project".asJson, "root" -> root.toString.asJson)), "validationChecks" -> Json.arr(rows*))
+  def check(identity: String, ordinal: Int): C.Check = C.Check(identity, ordinal, workspace = Some("python-project"),
+    native = Some(WorkflowValidation.Request(identity, WorkflowValidation.Purpose.Test,
+      WorkflowValidation.Selection(WorkflowValidation.SelectionKind.Selected, cases), "python-unittest", "python-project",
+      None, None, None, "unittest-selected-v1", Some(row(identity)))))
+  val python = check("live-profile-tests", 4)
+  val binding = V.Binding.native(Vector(V.NativeObligation(python.identity, examples)))
+  val plan = V.Plan(binding, python)
+  private def _added(paths: Vector[String]) = (paths ++ examples).sorted
+  val original = F.original.copy(changedPaths = _added(F.original.changedPaths), unknownPaths = _added(F.original.unknownPaths))
+  val proposed = F.proposed.copy(changedPaths = _added(F.proposed.changedPaths), consumedPaths = _added(F.proposed.consumedPaths))
+  val coverage = P.Coverage(python, examples, examples, "The selected cases read both checked-in examples")
+  val impact = F.impact.copy(coverage = F.impact.coverage :+ coverage, fullChecks = F.checks :+ python,
+    postReviewValidation = Some(binding))
+  val validation = F.validation.copy(checks = F.checks :+ python, impact = Some(impact))
+  val target = F.target.copy(originalInputs = original, proposedInputs = proposed,
+    proposedPolicy = Some(F.mapping.copy(consumedPaths = F.mapping.consumedPaths :+ "examples")),
+    validationPolicy = validation, applicabilityIssues = Vector.empty,
+    continuationPolicy = R.supplementalPolicy, supplemental = Some(plan))
+  private def _capture(text: String) = {
+    val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+    ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+  }
+  def summary(names: Vector[String], tail: String): String = names.map { name =>
+    val method = name.split('.').last
+    method + " (" + name + ") ... ok\n"
+  }.mkString + "\n----------------------------------------------------------------------\n" + tail
+  val passed = summary(cases, "Ran 2 tests in 0.010s\n\nOK\n")
+  def receipt(added: C.Check, exit: Int, stderr: String): C.Receipt = {
+    val request = added.native.get
+    val selected = ValidationCheckTarget(take(WorkspaceId.parseC(request.workspace)), take(ValidationCheckId.parseC(request.check)))
+    val raw = ProcessExecutionResult(ProcessExecutionTermination.Exited(exit), _capture(""), _capture(stderr),
+      Vector.empty, 1L, request.binding)
+    C.nativeReceipt(added.identity, take(WorkflowValidation.nativeObservationC(request,
+      ValidationCheckExecutionResult(selected, ValidationCheckOperation.Run, raw, ValidationCheckPurpose.Behavior))))
+  }
+}
+
 /** Strict v3 classification continuation, preserved historical codecs and real
   * production eligibility predicates. Native process evidence is separate.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec. 14, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncReviewInputContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val formatted = target.copy(candidate = target.candidate.copy(pending = target.candidate.pending.copy(reference = ContextReference("session:native-format-pending-merge", "1"))))
+      R.decodeTarget(target.asJson) shouldBe Right(target)
+      R.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      R.decodeTarget(formatted.copy(candidate = formatted.candidate.copy(pending = formatted.candidate.pending.copy(reference = ContextReference("session:native-repair-1-format-pending-merge", "1")))).asJson).isLeft shouldBe true
+    }
+  }
 
   "Retained input classification" should {
     "retain the actual full checks for corrected documents without adding unselected lint" in {
@@ -578,6 +644,24 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       original.changedPaths shouldBe paths
     }
 
+    "refuse to reuse an ordinary classification if current policy no longer permits its skips" in {
+      val unregistered = ".gitignore"
+      val pending = original.copy(changedPaths = unregistered +: original.changedPaths,
+        unknownPaths = unregistered +: original.unknownPaths,
+        ordinaryUnknownPaths = Some(unregistered +: original.unknownPaths))
+      val classified = proposed.copy(changedPaths = pending.changedPaths,
+        consumedPaths = unregistered +: proposed.consumedPaths, ordinaryUnknownPaths = Some(Vector.empty))
+      val configured = validation.copy(skipUnregistered = true)
+      val ordinaryTarget = target.copy(originalInputs = pending, proposedInputs = classified, validationPolicy = configured,
+        continuationPolicy = R.ordinaryPolicy)
+      val retained = C.State("required", "Original checks", checks, target.candidate.pending.nativeRevision,
+        receipts, Some(pending), C.ordinarySelection(configured, pending, Some(checks)))
+      R.decodeTarget(ordinaryTarget.asJson) shouldBe Right(ordinaryTarget)
+      R.currentApplicabilityIssues(retained, ordinaryTarget, configured, classified) shouldBe empty
+      R.currentApplicabilityIssues(retained, ordinaryTarget, configured.copy(skipUnregistered = false), classified) should
+        contain("Current merge policy no longer permits ordinary unregistered-input skips")
+    }
+
     "refuse CB-RRI-01 current mode check effect order and consumed coverage drift while allowing unrelated metadata" in {
       Given("pure retained validation state and an adopted target with the original selected check objects and consumed scopes")
       val retained = C.State("required", "Pure original retained selection", checks, target.candidate.pending.nativeRevision,
@@ -689,6 +773,271 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       R.technicalHostCompatible(host, initial, proposed.copy(consumedPaths = proposed.consumedPaths.filterNot(_ == path))) shouldBe false
       R.technicalHostCompatible(host.copy(changedPaths = host.changedPaths :+ "unrelated"), initial, proposed) shouldBe false
       R.technicalHostCompatible(host.copy(unknownPaths = host.unknownPaths.filterNot(_ == "README.md")), initial, proposed) shouldBe false
+    }
+  }
+
+  "Added registered checks after successful SBT checks" should {
+    import RepositorySyncAddedPythonCheckFixture as A
+    import R.SupplementalStep as Step
+    import R.SupplementalTransition as Next
+
+    "offer one adoption that appends Python coverage of both examples to the retained checks" in {
+      Given("a decision-needed candidate with successful SBT checks and two uncovered JSON examples")
+      val before = R.eligibilityIssues(A.original, A.proposed, A.validation, checks)
+      When("the current policy declares one registered Python check that consumes both examples")
+      val selected = take(V.selectC(A.validation, checks, A.examples))
+      Then("the native target is eligible and names only the added check")
+      A.examples.foreach(path => before.exists(_.endsWith(path)) shouldBe true)
+      selected shouldBe Some(A.plan)
+      P.validateC(A.impact).isSuccess shouldBe true
+      R.validTarget(A.target) shouldBe true
+      R.availableChoices(A.target) shouldBe Vector("AuthorizeAdditionalValidationAndContinueReview", "Defer")
+      A.target.selectedChecks shouldBe checks
+      R.decodeTarget(A.target.asJson) shouldBe Right(A.target)
+      R.decodePublicTarget(parse(take(R.targetRecord(A.target).toJsonStringC)).toOption.get) shouldBe Right(A.target)
+    }
+
+    "accept the described target unchanged when its host binding sets environment variables" in {
+      Given("environment names that the public naming rule would rewrite, including a named Python environment")
+      val names = org.scalacheck.Gen.listOfN(3, org.scalacheck.Gen.oneOf("PYTHONDONTWRITEBYTECODE", "VIRTUAL_ENV", "PATH",
+        "SM_WORKFLOW_PYTHON_ENVIRONMENT", "lower_case", "mixedCase", "_LEADING")).map(_.distinct.toVector)
+      def _target_(environment: Vector[(String, String)]) = {
+        val row = A.row(A.python.identity).mapObject(_.add("environment", Json.obj(environment.map((name, value) => name -> value.asJson)*)))
+        val added = A.python.copy(native = A.python.native.map(_.copy(fixedBinding = Some(row))))
+        A.target.copy(supplemental = Some(V.Plan(A.binding, added)), validationPolicy = A.validation.copy(checks = checks :+ added,
+          impact = Some(A.impact.copy(coverage = A.impact.coverage.init :+ A.coverage.copy(check = added), fullChecks = checks :+ added))))
+      }
+      When("the described record is supplied for adoption")
+      def _supplied_(target: R.Target) = parse(take(R.targetRecord(target).toJsonStringC)).toOption.get
+      val property = org.scalacheck.Prop.forAll(names) { selected =>
+        val target = _target_(selected.map(name => name -> ("value of " + name)))
+        R.validTarget(target) && R.decodePublicTarget(_supplied_(target)) == Right(target) &&
+          R.decodePublicTarget(target.asJson) == Right(target)
+      }
+      Then("adoption reads the same literal environment, and a repeated name is refused")
+      org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(50), property).passed shouldBe true
+      R.decodePublicTarget(_supplied_(_target_(Vector.empty))) shouldBe Right(_target_(Vector.empty))
+      val supplied = _supplied_(_target_(Vector("PATH" -> "/usr/bin"))).noSpaces
+      val entry = Json.obj("name" -> "PATH".asJson, "value" -> "/usr/bin".asJson).noSpaces
+      supplied should include (entry)
+      R.decodePublicTarget(parse(supplied.replace(entry, entry + "," + entry)).toOption.get).isLeft shouldBe true
+    }
+
+    "bind prepared direction evidence and the adoption input to the same described target" in {
+      Given("described targets whose environment names the public naming rule would rewrite or keep")
+      import org.simplemodeling.textus.smworkflow.value as W
+      import org.simplemodeling.textus.smworkflow.preparation.NativeRepositoryValidationContinuationPreparation as Preparation
+      val row = A.row(A.python.identity).mapObject(_.add("environment", Json.obj(
+        "PYTHONDONTWRITEBYTECODE" -> "1".asJson, "VIRTUAL_ENV" -> "/opt/python".asJson, "lowercase" -> "kept".asJson)))
+      val added = A.python.copy(native = A.python.native.map(_.copy(fixedBinding = Some(row))))
+      val described = A.target.copy(supplemental = Some(V.Plan(A.binding, added)), validationPolicy = A.validation.copy(checks = checks :+ added,
+        impact = Some(A.impact.copy(coverage = A.impact.coverage.init :+ A.coverage.copy(check = added), fullChecks = checks :+ added))))
+      val direction = W.RepositorySyncValidationContinuationAnswer("AuthorizeAdditionalValidationAndContinueReview",
+        "Run the registered Python check for the same candidate", false, false)
+      val artifact = W.WorkflowArtifactReference(reference.identity, reference.revision)
+      val execution = W.WorkflowExecutionEvidence(Vector(artifact), Some("participant"), None, None)
+      val transport = org.goldenport.cncf.context.RuntimeContext.Context.default
+      val records = Vector(R.targetRecord(described), transport.transformRecord(R.targetRecord(described)))
+      When("direction evidence is prepared from each public form and the same form is supplied for adoption")
+      val expected = take(R.bindingC("component", described, direction.choice, direction.rationale, "participant", reference, false, false))
+      val evidence = records.map { record =>
+        val prepared = take(Preparation.prepareC(W.RepositorySyncValidationContinuationDescriptionResult(described.sessionId,
+          "adoption-required", R.message, described.componentInstance, record, R.availableChoices(described), N.adoptionOperation),
+          direction, artifact, execution, "participant", "normal-development-host", java.time.Instant.parse("2026-12-22T00:00:00Z")))
+        take(NativeExternalEvidence.decodeStorageC(prepared.record.getString(NativeExternalEvidence.storageField).get)).binding
+      }
+      val adopted = records.map(record => take(N.adoptionInputC(W.RepositorySyncValidationContinuationAdoptionInput(described.sessionId,
+        record, direction.choice, direction.rationale, artifact, false, false, execution).toRecord())))
+      Then("the evidence binding equals the adoption binding and every public decoder reads the same target")
+      evidence shouldBe Vector(expected, expected)
+      adopted.map(input => take(N.anyTargetC(input.target))) shouldBe Vector.fill(2)(N.ReviewInputsTarget(described))
+    }
+
+    "require each retained check intent to hold the execution intent that its own receipt reports" in {
+      Given("a complete validation whose Compile and Test ran as managed SBT and whose FixCheck did not")
+      import org.goldenport.cncf.processexecution.{SbtOperation, SbtTarget, StoredProcessExecutionId}
+      import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+      val session = InstanceIdentity("session")
+      def _managed_(check: C.Check, operation: SbtOperation, execution: String, revision: String): C.Receipt = {
+        val owner = take(WorkflowSbtCompletion.Context.createC(session, None, revision,
+          GoalPhaseOrderedProgression.Snapshot(observed.head, observed.tree), check.identity, 0))
+        val sbt = take(WorkflowSbtCompletion.Target.fromC(SbtTarget(
+          take(org.goldenport.cncf.workspace.WorkspaceId.parseC(check.workspaceIdentity)))))
+        val intent = WorkflowSbtCompletion.Intent(take(StoredProcessExecutionId.parseC(execution)), owner, sbt, operation)
+        C.managedSbtReceipt(check.identity, WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Succeeded, None, None),
+          WorkflowSbtCompletion.Reference(intent, "fixture-" + check.identity, 0L, 0L, true, true, 1L, "exited", Some(0)))
+      }
+      val compile = _managed_(checks(0), SbtOperation.Compile, "619786cb-62bd-478f-af40-b25fe87b3e11", "6")
+      val test = _managed_(checks(1), SbtOperation.Test, "719786cb-62bd-478f-af40-b25fe87b3e11", "6")
+      val reused = _managed_(checks(1), SbtOperation.Test, "819786cb-62bd-478f-af40-b25fe87b3e11", "5")
+      val state = C.State("required", "Pure managed selection", checks, "6", receipts.take(2) ++ Vector(compile, test, receipts.last))
+      When("the expected intent rows are derived from the completed state")
+      val rows = state.receipts.indices.toVector.map(N.intentState(state, _, session))
+      Then("only the managed checks of this validation carry an execution intent, and each row keeps its receipt prefix")
+      rows.map(_.sbtIntent) shouldBe Vector(None, None, compile.managedSbt.map(_.intent), test.managedSbt.map(_.intent), None)
+      rows.map(_.receipts) shouldBe state.receipts.indices.toVector.map(state.receipts.take(_))
+      rows.map(_.copy(receipts = Vector.empty, sbtIntent = None)).distinct shouldBe Vector(state.copy(receipts = Vector.empty))
+      And("a reused receipt or another Session never supplies an execution intent for this row")
+      N.intentState(state.copy(receipts = state.receipts.updated(3, reused)), 3, session).sbtIntent shouldBe None
+      N.intentState(state, 2, InstanceIdentity("other-session")).sbtIntent shouldBe None
+    }
+
+    "keep the original FULL selection when no broad input remains" in {
+      Given("a FULL run for one document and two examples, none of which is a broad input")
+      val paths = ("README.md" +: A.examples).sorted
+      val original = A.original.copy(changedPaths = paths, consumedPaths = Vector.empty, unknownPaths = paths)
+      val proposed = A.proposed.copy(changedPaths = paths, consumedPaths = A.examples, unknownPaths = Vector.empty)
+      When("the exact Python coverage makes the focused selection contain only the added check")
+      val focused = P.select(A.impact, proposed)
+      val target = A.target.copy(originalInputs = original, proposedInputs = proposed)
+      Then("the retained checks and the added check are still offered for adoption")
+      focused.checks shouldBe Vector(A.python)
+      R.validTarget(target) shouldBe true
+      R.availableChoices(target) shouldBe Vector("AuthorizeAdditionalValidationAndContinueReview", "Defer")
+    }
+
+    "refuse coverage that is partial, crossed, repeated or claimed by an existing check" in {
+      Given("policies that leave an example uncovered or change which check covers it")
+      def _policy_(binding: V.Binding, coverage: Vector[P.Coverage] = A.impact.coverage, added: Vector[C.Check] = Vector(A.python)) =
+        A.validation.copy(checks = checks ++ added, impact = Some(A.impact.copy(coverage = coverage,
+          fullChecks = checks ++ added, postReviewValidation = Some(binding))))
+      val one = V.Binding.native(Vector(V.NativeObligation(A.python.identity, A.examples.take(1))))
+      val other = V.Binding.native(Vector(V.NativeObligation("other-tests", A.examples)))
+      val candidates = Vector(_policy_(one), _policy_(other),
+        _policy_(A.binding, A.impact.coverage.init),
+        _policy_(A.binding, A.impact.coverage.init :+ A.coverage.copy(inputPaths = A.examples.take(1), affectedPaths = A.examples.take(1))),
+        _policy_(A.binding, added = Vector.empty),
+        _policy_(A.binding, added = Vector(A.python.copy(setupRequired = Some("Correct the host binding")))),
+        _policy_(A.binding, added = Vector(A.python.copy(native = A.python.native.map(_.copy(successPolicy = "accept-empty"))))),
+        _policy_(A.binding, added = Vector(A.python.copy(native = A.python.native.map(_.copy(fixedBinding = None))))))
+      When("each policy is matched with the same uncovered examples")
+      val selected = candidates.map(policy => take(V.selectC(policy, checks, A.examples)))
+      Then("no plan exists, and a check that already ran cannot be registered again")
+      selected.flatten shouldBe empty
+      take(V.selectC(A.validation, checks :+ A.python, A.examples)) shouldBe None
+      R.validTarget(A.target.copy(supplemental = None)) shouldBe false
+    }
+
+    "keep existing bindings and evidence canonical while adding ordered native checks" in {
+      Given("the original four-field binding and declarations with one to four added checks")
+      val lint = V.Binding("fixture-ignore", ".gitignore", Vector(".scalafix.conf"), "lint3")
+      val native = org.scalacheck.Gen.choose(1, 4).flatMap(size =>
+        org.scalacheck.Gen.pick(size, Vector("a-tests", "b-tests", "c-tests", "d-tests")).flatMap(names =>
+          org.scalacheck.Gen.oneOf(names.toVector, names.toVector.reverse)))
+      When("each declaration is written, read and changed to an invalid form")
+      val property = org.scalacheck.Prop.forAll(native, org.scalacheck.Gen.oneOf(true, false)) { (names, paired) =>
+        val obligations = names.map(V.NativeObligation(_, A.examples))
+        val binding = (if (paired) lint else V.Binding.withoutLint).copy(nativeChecks = obligations)
+        val repeated = binding.copy(nativeChecks = obligations :+ obligations.head)
+        val added = names.zipWithIndex.map((name, index) => A.check(name, index + 4))
+        val planned = (if (paired) checks.last +: added else added)
+        val plan = V.Plan(binding, planned.head, planned.tail)
+        binding.asJson.as[V.Binding] == Right(binding) && repeated.asJson.as[V.Binding].isLeft &&
+          plan.asJson.as[V.Plan] == Right(plan) && plan.checks == planned &&
+          (planned.size == 1 || V.Plan(binding, planned.last, planned.init).asJson.as[V.Plan].isLeft)
+      }
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default.withMinSuccessfulTests(50), property)
+      Then("order and identity survive, repeats and reordering are refused, and the old wire has no new field")
+      checked.passed shouldBe true
+      lint.asJson shouldBe Json.obj("ignoreSelection" -> "fixture-ignore".asJson, "ignoreFile" -> ".gitignore".asJson,
+        "lintInputs" -> Vector(".scalafix.conf").asJson, "lintCheckIdentity" -> "lint3".asJson)
+      lint.asJson.as[V.Binding] shouldBe Right(lint)
+      V.Plan(lint, checks.last).asJson.asObject.get.keys.toSet shouldBe Set("binding", "check")
+      Vector(Json.obj(), Json.obj("nativeChecks" -> Json.arr()), lint.asJson.mapObject(_.add("nativeChecks", Json.arr())),
+        lint.asJson.mapObject(_.add("nativeChecks", Json.Null)), lint.asJson.mapObject(_.remove("ignoreFile")))
+        .foreach(_.as[V.Binding].isLeft shouldBe true)
+      val git = V.GitReceipt("exited", Some(0), Vector.empty)
+      val old = R.SupplementalEvidence(Some(git), None)
+      old.asJson shouldBe Json.obj("git" -> git.asJson)
+      old.asJson.as[R.SupplementalEvidence] shouldBe Right(old)
+      old.asJson.mapObject(_.add("native", Json.arr())).as[R.SupplementalEvidence].isLeft shouldBe true
+      val recorded = R.SupplementalEvidence(None, None, native = Vector(A.receipt(A.python, 0, A.passed)))
+      recorded.asJson.as[R.SupplementalEvidence] shouldBe Right(recorded)
+    }
+
+    "require one matching host binding before any launch" in {
+      Given("the registered row and hosts where it is missing, repeated or different")
+      val row = A.row(A.python.identity)
+      val broken = Vector("missing" -> A.host(), "duplicate" -> A.host(row, row),
+        "other workspace" -> A.host(row.mapObject(_.add("target", "other".asJson))),
+        "other arguments" -> A.host(row.mapObject(_.add("fixedArguments", Vector("-m", "unittest", "discover").asJson))),
+        "other purpose" -> A.host(row.mapObject(_.add("purpose", "lint".asJson))),
+        "other root" -> A.host(row).mapObject(_.add("workspaces", Json.arr(Json.obj(
+          "identity" -> "python-project".asJson, "root" -> "/other".asJson)))))
+      When("the added check is matched with each host")
+      val accepted = broken.collect { case (label, host) if V.nativeBindingMatches(host, A.root, A.python) => label }
+      Then("only the exact unique row qualifies, including after the host is corrected")
+      accepted shouldBe empty
+      V.nativeBindingMatches(A.host(row), A.root, A.python) shouldBe true
+    }
+
+    "run each added check once and continue only from an attributable success" in {
+      Given("one adopted check and results that passed, failed, collected nothing or skipped a case")
+      val intent = Next(Step.NativeIntent(0))
+      val result = Next(Step.NativeResult(0))
+      def _after_(receipt: C.Receipt, refusal: Option[R.SupplementalRefusal] = None) =
+        R.nextTransition(result, Some(R.SupplementalEvidence(None, None, refusal, Vector(receipt))), "30", A.plan)
+      val unsuccessful = Vector(A.receipt(A.python, 1, A.summary(A.cases, "Ran 2 tests in 0.010s\n\nFAILED (failures=1)\n")),
+        A.receipt(A.python, 0, "Ran 0 tests in 0.000s\n\nOK\n"),
+        A.receipt(A.python, 0, A.summary(A.cases.take(1), "Ran 1 test in 0.010s\n\nOK\n")))
+      When("the next permitted effect is computed from each retained step")
+      val successful = A.receipt(A.python, 0, A.passed)
+      Then("an intent leads only to its own result, so an interrupted run is never dispatched again")
+      R.nextTransition(Next(Step.Adopted), None, "28", A.plan) shouldBe Some(intent)
+      R.nextTransition(intent, None, "29", A.plan) shouldBe Some(result)
+      C.productSuccessful(successful, A.python) shouldBe true
+      _after_(successful) shouldBe None
+      unsuccessful.foreach { receipt =>
+        C.productSuccessful(receipt, A.python) shouldBe false
+        _after_(receipt) shouldBe None
+      }
+      And("only a refusal before dispatch opens a retry linked to that refusal")
+      val refused = R.SupplementalEvidence(None, None, Some(R.SupplementalRefusal(R.RefusalKind.NotDispatched, "Grant absent")))
+      R.nextTransition(result, Some(refused), "30", A.plan) shouldBe Some(Next(Step.NativeIntent(0), Some("30")))
+      _after_(successful, Some(R.SupplementalRefusal(R.RefusalKind.CandidateDrifted, "Changed tree"))) shouldBe None
+    }
+
+    "follow the Git, FixCheck and native order and stop at the first unsuccessful check" in {
+      Given("a plan with the Git and FixCheck pair and two Python checks")
+      val lint = V.Binding("fixture-ignore", ".gitignore", Vector(".scalafix.conf"), "lint3")
+      val added = Vector(A.check("a-tests", 4), A.check("b-tests", 5))
+      val binding = lint.copy(nativeChecks = added.map(check => V.NativeObligation(check.identity, A.examples)))
+      val plan = V.Plan(binding, checks.last, added)
+      val git = V.GitReceipt("exited", Some(0), Vector(V.Ignore(".scalafix.conf", "included-by-exception",
+        Some(".gitignore"), Some(1), Some("!/.scalafix.conf"))))
+      val evidence = R.SupplementalEvidence(Some(git), None)
+      When("the Git result is retained and a native result lacks the FixCheck success")
+      val first = R.nextTransition(Next(Step.Adopted), None, "28", plan)
+      val second = R.nextTransition(Next(Step.GitResult), Some(evidence), "30", plan)
+      val skipped = R.nextTransition(Next(Step.NativeResult(0)),
+        Some(evidence.copy(native = Vector(A.receipt(added.head, 0, A.passed)))), "34", plan)
+      Then("each step needs every earlier success")
+      plan.complete shouldBe true
+      first shouldBe Some(Next(Step.GitIntent))
+      second shouldBe Some(Next(Step.LintIntent))
+      skipped shouldBe None
+      val native = V.Plan(V.Binding.native(binding.nativeChecks), added.head, added.tail)
+      R.nextTransition(Next(Step.NativeResult(0)), Some(R.SupplementalEvidence(None, None,
+        native = Vector(A.receipt(added.head, 0, A.passed)))), "30", native) shouldBe Some(Next(Step.NativeIntent(1)))
+    }
+
+    "refuse a changed candidate, binding or coverage after adoption" in {
+      Given("the adopted target and its original successful selection")
+      val state = C.State("required", "Pure retained ordered selection", checks, "6", receipts, Some(A.original))
+      def _issues_(policy: C.Policy = A.validation, inputs: D.Assessment = A.proposed) =
+        R.currentApplicabilityIssues(state, A.target, policy, inputs)
+      val row = A.row(A.python.identity).mapObject(_.add("executable", "/opt/python/bin/python3".asJson))
+      val rebound = A.python.copy(native = A.python.native.map(_.copy(fixedBinding = Some(row))))
+      val changedbinding = A.validation.copy(checks = checks :+ rebound, impact = Some(A.impact.copy(
+        coverage = A.impact.coverage.init :+ A.coverage.copy(check = rebound), fullChecks = checks :+ rebound)))
+      val changedcoverage = A.validation.copy(impact = Some(A.impact.copy(
+        coverage = A.impact.coverage.init :+ A.coverage.copy(affectedPaths = Vector("examples"), inputPaths = Vector("examples")))))
+      When("the current policy or inputs are compared again before an effect")
+      val drifted = Vector(_issues_(changedbinding), _issues_(changedcoverage),
+        _issues_(inputs = A.proposed.copy(changedPaths = (A.proposed.changedPaths :+ "z-new.txt").sorted)))
+      Then("only the unchanged declaration remains applicable")
+      _issues_() shouldBe empty
+      drifted.foreach(_ should not be empty)
     }
   }
 

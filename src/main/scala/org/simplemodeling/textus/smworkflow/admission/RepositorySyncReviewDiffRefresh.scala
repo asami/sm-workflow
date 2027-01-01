@@ -20,13 +20,14 @@ import RepositorySyncNativeProgressStore as N
 import RepositorySyncReviewInputContinuation as R
 import RepositorySyncValidationContinuation as A
 
-/** Supersedes an unanswered classified review with incomplete parent diffs.
-  * The native successor uses the same immutable classified validation payload.
+/** Supersedes an unanswered detailed review with incomplete parent diffs.
+  * The native successor uses the same successful validation payload.
   * @since   Nov. 21, 2026
   * @version Nov. 21, 2026
   */
 private[smworkflow] object RepositorySyncReviewDiffRefresh {
   val policy = "sm-workflow.repository-sync-review-diff-refresh.v1"
+  val ordinaryPolicy = "sm-workflow.repository-sync-review-diff-refresh.v2"
   val choices = Vector("RefreshIncompleteReviewDiffs", "Defer")
 
   private val _merge_validated = ProgressionReference("sync.MergeValidated")
@@ -38,13 +39,13 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
     "Refresh requires trusted Human evidence that the old independent review worker stopped or never started. " +
       "Set priorExecutionEnded=true and acceptOriginalUncertainty=false. Adoption supersedes the unanswered review " +
       "only after both parent diffs can be read completely. Run separate ordinary advanceRepositorySync for fresh independent review " +
-      "of the same candidate. Prior classification and successful checks remain in history. Defer writes nothing."
+      "of the same candidate. Successful checks and any prior classification remain in history. Defer writes nothing."
 
   final case class Target(continuationPolicy: String, sessionId: String, context: F.StartContext,
     componentInstance: String, root: String, endpoint: String, phase: Option[String], namespace: String,
     pendingRevision: String, validatedRevision: String, frontierRevision: String, frontierCause: String,
     oldContinuationId: String, entityRevision: String, localTip: String, remoteTip: String, indexTree: String,
-    classification: ContextReference, incompleteParents: Vector[String])
+    classification: Option[ContextReference], incompleteParents: Vector[String])
 
   object Target {
     given Encoder[Target] = deriveEncoder[Target].mapJson(_.dropNullValues)
@@ -172,6 +173,23 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
       } yield N.Stage(successor, base.payload)
     }
 
+  def latestOrdinaryC(store: N.Store, current: InstanceRecord, candidate: N.Candidate): Consequence[Option[N.Stage]] =
+    if (!RepositorySyncLocalMain.phaseHistory(current).exists(entry => entry.revision.value > candidate.pending.record.revision.value &&
+        entry.causation.value.startsWith(_cause_prefix))) Consequence.success(None)
+    else _ordinary_base_c(store, candidate).flatMap {
+      case Some(base) => latestC(store, current, candidate, base).map(value => Option.when(value != base)(value))
+      case None => N.invalid("retained review-diff refresh has no actual ordinary validation")
+    }
+
+  private def _ordinary_base_c(store: N.Store, candidate: N.Candidate): Consequence[Option[N.Stage]] =
+    store.scoped("").loadC(N.candidateKey(candidate.namespace, "merge-validated"))
+
+  def qualifyOrdinaryC(store: N.Store, candidate: N.Candidate, source: N.Stage,
+    validation: C.Policy): Consequence[Unit] = for {
+    _ <- _check_c(source.payload.reviewInputs.isEmpty, "ordinary review unexpectedly has classified inputs")
+    _ <- C.qualifyCompletedMergeC(store, candidate, source, validation)
+  } yield ()
+
   def requiresCompleteDiffs(source: N.Stage): Boolean =
     source.record.causation.value.startsWith(_cause_prefix)
 
@@ -179,17 +197,20 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
     acknowledge: String => Consequence[Unit]): Consequence[Option[Source]] = {
     val current = session.started.current
     val prefix = current.identity.value + ":native-review:"
-    if (!current.currentProgression.contains(_merge_validated) ||
+    if (current.lifecycle != Lifecycle.Active || !current.currentProgression.contains(_merge_validated) ||
         !current.suspension.exists(_.continuationIdentity.value.startsWith(prefix))) Consequence.success(None)
     else for {
       _ <- Review.requireSourceOperationC(core.action.request)
       store <- N.bindC(session, declaration, core, acknowledge)
       candidate <- store.currentMergeCandidateC(current)
-      classified <- R.classifiedValidationC(store, current, candidate)
-      result <- classified match {
+      base <- R.classifiedValidationC(store, current, candidate).flatMap {
+        case some @ Some(_) => Consequence.success(some)
+        case None => _ordinary_base_c(store, candidate)
+      }
+      result <- base match {
         case None => Consequence.success(None)
         case Some(base) if current.revision != base.record.revision.next ||
-            !base.payload.reviewInputs.exists(_.target.continuationPolicy == R.policy) => Consequence.success(None)
+            base.payload.reviewInputs.exists(value => !Set(R.policy, R.ordinaryPolicy)(value.target.continuationPolicy)) => Consequence.success(None)
         case Some(base) => for {
           identity <- _identity_c(store, base)
           _ <- _check_c(current.suspension.exists(_.continuationIdentity == NativeIdentity(identity.value)),
@@ -205,7 +226,8 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
               _ <- _check_c(pending.entityRevision.value.toString == target.entityRevision &&
                 pending.continuation.status == ContinuationRuntimePersistence.Status.Available &&
                 pending.continuation.claimId.isEmpty, "the original review WorkOrder is claimed or has changed")
-              _ <- R.qualifyCurrentC(store, base.record, base, validation)
+              _ <- if (base.payload.reviewInputs.nonEmpty) R.qualifyCurrentC(store, base.record, base, validation)
+                else qualifyOrdinaryC(store, candidate, base, validation)
             } yield Some(Source(store, base, pending, target))
           }
         } yield eligible
@@ -224,8 +246,8 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
   private def _target_c(store: N.Store, candidate: N.Candidate, base: N.Stage, frontier: InstanceRecord,
     work: WorkflowInteraction[M.Request, Nothing], identity: ContinuationIdentity,
     entityrevision: String): Consequence[Option[Target]] = for {
-    direction <- _required_c(base.payload.reviewInputs, "classified review direction is absent")
-    state <- _required_c(base.payload.validation, "classified validation state is absent")
+    state <- _required_c(base.payload.validation, "the review validation state is absent")
+    classification = base.payload.reviewInputs
     candidateprefix <- GoalPhaseNativeHistory.prefixC(frontier, candidate.pending.record.revision)
     baseprefix <- GoalPhaseNativeHistory.prefixC(frontier, base.record.revision)
     handle <- WorkflowHandle.fromRecordC(SmWorkflowComponent.componentId, base.record)
@@ -234,8 +256,9 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
       case _ => N.invalid("the original independent review was not a WorkOrder")
     }
     required <- RepositorySyncDefinitionBinding.nativeReviewOperationC
-    input <- _required_c(request.input.filter(_.typeIdentity == M.inputCodec.typeIdentity).map(_.value),
-      "the classified review has no typed input")
+    raw <- _required_c(request.input.filter(_.typeIdentity == M.inputCodec.typeIdentity).map(_.value),
+      "the detailed review has no typed input")
+    input <- raw.restoreValidationC(base)
     revision = base.record.revision.value.toString
     issued = HistoryEntry(HistorySequence(base.record.history.size.toLong + 1), base.record.revision.next,
       Lifecycle.Active, Some(_merge_validated), base.record.correlation,
@@ -244,14 +267,16 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
         ContextSnapshotReference(request.context.snapshot.workflowRevision), CompletionReference(request.completion.identity),
         EvidenceReference(request.evidence.identity), base.record.correlation)))
     actual <- base.record.appendC(base.record.revision, issued)
-    _ <- _check_c(direction.target.continuationPolicy == R.policy &&
+    _ <- _check_c(classification.forall(direction => Set(R.policy, R.ordinaryPolicy)(direction.target.continuationPolicy) &&
+        candidate.namespace == direction.target.namespace && candidate.pending.record.revision.value.toString ==
+          direction.target.candidate.pending.nativeRevision && direction.participant == store.context.participantIdentity) &&
       candidateprefix == candidate.pending.record && baseprefix == base.record && actual == frontier &&
       base.payload.stage == "MergeValidated" && base.payload.purposes.isEmpty &&
       base.record.currentProgression.contains(_merge_validated) && base.record.suspension.isEmpty &&
-      candidate.namespace == direction.target.namespace && candidate.pending.record.revision.value.toString ==
-        direction.target.candidate.pending.nativeRevision &&
-      state.sourceRevision == candidate.pending.record.revision.value.toString && direction.participant == store.context.participantIdentity,
-      "the classified review crosses its actual candidate or native issue history")
+      state.sourceRevision == candidate.pending.record.revision.value.toString &&
+      base.payload.before == candidate.pending.payload.before && base.payload.mergeHead == candidate.pending.payload.mergeHead &&
+      base.payload.indexTree == candidate.pending.payload.indexTree,
+      "the detailed review crosses its actual candidate or native issue history")
     _ <- _check_c(work.handle == handle && request.runId == StateMachineRunIdentity(store.identity) &&
       request.continuationId == identity && request.expectedRevision == StateMachineRevision(frontier.revision.value.toString) &&
       request.requiredOperation == required.identity && request.operation == required.operation &&
@@ -270,10 +295,10 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
       "the classified review crosses its candidate paths, parents, index or original successful check receipts")
     component <- _component_c(store.core)
     incomplete = _incomplete_parents(input)
-    target = Target(policy, store.identity, store.context, component, store.original.repositoryRoot,
+    target = Target(if (classification.nonEmpty) policy else ordinaryPolicy, store.identity, store.context, component, store.original.repositoryRoot,
       store.declaration.target.endpoint, store.phase, candidate.namespace, candidate.pending.record.revision.value.toString,
       revision, frontier.revision.value.toString, frontier.causation.value, identity.value, entityrevision,
-      input.localTip, input.remoteTip, input.indexTree, direction.reference, incomplete)
+      input.localTip, input.remoteTip, input.indexTree, classification.map(_.reference), incomplete)
     result <- if (incomplete.isEmpty) Consequence.success(None)
       else _check_c(_valid_target(target), "the exact incomplete review target is invalid").map(_ => Some(target))
   } yield result
@@ -309,7 +334,9 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
     _exact(rationale) && choices.contains(choice) && !accepted && ended == (choice == choices.head)
 
   private def _valid_target(value: Target): Boolean =
-    value != null && value.continuationPolicy == policy && value.context != null &&
+    value != null && value.classification != null && value.context != null &&
+      (if (value.continuationPolicy == policy) value.classification.exists(_reference)
+        else value.continuationPolicy == ordinaryPolicy && value.classification.isEmpty) &&
       Vector(value.sessionId, value.componentInstance, value.root, value.endpoint, value.context.selectionIdentity,
         value.context.invocationIdentity, value.context.participantIdentity, value.context.repositoryIdentity,
         value.context.localBranch, value.context.trackingRemote, value.context.trackingBranch,
@@ -322,7 +349,7 @@ private[smworkflow] object RepositorySyncReviewDiffRefresh {
       value.frontierCause == "native-review-issued:" + value.sessionId &&
       value.oldContinuationId == _old_identity(value.sessionId, value.validatedRevision) &&
       value.entityRevision == _initial_entity_revision && Vector(value.localTip, value.remoteTip, value.indexTree).forall(_oid) &&
-      _reference(value.classification) && value.incompleteParents != null && value.incompleteParents.nonEmpty &&
+      value.incompleteParents != null && value.incompleteParents.nonEmpty &&
       value.incompleteParents == _parents.filter(value.incompleteParents.contains)
 
   private def _exact(value: String): Boolean = value != null && value.nonEmpty && value.trim == value && !value.exists(_.isControl)

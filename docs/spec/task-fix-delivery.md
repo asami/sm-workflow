@@ -25,10 +25,12 @@ native Task/standalone services, shared bounded execution, typed Git/SBT and com
 Journal/Evidence. No new chat service, queue, ledger or polling loop is introduced.
 Phase 7's publication/FIFO composition is separate from this initial handoff.
 
-Plan2 source delivery also reconciles the authored CAR ABI with this consumer's
-current Task, standalone repair, review-origin repair, preparation, execution and
-delivery CML declarations. CAR packaging retains its authored-manifest preference;
-the JAR and skill ZIP do not substitute for matching public CAR contracts.
+Plan2 source delivery also reconciled the authored CAR ABI with this consumer's
+then-current Task, standalone repair, review-origin repair, preparation,
+execution and delivery CML declarations. CAR packaging preferred the authored
+manifest at the time. The current project uses the
+[CML-generated CAR ABI](./runtime-owned-local-publication.md#ownership).
+The JAR and skill ZIP do not substitute for matching public CAR contracts.
 The packaging specification compares selected Operation signatures and complete
 value fields, including multiplicity and requiredness, with the current CML.
 These source assertions are unexecuted here. Installed public routes, deployed
@@ -133,6 +135,11 @@ work; observed wait means its actual wait/unknown/nonterminal evidence. Tool
 termination alone does not prove a descendant test or Git effect. Information
 absence remains partial/unavailable. Reuse already available observations or an
 explicit finite information request; no status-only AI turns or timer monitoring.
+
+A Task can name several deliveries as related repositories. The
+[related delivery report](goal-task-runtime.md#ordered-work-units-and-related-repositories)
+lists each repository separately. It neither adopts a delivery nor changes a
+destination Session.
 
 ## Installation and preservation boundary
 

@@ -7,7 +7,7 @@ import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardCopyOption, StandardOpenOption}
 import org.goldenport.cncf.processexecution.SbtOperation
-import org.goldenport.cncf.workflow.{WorkflowInstanceRecordJsonV1, WorkflowMechanicalTransitionJsonV1}
+import org.goldenport.cncf.workflow.{WorkflowInstanceRecordJsonV1, WorkflowMechanicalTransition}
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.record.RecordPresentable
 import org.scalatest.{DoNotDiscover, GivenWhenThen}
@@ -24,7 +24,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * checks in four tiny repositories. Proposals, lifecycle answers and independent
   * review are specification-owned data, never live provider acceptance.
   * @since   Nov.  3, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 28, 2026
   */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -115,8 +116,28 @@ final class NativeRepositoryRequiredLintContinuationCliSpec extends AnyWordSpec 
     selected.size shouldBe 1
     selected.head
   }
-  private def _receipts(live: Live) = _stored(live.root).flatMap(raw =>
-    WorkflowMechanicalTransitionJsonV1.decodeC(raw, _catalog, S.codec).toOption).filter(_.next.identity.value == live.session)
+  /** CNCF stores a transition as its payload and exact revision references; the instance history owns both revisions. */
+  private val _transition_schema = "cncf.workflow-mechanical-transition.v2"
+  private final case class StoredReceipt(reference: WorkflowMechanicalTransition.Reference, instance: String,
+    nextRevision: Long, payload: org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue[S.Payload])
+  private def _receipts(live: Live): Vector[StoredReceipt] = _stored(live.root).flatMap(raw => parse(raw).toOption)
+    .filter { row =>
+      row.hcursor.get[String]("schemaVersion").exists(_.startsWith("cncf.workflow-mechanical-transition.")) &&
+        row.hcursor.downField("payload").get[String]("typeIdentity").contains(S.codec.typeIdentity)
+    }.map { row =>
+      // An unreadable progress row must fail here, never disappear from the observed history.
+      row.hcursor.get[String]("schemaVersion") shouldBe Right(_transition_schema)
+      val restored = for {
+        identity <- row.hcursor.downField("reference").get[String]("identity").left.map(_.message)
+        revision <- row.hcursor.downField("reference").get[String]("revision").left.map(_.message)
+        instance <- row.hcursor.get[String]("instance").left.map(_.message)
+        next <- row.hcursor.get[Long]("nextRevision").left.map(_.message)
+        value <- row.hcursor.downField("payload").get[Json]("value").left.map(_.message)
+        payload <- S.codec.decode(value)
+      } yield StoredReceipt(WorkflowMechanicalTransition.Reference(identity, revision), instance, next,
+        org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue(S.codec.typeIdentity, payload))
+      restored.fold(message => fail("Stored native progress is unreadable: " + message), identity)
+    }.filter(_.instance == live.session)
   private def _formal(live: Live): Vector[(String, String, String)] = _receipts(live).filter(receipt =>
     receipt.reference.identity.contains("validation-result-") && receipt.payload.value.validation.exists(
       _.receipts.lastOption.exists(_.sbt.nonEmpty))).map(receipt => (receipt.reference.identity,
@@ -214,7 +235,7 @@ final class NativeRepositoryRequiredLintContinuationCliSpec extends AnyWordSpec 
       .replace("__COMMANDS__", root.resolve("sbt-command-lines.txt").toString.asJson.noSpaces), StandardOpenOption.APPEND)
     git(root, "-C", repository.toString, "add", "--", "src", "project/plugins.sbt", ".scalafix.conf", "build.sbt")
     if (variant == "fresh-preflight") {
-      Files.writeString(repository.resolve("project.yaml"), "validation:\n  fixCheck: true\n")
+      Files.writeString(repository.resolve("project.yaml"), "validation:\n  fixCheck: true\n  metals:\n    enabled: false\n  scalafix:\n    enabled: false\n")
       git(root, "-C", repository.toString, "add", "--", "project.yaml")
     }
     git(root, "-C", repository.toString, "commit", "-m", "Tiny ordinary Compile Test and real scalafix inputs")

@@ -2,14 +2,14 @@
 
 Status: planned
 Planned: 2026-11-22 (Asia/Tokyo)
-Scheduled: after [Phase 22](phase-22.md) and before [Phase 21](phase-21.md)
+Scheduled: after [Phase 22](phase-22.md) and before [Phase 13](phase-13.md)
 Depends on: Phase 23; consumes applicable Phase 28 deterministic auto-fix integration
 Checklist: [Phase 29 acceptance](phase-29-checklist.md)
 Strategy: [Scala lint quality strategy](../journal/2026/11/2026-11-22-scala-lint-quality-strategy.md)
 
 ## Current scheduling
 
-The [current roadmap](README.md#adopted-development-priority--2026-11-24) places Phase 29 after Phase 22 and before Phase 21. Earlier scheduling notes below are historical.
+The [current roadmap](README.md#adopted-development-priority--2026-11-24) places Phase 29 after Phase 22 and before Phase 13. Earlier scheduling notes below are historical.
 
 ## Goal
 Strengthen Scala static quality analysis and Bad Smell detection without multiplying brittle prohibitions, unnecessary AI work or defensive code. Resolve warnings by a justified code fix or a source-local annotation that the standalone linter can verify.
@@ -79,6 +79,21 @@ suppression-only bypass attempts in standalone lint. Where analysis cannot
 establish the contract, return an explicit unresolved/context-dependent finding;
 do not invent proof or categorically ban legitimate boundary guards. AI/Human
 judgement remains responsible for rationale beyond static analysis capability.
+
+## Source standardization on request
+
+Decided by the user on 2026-12-29. Its place in this Phase is a proposal and can change.
+
+One operation rewrites Scala source to the project form, for single files or for a whole
+repository at once. An example is the change of a repository to braces everywhere.
+
+- It uses Scalafix `OrganizeImports` and `RemoveUnused`, together with the rewrites and the
+  formatter that ordinary work already uses. These two rules run only here. They do not
+  repair compile errors, and they cost too much in every repair.
+- It starts only on request and has a commit of its own, apart from functional changes.
+- It compiles and tests the result. A rewrite that breaks the build is not kept.
+- In ordinary work, `RedundantSyntax` before each compilation stays on by default and bulk
+  rewrites stay off. FixCheck stays off until the equality work of [Phase 28.3](phase-28.3.md) is done.
 
 ## Boundaries
 Phase 28 owns deterministic repair mechanics; Phase 29 owns Scala lint coverage and annotation semantics. Producer linter rules belong to their actual repositories and owners; sm-workflow owns integration/quality gates. No AI-generated blanket suppression or infinite fix loops. No Phase/Session is started by this plan.

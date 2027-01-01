@@ -76,8 +76,11 @@ reference alone does not require restart, re-review or another approval.
 
 Follow the [standard-annotation policy](../../docs/spec/native-host-execution.md#validation-cadence-with-standard-annotations).
 ADMISSION is the sole custom label; FULL/focused are run scopes. Use standard
-Slow for heavy selection and DoNotDiscover for explicit-only suites. Preserve
-captured checks/results and use the runtime's supported selection route.
+Slow for heavy selection. Verify broad-run exclusion and exact named selection
+with the configured runner before relying on DoNotDiscover. Use task-specific
+SBT filters or an explicit opt-in before host setup when a discoverable suite
+must stay out of broad test, testOnly or testQuick runs. A named TestOnly with
+zero executed tests is unverified. Preserve its receipt and use ordinary Advance.
 
 ## Waiting for another chat
 

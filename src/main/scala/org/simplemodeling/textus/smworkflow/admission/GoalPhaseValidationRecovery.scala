@@ -29,8 +29,10 @@ private[smworkflow] object GoalPhaseValidationRecovery {
   val recoveryOperation = "recoverGoalPhaseValidation"
   val choices = Vector("AuthorizeNewAttempt", "Defer")
   val timeoutChoices = Vector("AuthorizeNewAttempt", "LimitedRepair", "Defer")
+  val reviewTestChoices = Vector("AuthorizeNewAttempt", GoalPhaseReviewTestDeferral.choice, "Defer")
   def choicesFor(target: RecoveryTarget): Vector[String] =
-    if (target.terminatedTimeoutPhase.nonEmpty) timeoutChoices else choices
+    if (target.terminatedTimeoutPhase.nonEmpty) timeoutChoices
+    else if (target.reviewTests.nonEmpty) reviewTestChoices else choices
   val limitedRepairScope = "LimitedRepair authorizes bounded investigation and preparation: fix known errors; identify the test actually " +
     "executing at termination from actual start/end observations, retained output and, when needed, diagnostic stack/process evidence. " +
     "Investigate/debug a suspected hang and fix established causes. Timeout alone is not proof of a hang; the last printed test " +
@@ -80,7 +82,8 @@ private[smworkflow] object GoalPhaseValidationRecovery {
         "AuthorizeNewAttempt only appends independent Human retry direction; a later separate ordinary advanceGoalPhase executes the new attempt. " +
         "LimitedRepair writes nothing and requires a concrete proposal and separate independent adoption before corrective work. " +
         "Defer writes nothing and permits deeper investigation without retry. No old outcome becomes success and no review acceptance or Phase closure is implied."
-    else message
+    else target.reviewTests.fold(message)(suites => message + " " + GoalPhaseReviewTestDeferral.message +
+      " Suites: " + suites.mkString(", ") + ".")
 
   given Encoder[I.Source] = deriveEncoder[I.Source]
   given Decoder[I.Source] = deriveDecoder[I.Source]
@@ -91,16 +94,20 @@ private[smworkflow] object GoalPhaseValidationRecovery {
     knownFailedPhase: Option[KnownFailedPhase] = None,
     dependency: Option[GoalPhaseDependencyValidation.RecoverySubject] = None,
     terminatedTimeoutPhase: Option[I.Source] = None,
-    emptySupplemental: Option[EmptySupplemental] = None)
+    emptySupplemental: Option[EmptySupplemental] = None,
+    reviewTests: Option[Vector[String]] = None)
   object RecoveryTarget {
     given Encoder[RecoveryTarget] = deriveEncoder[RecoveryTarget].mapJson(_.mapObject(fields =>
-      fields.filter { case (key, value) => !Set("knownFailedPhase", "dependency", "terminatedTimeoutPhase", "emptySupplemental")(key) || !value.isNull }))
+      fields.filter { case (key, value) => !Set("knownFailedPhase", "dependency", "terminatedTimeoutPhase", "emptySupplemental", "reviewTests")(key) || !value.isNull }))
     private val _decoder: Decoder[RecoveryTarget] = deriveDecoder
     given Decoder[RecoveryTarget] = Decoder.instance(cursor => {
       val extension = cursor.downField("knownFailedPhase").focus
       val timeout = cursor.downField("terminatedTimeoutPhase").focus
       val empty = cursor.downField("emptySupplemental").focus
-      if (empty.exists(value => !value.isObject))
+      val tests = cursor.downField("reviewTests").focus
+      if (tests.exists(_.isNull))
+        Left(io.circe.DecodingFailure("Review tests must be absent or a complete list", cursor.history))
+      else if (empty.exists(value => !value.isObject))
         Left(io.circe.DecodingFailure("Empty supplemental extension must be absent or a complete object", cursor.history))
       else if (timeout.exists(value => value.isNull || !value.isObject))
         Left(io.circe.DecodingFailure("Terminated timeout extension must be absent or a complete object", cursor.history))
@@ -113,7 +120,7 @@ private[smworkflow] object GoalPhaseValidationRecovery {
         Left(io.circe.DecodingFailure("Known failed Phase extension requires a complete object and integer exit code", cursor.history))
       else _decoder(cursor).flatMap(value => if (value.knownFailedPhase.forall(KnownFailedPhase.valid) &&
           value.dependency.forall(GoalPhaseDependencyValidation.recoveryValid) &&
-          ((timeout.isEmpty && empty.isEmpty) || (validTarget(value) && value.asJson == cursor.value))) Right(value)
+          ((timeout.isEmpty && empty.isEmpty && tests.isEmpty) || (validTarget(value) && value.asJson == cursor.value))) Right(value)
         else Left(io.circe.DecodingFailure("Invalid known failed Phase extension", cursor.history)))
     })
   }
@@ -169,7 +176,10 @@ private[smworkflow] object GoalPhaseValidationRecovery {
       value.step.startsWith("phase:") && value.knownFailedPhase.isEmpty && value.dependency.isEmpty &&
       value.terminatedTimeoutPhase.isEmpty && value.attempt == 0 &&
       value.intentRevision.toLong + 1 == source.resultRevision.toLong &&
-      source.resultRevision.toLong + 1 == value.frontierRevision.toLong)
+      source.resultRevision.toLong + 1 == value.frontierRevision.toLong) &&
+    value.reviewTests != null && value.reviewTests.forall(suites => GoalPhaseReviewFollowup.suitesValid(suites) &&
+      !value.step.startsWith("phase:") && value.knownFailedPhase.isEmpty && value.dependency.isEmpty &&
+      value.terminatedTimeoutPhase.isEmpty && value.emptySupplemental.isEmpty)
 
   def bindingC(component: String, target: RecoveryTarget, choice: String, rationale: String,
     participant: String, reference: ContextReference): Consequence[Json] =

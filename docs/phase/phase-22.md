@@ -4,7 +4,7 @@ Status: planned
 Selected: 2026-11-18 (Asia/Tokyo)
 Owner: sm-workflow development
 Checklist: [Phase 22 acceptance](phase-22-checklist.md)
-Scheduled: after [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24)
+Scheduled: after [Phase 38](phase-38.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24)
 
 ## Allocation and priority
 
@@ -25,7 +25,7 @@ through its normal Steps rather than forced closure. Finish a useful bounded
 Step and continue to the next instead of expanding one repair indefinitely.
 Reach prioritized API-use delivery through the existing Phase 8 -> Phase 8.1 ->
 Phase 9 order. The 2026-11-18 allocation placed this Phase after API delivery
-and left its exact slot open. The current roadmap schedules it after Phase 25.5.
+and left its exact slot open. The current roadmap schedules it after Phase 38.
 
 This transfer covers difficult generalization, robustness and extended assurance.
 Required Phase 8 performance/cost behavior and bounded representative acceptance
@@ -463,6 +463,62 @@ after the five cases pass again on the committed source.
 
 ## P22-24 — Heavy specification qualification
 
+On 2026-12-24 the user moved the heavy specification runs of P17-06 to
+stabilization. Their selected run on candidate tree
+`148d6163e3d54a8abbcda1bc8d0700256d6f4ff3` was interrupted. It has no
+accepted result and counts as not passed. Observations made before the
+interruption are listed for orientation only.
+
+| Suite | Observation | State |
+| --- | --- | --- |
+| WorkflowSbtOutputBoundarySpec | 3 cases reported as passing before the interruption | Rerun required |
+| GoalPhaseDurableSbtAdmissionRecoveryOperationSpec | 1 case reported as passing before the interruption | Rerun required |
+| WorkflowSbtCompletionSpec | 2 cases reported as passing before the interruption | Rerun required |
+| RepositorySyncNativeMergeRepairContinuationSpec | 14 cases reported as passing before the interruption | Rerun required |
+| IncrementalSbtFailureDiagnosisSpec | No report. It last passed on 13 December, before P17-06 changed the diagnosis code | Unknown |
+| RepositorySyncRequiredLintContinuationSpec | No report. It last passed on 23 December | Unknown |
+| NativePhase17EntryPointsCliSpec | No report. 4 of 4 cases passed on tree `b155e71f`, in a run that reached its time limit and was not accepted | Unknown |
+| DeterministicRepairSpec | No report. In that same run on `b155e71f`, 8 of 43 cases failed | Unknown |
+
+Six of the 8 failed DeterministicRepairSpec cases were changed and have no
+accepted rerun. The other two are the packaged Scalafix cases. They are
+ignored unless `SM_WORKFLOW_SPEC_FORMATTER_PROGRAMS` is set, so run them with
+that setting. One new packaged case for procedure syntax has no result.
+
+P17-06 also changed the code that reads durable check receipts. These suites
+use that code and have no accepted run on the candidate:
+WorkflowSbtCaptureSpec, BoundedWorkDurableSbtOperationSpec,
+RepositorySyncDurableSbtOperationSpec,
+GoalPhaseDurableSbtCompletionOperationSpec and
+GoalPhaseDurableSbtFailureOperationSpec.
+
+Two further specifications describe replaced behavior:
+
+- VectorMembershipRepairSpec: 7 of 8 cases do not adopt the Phase and Step
+  designs that the current workflow requires. Check whether they also need
+  execution evidence.
+- GoalPhaseValidationRecoveryOperationSpec: at least 3 of 7 cases expect
+  output text inside the receipt, or a waiting result where the workflow now
+  returns a failure. Its expectations were corrected in the Phase 17 repair of
+  2026-12-24; confirm them with the full selection.
+
+Correct VectorMembershipRepairSpec first. Then run the unknown cases on their own before the
+full selection, so that test defects are corrected together. Record product
+defects separately from test defects.
+
+### Phase 37 recovery on the standard configuration
+
+`NativeStandardSessionReconstructionCliSpec` was added on 2026-12-25 and has never
+run, so its fixture is unproven. It repeats the GoalPhase recovery cases with the
+installed command on a host without a runtime definition. The estimate is about 20
+minutes. [Phase 37](phase-37.md) lists what was confirmed by hand and in-process.
+
+### Run of 2026-12-23 in the sm-workflow repository
+
+The `sm-workflow` repository recorded this run under the same number before the
+two histories were merged on 2026-12-24. Its results belong to `5ae70e72` and
+the corrections named below, not to the merged source.
+
 On 2026-12-23 the Human put the remaining corrections of specifications outside
 the ordinary `test` selection on hold and assigned them to stabilization.
 The run covered 17 previously unrun suites on `5ae70e72` with CNCF `aa95eecd`:
@@ -474,7 +530,7 @@ These suites passed in full after correction: `Phase69ProgramImpactSpec`,
 `NativeDelegateTaskDeliveryCliSpec` and
 `NativeDelegateTaskScopeCorrectionCliSpec`.
 
-### DeterministicRepairSpec
+#### DeterministicRepairSpec
 
 The last completed run had 36 passes and 7 failures. Corrections followed for
 the cases marked "corrected". They compile, but two attempts to rerun this
@@ -491,7 +547,7 @@ unknown.
 | derive an exact token deletion from real pinned Scalafix | After the fixture enabled FixCheck, automatic repair skipped the failed check as `unsupported-check-kind` and issued a semantic repair | open: establish the intended owner of this repair |
 | preserve legal Scala 3 leaves while repairing an indented structural body | A failed `scala-lint` check gives its repair worker neither output text nor a recognized diagnostic | open: likely needs a product decision on exposing lint violations |
 
-### Other open cases
+#### Other open cases
 
 - `NativeCommonDelegateTaskCliSpec` (3) and `NativeDelegateTaskRequesterCliSpec`
   (1) fail at startup with an installed command. The messages reject the
@@ -508,7 +564,115 @@ Rerun `DeterministicRepairSpec` first, then attribute the open cases to a
 specification or product owner. Do not weaken or skip a check to obtain a
 pass. Preserve the original failed results.
 
-## P22-25 — Continue repair diagnosis without a Human decision
+## P22-25 — Carried P17-07 qualification
+
+On 2026-12-24 the user moved the missing evidence of P17-07 from Phase 17 to
+stabilization. P17-07 is committed at `2fdfb544`. The five review issues are
+not resolved, and no result is claimed here.
+
+- **Routing and settlement (issue-10, 22).** Supply evidence bound to one
+  candidate: reservation and settlement of the daily OpenAI allowance, the
+  admission of a Claude proposal through a normal workflow, and the route,
+  executor and usage contrasts for Review FIX and DelegateTask.
+- **Common controller across the five callers (issue-14, 23).** Compare
+  otherwise equal requests with and without compiler evidence, vary one
+  property at a time, and exercise validation and re-review cycles. Compare
+  renewal, restart, duplicate decisions and Defer.
+- **Issue-13** records only that this missing evidence prevented acceptance.
+  It closes with the two groups above.
+
+Reuse the observations that P17-07 retained and obtain only the missing ones.
+
+## P22-26 — Unconfirmed Phase 17 cases
+
+On 2026-12-24 the user moved five unconfirmed cases from Phase 17 to
+stabilization. Their implementation is committed. The cases have not been
+observed, and no result is claimed here. Confirm them in this order:
+
+1. **P17-06:** run the new routes through the installed skills, the installed
+   `sm-workflow` command and MCP. This is the closest case to ordinary use.
+2. **P17-13:** repair one compiler failure in the package through each of
+   `sm-review-fix`, `sm-delegate-task`, `sm-goal-phase` and
+   `sm-repository-sync`.
+3. **P17-16:** in one connected case, verify intact external files after
+   clean-up, range reads, failed-test selection and review. The size,
+   exact-limit and damaged-record cases need an accepted run; P22-24 lists
+   their suite.
+4. **P17-18:** observe one packaged trace of an externally completed
+   synchronization that a later Advance adopts.
+5. **P17-12:** refuse a compiler-cause packet that is too large, and record the
+   observed usage and timing of a common-cause repair.
+
+A failure is a defect to correct in the owning workflow. The move from Phase 17
+is not evidence.
+
+## P22-27 — P17-07 requirements planned separately
+
+The `sm-workflow` repository added three requirements to P17-07 while that Step
+was completed in `sm-workflow-dev` at `2fdfb544`. The accepted Step did not
+examine them. They were kept here when the histories were merged on 2026-12-24.
+No result is claimed. The design remains in
+[Shared routing](phase-17.md#work-start-acknowledgement) of Phase 17.
+
+**GoalPhase launch fidelity.** Exercise implementation, repair, review and
+re-review through the installed adapter. Pass generated launch arguments
+without AI transcription. Substitute a nonexistent path and remove the
+read-only directive in separate cases. Reject both before worker launch
+and retain the discrepancy. Verify normal delivery uses the issued path.
+
+**Work start acknowledgement.** Exercise Prepared → Launched → WorkStarted
+→ Completed → Accepted for implementation, repair, review and re-review.
+Verify that launch alone grants no work start and completion alone grants
+no acceptance. Drop the acknowledgement response, read back the recorded
+decision and redeliver it once. Verify one start, rejection of a crossed
+worker, attempt or candidate, and no work on a superseded attempt.
+
+**Reviewer result delivery (Cozy P98-03-views).** Exercise review and
+re-review through the installed adapter. Confirm that each worker receives
+the correct result contract and that its verdict, findings, summary and
+evidence references reach the owner without parent AI transcription.
+Exercise both acceptance and a request for repair. Replay a passing summary
+with `outcome=completed` and verify no automatic conversion to `accept`,
+parent rewrite or duplicate review. Route correction to the same reviewer
+and verify the original and corrected submissions remain attributable.
+Confirm exactly one acceptance under
+[P22-20](#work-specific-result-validation-and-correction).
+
+## P22-28 — Synchronization completed by a person after its accepted review
+
+Moved from [Phase 37](phase-37.md#qualification-record) on 2026-12-25. The user
+accepted this case as an exception to P37-04-AC-03 and P37-05-AC-03.
+
+A RepositorySync Session holds an accepted review of the merged result and has no
+commit intent. A person then commits and pushes exactly that result, or an older
+copy of the store is restored after the Session did so. Every selected ref shows
+the accepted result, but Advance refuses because no merge is pending. It changes
+nothing, and its message names neither an owner nor a next action.
+
+Complete the same Session when the local ref and every selected remote ref show a
+commit whose tree is the accepted candidate and whose parents are the reviewed
+ones. Keep the accepted checks and review. Do not merge, commit, push or check
+again. For any other tip, change nothing and report the difference and who
+settles it. The change adds a completion without a commit intent to the
+synchronization lifecycle, so include its storage, replay and closure.
+
+The case "close on a result that all refs already show" in
+`NativeSessionReconstructionCliSpec` keeps its expectation of completion and is
+reported as not met until then.
+
+## P22-29 — Installed repair path of Phase 36
+
+Moved from [Phase 36](phase-36-checklist.md#evidence-and-open-items-of-p36-11) on 2026-12-29 with the
+agreement of the user: P36-04-AC-01 to 04 and P36-10-AC-04. Specifications cover the rules.
+What is missing are runs on an installed build:
+
+- the path of every entry point: GoalPhase, GoalTask, DelegateTask, RepositorySync and both Standalone Fix entries;
+- one real multi-module run with a Metals import, a Scalafix rewrite and the recompilation;
+- the complete chain after a refused `Future` import and after timeouts;
+- an interruption after a collection and one after an edit, each followed by an ordinary Advance;
+- the single causes of the 29 unclassified exits of December 12 to 18, 2026.
+
+## P22-30 — Continue repair diagnosis without a Human decision
 
 The reference case is a RepairStep owning two documentation files. A test
 outside that inventory failed and a diagnostic selection returned 403.

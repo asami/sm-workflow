@@ -27,7 +27,8 @@ import GoalPhaseNativeWork as W
   * Specification WorkOrders/metadata are explicitly fixtures; connected native
   * failure-to-repair adoption remains the later integrated acceptance boundary.
   * @since   Oct. 25, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -116,6 +117,32 @@ final class IncrementalSbtDiagnosisInformationSpec extends AnyWordSpec with Matc
       (a, o) => Consequence.success(V.JournalRecordingState("recorded", "Specification-owned Journal response",
         Some(V.JournalEntryReference(DevelopmentJournalEvidence.identity(a.identity), "1")), CommonEvidence.observation(a, o).sourceReference)))
 
+  "Saved check output" should {
+    "be read once for all selections of a check that kept only a reference" in {
+      val work = _work()
+      val failure = work.checkFailure.get
+      val saved = failure.validation.receipts.head
+      val compact = saved.copy(stdout = "", processObservation = None)
+      val reference = work.copy(checkFailure = Some(failure.copy(validation = failure.validation.copy(receipts = Vector(compact)))))
+      var reads = 0
+      def _reader_(result: => Consequence[RepositorySyncNativeMergeValidation.Receipt]) = new I.SourceReader {
+        def readC(path: String) = Consequence.success(None)
+        override def receiptC(receipt: RepositorySyncNativeMergeValidation.Receipt) = {
+          receipt shouldBe compact
+          reads += 1
+          result
+        }
+      }
+      val selections = Vector(_log("all", "full-output", None), _log("one"))
+      val items = take(I.itemsC(reference, selections, _reader_(Consequence.success(saved))))
+      items shouldBe take(I.itemsC(work, selections, new Sources))
+      items.head.text shouldBe Some(_text)
+      reads shouldBe 1
+      val missing = take(I.itemsC(reference, selections, _reader_(Consequence.stateConflict("Fixture record is unreadable"))))
+      missing.map(_.status) shouldBe Vector("unavailable", "unavailable")
+      missing.flatMap(_.text) shouldBe Vector.empty
+    }
+  }
   "Reasoned information batches" should {
     "retain two ordered opt-in slots for the same issued work and candidate" in {
       val store = new Memory

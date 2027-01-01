@@ -21,7 +21,7 @@ import RepositorySyncNativeProgressStore as N
   * written as executions in the fresh candidate namespace.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 22, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncRequiredLintContinuation {
@@ -172,7 +172,8 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     t.candidateBefore.head == t.candidateAfter.head && t.candidateAfter.trackingTip.contains(t.mergeHead) &&
     _exact(t.candidateMethod) && t.checkpoint != null && (t.checkpoint.isEmpty || _oid(t.checkpoint)) &&
     _reference(t.retainedReference) && t.retainedRevision == t.frontierRevision &&
-    t.candidateReference.identity == _identity(t.sessionId, t.namespace, "pending-merge", t.phase) &&
+    N.pendingKeys(t.namespace).exists(key =>
+      t.candidateReference.identity == t.sessionId + ":native-" + t.phase.fold("")(_ + "-") + key) &&
     t.retainedReference.identity == _identity(t.sessionId, t.namespace, "merge-validated", t.phase) &&
     t.frontierCause == "native-repository:" + t.sessionId + ":" + N.phaseKey(t.phase, t.namespace, "merge-validated") &&
     t.retainedSelection != null && t.retainedSelection.sourceRevision == t.candidateRevision && t.retainedSelection.mode == "required" &&
@@ -236,6 +237,12 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     store.loadC(N.candidateKey(namespace, key)).flatMap(_.map(Consequence.success)
       .getOrElse(N.invalid("required-lint original native receipt is absent: " + key)))
 
+  /** The check intent row keeps its managed SBT execution intent; the result row holds only receipts. */
+  private[admission] def retainedCheck(state: C.State, index: Int, session: InstanceIdentity,
+    intent: Option[C.State], result: Option[C.State]): Boolean =
+    intent.contains(RepositorySyncValidationContinuation.intentState(state, index, session)) &&
+      result.contains(state.copy(receipts = state.receipts.take(index + 1)))
+
   /** Authenticate each retained result against its original contiguous native
     * intent/result pair. The target itself supplies no success authority. */
   private def _origins_c(store: N.Store, current: InstanceRecord, candidate: N.Candidate,
@@ -258,8 +265,7 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
       actualresult <- _prefix_c(current, result.record.revision.value.toString)
       _ <- if (intent.record == actualintent && result.record == actualresult &&
           result.record.revision == intent.record.revision.next && result.record.history.dropRight(1) == intent.record.history &&
-          intent.payload.validation.contains(state.copy(receipts = state.receipts.take(index))) &&
-          result.payload.validation.contains(state.copy(receipts = state.receipts.take(index + 1))) &&
+          retainedCheck(state, index, current.identity, intent.payload.validation, result.payload.validation) &&
           intent.payload.stage == "ValidationChecking" && result.payload.stage == "ValidationChecking" &&
           intent.record.causation.value == "native-repository:" + store.identity + ":" + store.scoped(candidate.namespace).key("validation-intent-" + index) &&
           result.record.causation.value == "native-repository:" + store.identity + ":" + store.scoped(candidate.namespace).key("validation-result-" + index) &&
@@ -307,7 +313,7 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     tree <- G.indexTreeC(core)
     target = Target(identity, session.context, core.component.get.core.instanceId.canonicalKey,
       candidate.pending.payload.root, declaration.target.endpoint, current.revision.value.toString, current.causation.value,
-      candidate.namespace, ContextReference(_identity(identity, candidate.namespace, "pending-merge", store.phase), "1"),
+      candidate.namespace, ContextReference(identity + ":native-" + store.key(N.pendingKey(candidate.namespace, candidate.pending)), "1"),
       candidate.pending.record.revision.value.toString, candidate.pending.payload.before, candidate.pending.payload.after.get,
       candidate.pending.payload.indexTree.get, candidate.pending.payload.mergeHead.get, candidate.pending.payload.method.getOrElse("merge"),
       candidate.pending.payload.checkpoint.getOrElse(""), ContextReference(_identity(identity, candidate.namespace, "merge-validated", store.phase), "1"),
@@ -393,7 +399,8 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     namespace: String): Consequence[Unit] = for {
     direction <- pending.payload.requiredLint.map(Consequence.success).getOrElse(N.invalid("required-lint pending source lacks its direction"))
     adoption <- _authenticate_c(store, current, direction)
-    original <- _load_c(store, direction.target.namespace, "pending-merge")
+    original <- _load_c(store, direction.target.namespace,
+      if (direction.target.candidateReference.identity == _identity(store.identity, direction.target.namespace, "format-pending-merge", store.phase)) "format-pending-merge" else "pending-merge")
     actual <- _prefix_c(current, pending.record.revision.value.toString)
     _ <- if (namespace == RepositorySyncRequiredLintContinuation.namespace(direction.target) && pending.record == actual &&
         pending.record.revision == adoption.record.revision.next && pending.record.history.dropRight(1) == adoption.record.history &&
@@ -444,7 +451,8 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     actual <- _authenticate_c(store, current, direction)
     _ <- if (actual.record == current && validation.matchesRetained(direction.target.validationPolicy)) Consequence.unit
       else N.invalid("required-lint Advance requires its actual adoption frontier and unchanged current policy")
-    original <- _load_c(store, direction.target.namespace, "pending-merge")
+    original <- _load_c(store, direction.target.namespace,
+      if (direction.target.candidateReference.identity == _identity(store.identity, direction.target.namespace, "format-pending-merge", store.phase)) "format-pending-merge" else "pending-merge")
     _ <- C.preconditionsC(store, original)
     native <- G.inspectC(store.core)
     _ <- if (native.observed == direction.target.actual) Consequence.unit else N.invalid("required-lint adopted observation drifted")

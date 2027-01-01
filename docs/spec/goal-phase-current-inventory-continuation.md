@@ -15,6 +15,10 @@ native target capture use the same effective-revision resolution; host preflight
 must not reject the retained raw revision before that resolution runs.
 Repository, Component, purpose, Usage, raw/effective acceptance, checks,
 dependencies, operations, all other Steps and accepted prefix remain exact.
+For this comparison, an omitted `allowDependencyRepair` or
+`allowSharedCliUpdate` means the same as explicit false. Explicit true changes
+the effective permission. Stored Plans and semantic results retain their
+original representation.
 Finite concrete path data has no arbitrary file-count ceiling. Relative-path,
 workspace, capability and actual-effect admission still applies. A registered
 candidate prefix alone grants no foreign Component or operation authority.
@@ -27,6 +31,19 @@ It preserves the original result and every old issue/receipt/history entry, base
 accepted Step, repair count and control. Only the current inventory Plan revision
 and normal generation advance; fresh candidate, checks and independent review
 remain necessary. No Human answer or external grant is fabricated.
+
+If common development reconstruction already selected the same literal append,
+the original unsuspended Decision can still continue. The reconstruction must
+be the adjacent native record for the same result, with an unambiguous selected
+Plan, the same effective acceptance and no outstanding Human question. Advance
+uses the already selected Plan representation and revision. The inventory
+receipt links the semantic Decision and the intervening reconstruction, then
+records one ordinary generation advance. Replaying the reconstruction or
+reloading and advancing again reuses the existing selection or successor.
+While that Decision is pending, only the equivalent Plan and unchanged Phase
+and checklist documents can replay the reconstruction. Different documents,
+different Plan content, a higher revision or unresolved native work cannot append
+another reconstruction. Ordinary Advance collects the pending continuation first.
 
 R3. Only the native history walker constructs a Source from contiguous actual
 issue, suspension and completion. Independent ReviewStep work and new review
@@ -128,3 +145,11 @@ question, base, accepted prefix and repair accounting retain their meaning.
 `NativeGoalHumanInventoryCliSpec` specifies this isolated scenario separately
 from the automatic and review-only selectors, using the same installed command
 selection described above.
+
+E8. A repair returns a three-file append, expressing disabled permissions
+explicitly. Common reconstruction selects that append with the permissions
+omitted and keeps the current Decision. After reopening, the same reconstruction
+is idempotent. Changed documents, different content at the same revision and a
+higher revision are refused. Advance issues one Implementation with the selected
+Plan, the original accepted prefix and repair accounting, and performs no
+intervening validation. `GoalPhaseReconstructionAdvanceSpec` covers this path.

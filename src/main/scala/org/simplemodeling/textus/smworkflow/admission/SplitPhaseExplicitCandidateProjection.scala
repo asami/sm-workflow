@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import org.simplemodeling.textus.smworkflow.admission.{SplitPhaseExplicitProposalPrecheck as P,
   SplitPhaseExplicitBoundaryValidation as B, SplitPhaseExplicitPartitionComputation as E,
@@ -17,7 +19,7 @@ private[smworkflow] object SplitPhaseExplicitCandidateProjection {
   final case class Allocation(cutAfterIndices: Vector[Int], proposal: P.ProposalReference,
     ownership: B.OwnershipReference, handoffs: B.HandoffPlanReference)
   final case class Records(reference: AllocationReference, source: P.SourceReference,
-    authority: P.AuthorityReference, allocations: Vector[Allocation])
+    authority: P.AuthorityReference, allocations: Vector[Allocation]) derives io.circe.Codec.AsObject
   final class Input private[SplitPhaseExplicitCandidateProjection] (val enumerated: E.Enumerated, val records: Records)
   final case class LocalHandoff(original: B.Handoff, phase: P.PhaseIdentity,
     producingItems: Vector[P.WorkItemIdentity], receivingItems: Vector[P.WorkItemIdentity])

@@ -26,17 +26,30 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
   private val _primary = Path.of("").toAbsolutePath.normalize
+  private val _car_descriptor = Files.readString(_primary.resolve("src/main/car/assembly-descriptor.yaml"))
+  /** The development version under test, as the packaged assembly declares it. */
+  val componentVersion: String = _descriptor_line("version: ").trim.stripPrefix("version: ")
+  private def _descriptor_line(prefix: String): String = _car_descriptor.linesIterator.find(_.startsWith(prefix))
+    .getOrElse(throw new AssertionError("The packaged assembly descriptor declares no " + prefix.trim))
   private val _participant = "participant"
   private val _component = SmWorkflowComponent.componentId.name
   private val _service = GoalPhaseNativeRun.startOperation.service
   private val _environment = Map("PATH" -> "/usr/bin:/bin", "GIT_TERMINAL_PROMPT" -> "0",
     "GIT_CONFIG_NOSYSTEM" -> "1", "GIT_CONFIG_GLOBAL" -> "/dev/null", "LC_ALL" -> "C")
+
+  /** Decode public delegated work. A Review or DeliveryAcceptance shows check evidence in place of the receipts. */
+  def delegateWork(work: Json): Either[String, StandaloneFixExecution.Work] =
+    GoalPhaseNativeMetadata.normalizePublicJson(work).left.map(_.toString).flatMap { normalized =>
+      val decodable = normalized.hcursor.downField("state").withFocus(_.mapObject(state =>
+        if (state.contains("checkEvidence") && !state.contains("receipts")) state.add("receipts", Json.arr()) else state))
+        .top.getOrElse(normalized)
+      decodable.as[StandaloneFixExecution.Work].left.map(_.message)
+    }
 
   /** Invoke the selected candidate archive through the installed CNCF runtime. */
   def candidateCommand(car: Path): Vector[String] = {
@@ -116,7 +129,7 @@ private[admission] object NativeWorkflowCliFixture {
   /** The AI SPI companion CAR: an explicit selection, or the ordinary local publication. */
   def offlineAiRuntimeCar: Path = {
     val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
-      .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+      .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car"))
     require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
     car
   }
@@ -162,7 +175,7 @@ private[admission] object NativeWorkflowCliFixture {
     val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Only the direct producer fixture descriptor is selected")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.2-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: " + componentVersion))
     new Scenario(root, host, plan, None, None)
   }
 
@@ -174,7 +187,7 @@ private[admission] object NativeWorkflowCliFixture {
     private val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Select the actual direct producer descriptor once")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.2-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: " + componentVersion))
     private var index = 0
     def call(service: String, operation: String, parameters: Vector[String]): Result = {
       require(Set("SplitPhaseService", "RepositorySyncService", "JournalService")(service))
@@ -228,11 +241,19 @@ private[admission] object NativeWorkflowCliFixture {
     def selectOfflineAiRuntime(isolateHome: Boolean = false): Unit = {
       require(_sequence.isEmpty && _additional_components.isEmpty, "Select the companion before invoking the scenario")
       val car = offlineAiRuntimeCar
+      val archive = new java.util.zip.ZipFile(car.toFile)
+      val version = try {
+        val stream = archive.getInputStream(archive.getEntry("component-descriptor.json"))
+        val content = try new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8) finally stream.close()
+        parse(content).flatMap(_.hcursor.downField("component").get[String]("version"))
+          .fold(error => throw new AssertionError("Invalid AiRuntime companion version: " + error.getMessage), identity)
+      } finally archive.close()
       val descriptor = Files.readString(_assembly)
       val marker = "security:"
       require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")
       Files.writeString(_assembly, descriptor.replace(marker,
-        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" + marker))
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: " + version + "\n" +
+          _descriptor_line("    capabilities: ") + "\n" + marker))
       val home = Option.when(isolateHome)(Files.createDirectories(root.resolve("offline-home"))).toVector.flatMap(path =>
         Vector(s"--textus.test.home.path=$path", "--textus.test.home.inherit.runtime=false",
           "--textus.test.home.inherit.credentials=false", "--textus.test.home.inherit.repositories=true"))
@@ -1102,9 +1123,11 @@ private[admission] object NativeWorkflowCliFixture {
       |}.taskValue
       |""".stripMargin)
     val declarepolicy = scalafixRule.exists(rule => rule != "ProcedureSyntax" || declareProcedurePolicy)
-    if (formatter || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
+    val formatting = formatter || managedFormatterConfiguration.nonEmpty
+    if (formatting || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
       "build:\n  scalaVersion: \"" + (if (scala3) "3.3.8" else "2.12.18") + "\"\n" +
         "validation:\n  sharedScalaLint: true\n" +
+        (if (formatting) "  scalafmt:\n    enabled: true\n" else "") +
         (if (scalafixRule.contains("OrganizeImports"))
           "  scalaLint:\n    semanticdbRoots:\n      compile: target/semanticdb\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n"
          else "  metals:\n    enabled: " + testFormattedRepair.toString + "\n"))
@@ -1294,7 +1317,7 @@ private[admission] object NativeWorkflowCliFixture {
         "libraryDependencies += \"com.typesafe\" % \"config\" % \"1.4.3\"\n" +
         "libraryDependencies += \"org.scalameta\" %% \"scalameta\" % \"4.9.3\"\n")
     Files.writeString(repository.resolve(".scalafix.conf"),
-      "NoStructuralIndentation.structuralDslSymbols = [\"example/RepairExample.compose().\"]\n")
+      "rules = [NoStructuralIndentation]\nNoStructuralIndentation.structuralDslSymbols = [\"example/RepairExample.compose().\"]\n")
     val build = """
       |semanticdbEnabled := true
       |scalafixScalaBinaryVersion := "2.13"
@@ -2993,11 +3016,11 @@ private[admission] object NativeWorkflowCliFixture {
     Files.writeString(directory.resolve("config.json"), config.mapObject(_.add(
       ThreeWorkflowRuntimeParameters.plannedStepCommits.name, Json.False)).noSpaces)
     Files.writeString(directory.resolve("assembly.yaml"),
-      """subsystem: native-workflow-cli
+      s"""subsystem: native-workflow-cli
         |components:
         |  - namespace: org.simplemodeling.textus
         |    id: SmWorkflow
-        |    version: 0.1.2-SNAPSHOT
+        |    version: $componentVersion
         |security:
         |  authentication:
         |    convention: enabled

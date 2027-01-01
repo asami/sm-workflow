@@ -22,7 +22,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Native Start and the first assignment use the packaged defaults and the active Git checkout.
   * @since   Dec. 13, 2026
-  * @version Dec. 13, 2026
+  * @version Dec. 29, 2026
   */
 @org.scalatest.tags.Slow
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -245,7 +245,7 @@ final class NativeGoalPhaseCarDefaultsCliSpec extends AnyWordSpec with Matchers 
   private def _ai_runtime_car: Path = {
     val path = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
       .map(Path.of(_)).getOrElse(Path.of(sys.props("user.home"),
-        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+        ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.4-SNAPSHOT/textus-ai-runtime-0.2.4-SNAPSHOT.car"))
     require(path.isAbsolute && Files.isRegularFile(path), "Select the installed AiRuntime companion CAR")
     path
   }

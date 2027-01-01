@@ -10,7 +10,7 @@ import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object TypedGitHostPlanFixture {
@@ -37,6 +37,23 @@ private[admission] object TypedGitHostPlanFixture {
 
   def capability(kind: GitOperationKind, selection: Option[String] = None): String =
     "sm-workflow-git-" + kind.wireName + selection.fold("")(value => "-" + value)
+
+  /** One repository capability, as in a normal host. It admits selections that
+    * are chosen at run time, which individually registered programs cannot. */
+  def repositoryPlan(target: Target): Json = {
+    val identity = "sm-workflow-git"
+    val declaration = Json.obj("target" -> Json.fromString(workspace), "capability" -> Json.fromString(identity),
+      "identity" -> Json.fromString(identity), "gitExecutable" -> Json.fromString("/usr/bin/git"),
+      "localBranch" -> Json.fromString(target.localBranch), "remote" -> Json.fromString(target.remote),
+      "remoteBranch" -> Json.fromString(target.remoteBranch), "endpoint" -> Json.fromString(target.endpoint),
+      "commitIdentity" -> Json.obj("name" -> Json.fromString("Workflow Fixture"),
+        "email" -> Json.fromString("workflow@example.invalid")), "limits" -> limits,
+      "environment" -> Json.obj("PATH" -> Json.fromString("/usr/bin:/bin")))
+    plan(target).mapObject(_.add("schema", Json.fromString("cncf.runtime-process-execution.v5"))
+      .add("gitPrograms", Json.arr()).add("gitRepositories", Json.arr(declaration))
+      .add("grants", Json.arr(Json.obj("componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
+        "capabilities" -> Json.arr(Json.fromString(identity))))))
+  }
 
   def plan(target: Target, kinds: Vector[GitOperationKind] = ordinary,
     conflictPaths: Set[String] = Set.empty, goalPaths: Vector[String] = Vector.empty,

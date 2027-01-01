@@ -12,13 +12,14 @@ import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
 import RepositorySyncManagedGitObservation as Git
+import BoundedWorkRuntime.given
 
 /** Per-call metadata binding only. Every transition borrows canonical shared
   * storage; Git effects are not captured in the DB completion transaction.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object RepositorySyncNativeProgressStore {
   val schema = "sm-workflow.repository-sync-native-progress.v3"
@@ -50,7 +51,9 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
     reviewSupplemental: Option[RepositorySyncReviewInputContinuation.SupplementalEvidence] = None,
     purposeAdditionalTestOnly: Option[RepositorySyncPurposeTestOnlyContinuation.Direction] = None,
     validationExecutionError: Option[ValidationExecutionError] = None,
-    commitFailure: Option[Json] = None)
+    commitFailure: Option[Json] = None,
+    formatting: Option[BoundedWorkRuntime.FormattingProgress] = None,
+    external: Option[RepositorySyncNativeConvergence.ExternalReconciliation] = None)
   final case class ValidationExecutionError(check: String, intent: String, kind: String, conclusion: Json,
     observation: Option[Json] = None)
   object ValidationExecutionError {
@@ -88,6 +91,16 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
   final case class Candidate(namespace: String, pending: Stage)
   def candidateKey(namespace: String, key: String): String =
     if (namespace.isEmpty) key else namespace + "-" + key
+  // Public continuation codecs accept both retained forms; native history is
+  // still authenticated separately before either reference can be used.
+  def pendingKeys(namespace: String): Vector[String] =
+    Vector(candidateKey(namespace, "pending-merge")) ++
+      Option.when(namespace.isEmpty || namespace.matches("(?:repair|push-continuation)-[1-9][0-9]*"))(
+        candidateKey(namespace, "format-pending-merge")).toVector
+  def pendingKey(namespace: String, stage: Stage): String =
+    if (stage.record.causation.value.endsWith(":" + candidateKey(namespace, "format-pending-merge")))
+      candidateKey(namespace, "format-pending-merge")
+    else candidateKey(namespace, "pending-merge")
   // Phase and candidate namespace are independent identity coordinates. Absence
   // preserves the original unphased continuation wire contract.
   def validPhase(phase: Option[String]): Boolean = phase != null && phase.forall(
@@ -134,10 +147,11 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       "reviewSupplemental" -> value.reviewSupplemental.asJson,
       "purposeAdditionalTestOnly" -> value.purposeAdditionalTestOnly.asJson,
       "validationExecutionError" -> value.validationExecutionError.asJson,
-      "commitFailure" -> value.commitFailure.asJson
+      "commitFailure" -> value.commitFailure.asJson,
+      "formatting" -> value.formatting.asJson,
+      "external" -> value.external.asJson
     )).mapJson(_.mapObject(_.filter {
-      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly" | "validationExecutionError", value) => !value.isNull
-      case ("commitFailure", value) => !value.isNull
+      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly" | "validationExecutionError" | "commitFailure" | "formatting" | "external", value) => !value.isNull
       case _ => true
     }))
     given Decoder[Payload] = Decoder.instance(cursor => for {
@@ -179,6 +193,11 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       _ <- Either.cond(commitfailure.forall(value => stage == "NativeCommitPreparing" &&
         RepositorySyncNativeConvergence.validCommitFailure(value)), (),
         DecodingFailure("Invalid pending Git commit failure", cursor.history))
+      formatting <- GoalPhaseNativeMetadata.optional[BoundedWorkRuntime.FormattingProgress](cursor, "formatting")
+      external <- GoalPhaseNativeMetadata.optional[RepositorySyncNativeConvergence.ExternalReconciliation](cursor, "external")
+      _ <- Either.cond(external.forall(value => stage == "Converged" && RepositorySyncNativeConvergence.validExternal(value) &&
+        finaltip.contains(value.observedCommit) && index.contains(value.observedTree)), (),
+        DecodingFailure("Invalid external reconciliation evidence", cursor.history))
       _ <- Either.cond(executionerror.forall(e => validExecutionError(e) &&
         Set("IntegrationValidationChecking", "ValidationChecking", "PurposeMaterialized")(stage)), (),
         DecodingFailure("Invalid validation execution error", cursor.history))
@@ -197,7 +216,7 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       pushObservation = pushobservation, mergeCheckContinuation = mergecheckcontinuation,
       validationPreparation = validationpreparation, purposeTestEvidenceRequirement = evidencerequirement,
       reviewSupplemental = reviewsupplemental, purposeAdditionalTestOnly = purposeadditionaltestonly,
-      validationExecutionError = executionerror, commitFailure = commitfailure))
+      validationExecutionError = executionerror, commitFailure = commitfailure, formatting = formatting, external = external))
   }
   val codec: WorkflowResultJsonV1.PayloadCodec[Payload] = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "RepositorySyncNativeProgressReceipt"
@@ -299,7 +318,38 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
         case Some(entry) =>
           val pattern = (java.util.regex.Pattern.quote(historyPrefix) +
             "((?:repair-|required-lint-|formal-failure-|push-continuation-|merge-check-continuation-)[1-9][0-9]*)-pending-merge").r
+          val formatted = (java.util.regex.Pattern.quote(historyPrefix) +
+            "(?:((?:repair|push-continuation)-[1-9][0-9]*)-)?format-pending-merge").r
           entry.causation.value match {
+            case formatted(rawNamespace) =>
+              val selectedNamespace = Option(rawNamespace).getOrElse("")
+              scoped("").loadC(candidateKey(selectedNamespace, "format-pending-merge")).flatMap {
+                case Some(value) if value.record.revision == entry.revision && value.payload.stage == "PendingMergePrepared" &&
+                    value.payload.formatting.exists(p => p.next == p.paths.size && p.pendingPath.isEmpty && value.payload.indexTree.contains(p.index)) =>
+                  scoped("").loadC(candidateKey(selectedNamespace, "format-started")).flatMap {
+                    case Some(start) if start.payload.stage == "MergeFormatting" &&
+                        value.record.history.take(start.record.history.size) == start.record.history &&
+                        start.record.history.dropRight(1).lastOption.exists(previous =>
+                          previous.currentProgression.contains(ProgressionReference("sync.PendingMergePrepared")) &&
+                          previous.causation.value == historyPrefix + candidateKey(selectedNamespace, "pending-merge")) &&
+                        start.payload.before == value.payload.before && start.payload.mergeHead == value.payload.mergeHead &&
+                        start.payload.root == value.payload.root && start.payload.formatting.exists(p =>
+                          value.payload.formatting.exists(v => p.paths == v.paths && p.workspace == v.workspace)) =>
+                      currentMergeCandidateC(start.record).flatMap { original =>
+                        val unchanged = start.payload.copy(stage = original.pending.payload.stage,
+                          formatting = original.pending.payload.formatting) == original.pending.payload &&
+                          value.payload.copy(stage = start.payload.stage, indexTree = start.payload.indexTree,
+                            after = start.payload.after, validation = start.payload.validation,
+                            assessment = start.payload.assessment, formatting = start.payload.formatting) == start.payload
+                        if (original.namespace == selectedNamespace && unchanged &&
+                            start.record.history.dropRight(1).lastOption.exists(_.revision == original.pending.record.revision))
+                          Consequence.success(Candidate(selectedNamespace, value))
+                        else invalid("formatted merge crosses its authenticated original candidate")
+                      }
+                    case _ => invalid("formatted merge candidate has no matching native formatting ancestry")
+                  }
+                case _ => invalid("formatted merge candidate is absent or incomplete")
+              }
             case cause if cause == historyPrefix + "pending-merge" => scoped("").loadC("pending-merge").flatMap {
               case Some(value) if value.payload.stage == "PendingMergePrepared" && value.record.revision == entry.revision &&
                   value.payload.requiredLint.isEmpty => Consequence.success(Candidate("", value))
@@ -349,16 +399,10 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
         Some(ProgressionReference("sync." + payload.stage)), from.correlation,
         CausationReference("native-repository:" + identity + ":" + this.key(key)),
         from.derivedCompositeOccurrence, from.committedPredecessor, None)
-      // A real repair materializes new inputs. Supplement provenance remains
-      // in its original rows and is never a seed for that changed candidate.
-      selectedpayload = if (candidateKey(namespace, key.stripPrefix(phasePrefix)).startsWith("repair-") &&
-          Set("MaterializingRepair", "PendingMergePrepared")(payload.stage))
-          payload.copy(requiredLint = None, reviewInputs = None, reviewSupplemental = None, formalFailure = None,
-            mergeCheckContinuation = None, validationPreparation = None) else payload
       saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration, reference(key),
-        from, from.revision, entry, TypedValue(codec.typeIdentity, selectedpayload.copy(
-          continuation = continuation.orElse(selectedpayload.continuation),
-          pushContinuation = pushContinuation.orElse(selectedpayload.pushContinuation)))),
+        from, from.revision, entry, TypedValue(codec.typeIdentity, payload.copy(
+          continuation = continuation.orElse(payload.continuation),
+          pushContinuation = pushContinuation.orElse(payload.pushContinuation)))),
         ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
     } yield Stage(saved.receipt.next, saved.receipt.payload.value)
 

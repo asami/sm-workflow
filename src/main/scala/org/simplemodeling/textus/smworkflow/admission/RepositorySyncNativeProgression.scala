@@ -16,7 +16,7 @@ import RepositorySyncNativeProgressStore.*
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -53,10 +53,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
           conflicts, configuredvalidation, review, convergence, repair)
       }(result => Set("Terminal", "Request", "Human").contains(result.kind) ||
         (result.kind == "Wait" && result.condition.exists(Set("MergeAdmitted", "MergeValidated",
-          "ValidationPreparationRejected", "ValidationSetupRequired"))) ||
+          "ValidationPreparationRejected", "ValidationSetupRequired", RepositorySyncNativeConvergence.externalGapCondition))) ||
         (result.kind == "Progress" && result.condition.contains("PendingMergePrepared")))
     } yield result
-    result <- if (policy.isEmpty || output.kind != "Terminal" || !output.outcome.contains("converged"))
+    result <- if (policy.isEmpty || !RepositorySyncNativeConvergence.fulfilled(output.kind, output.outcome))
       Consequence.success(output)
     else output.convergence match {
       case None => Consequence.success(output)
@@ -71,7 +71,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
             identity + "@" + current.revision.value.toString + ":" + current.causation.value)
           sync = RepositorySyncNativeConvergence.Result(identity, completed.repositoryRoot, completed.localBranch,
             completed.remote, completed.remoteBranch, completed.tip, completed.tree)
-          retirement <- ManagedDevelopmentRuntime.retireAfterConvergenceC(core, sync)
+          // Retirement removes a temporary checkout. An external closure only releases the Session claim.
+          retirement <- if (output.outcome.contains(RepositorySyncNativeConvergence.externalOutcome))
+            Consequence.success(Option.empty[String])
+            else ManagedDevelopmentRuntime.retireAfterConvergenceC(core, sync)
         } yield retirement.fold(output)(reason => output.copy(message = output.message + " " + reason)))
           .recoverWith(error => Consequence.success(output.copy(message = output.message + " Retirement protected: " + error.show)))
     }
@@ -99,7 +102,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
     continuationstore <- bindC(session, declaration, core, acknowledgement)
     pushcontinuation <- RepositorySyncPushContinuation.selectedC(continuationstore, session.started.current)
     continuation <- RepositorySyncValidationContinuation.selectedC(continuationstore, session.started.current)
-    revisedpush <- if (policyGate.isEmpty && remoteGate.isEmpty && pushcontinuation.nonEmpty &&
+    external <- if (policyGate.isEmpty && remoteGate.isEmpty) RepositorySyncNativeConvergence.externalC(continuationstore,
+      session.started.current, () => _terminal_store_c(continuationstore, session.started.current))
+      else Consequence.success(Option.empty[V.RepositorySyncAdvanceResult])
+    revisedpush <- if (external.isEmpty && policyGate.isEmpty && remoteGate.isEmpty && pushcontinuation.nonEmpty &&
         session.started.current.suspension.isEmpty && session.started.current.currentProgression.exists(p =>
           Set("sync.MergeValidated", "sync.MergeAdmitted", "sync.ReviewAccepted",
             "sync.NativeCommitPreparing", "sync.NativeCommitObserved")(p.value))) for {
@@ -111,7 +117,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
       validationPolicy.fold(Consequence.success(Option.empty[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult]))(
         RepositorySyncFormalFailureContinuation.reconstructionWaitC(continuationstore, session.started.current, _))
       else Consequence.success(None)
-    technical <- if (policyGate.isEmpty && remoteGate.isEmpty && session.started.current.suspension.isEmpty &&
+    technical <- if (external.isEmpty && policyGate.isEmpty && remoteGate.isEmpty && session.started.current.suspension.isEmpty &&
         session.started.current.currentProgression.contains(WorkflowInstancePersistence.ProgressionReference("sync.ReviewDecisionRequired")) &&
         !RepositorySyncPurposeRuntime.selected(session.started.current)) (validationPolicy, review) match {
       case (Some(policy), Some(port)) =>
@@ -121,7 +127,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
         else invalid("retained push review changes its fixed validation bindings")
       case _ => Consequence.success(None)
     } else Consequence.success(None)
-    output <- if (technical.nonEmpty) Consequence.success(technical.get)
+    output <- if (external.nonEmpty) Consequence.success(external.get)
+      else if (technical.nonEmpty) Consequence.success(technical.get)
       else if (policyGate.nonEmpty) Consequence.success(policyGate.get)
       else if (remoteGate.nonEmpty) Consequence.success(remoteGate.get)
       else if (reconstruction.nonEmpty) Consequence.success(reconstruction.get)
@@ -230,15 +237,18 @@ private[smworkflow] object RepositorySyncNativeProgression {
         _ <- revised match {
           case Some(source) if session.started.current.currentProgression.exists(p =>
               Set("sync.MergeValidated", "sync.MergeAdmitted", "sync.ReviewDecisionRequired", "sync.ReviewAccepted")(p.value)) =>
-            validationPolicy.map(policy => RepositorySyncReviewInputContinuation.qualifyCurrentC(
-            store, session.started.current, source, policy)).getOrElse(invalid("revised validation requires current selected validation bindings"))
+            validationPolicy.map { policy =>
+              if (source.payload.reviewInputs.nonEmpty)
+                RepositorySyncReviewInputContinuation.qualifyCurrentC(store, session.started.current, source, policy)
+              else RepositorySyncReviewDiffRefresh.qualifyOrdinaryC(store, candidate, source, policy)
+            }.getOrElse(invalid("revised validation requires current selected validation bindings"))
           case _ => Consequence.unit
         }
         examined <- (revised, validationPolicy, review) match {
-          case (Some(source), Some(policy), Some(_)) if session.started.current.currentProgression.exists(p =>
+          case (Some(source), Some(policy), Some(_)) if source.payload.reviewInputs.nonEmpty && session.started.current.currentProgression.exists(p =>
               Set("sync.MergeValidated", "sync.MergeAdmitted")(p.value)) =>
             RepositorySyncReviewInputContinuation.admitExaminedC(store, session.started.current, source, policy)
-          case (Some(source), policy, _) if session.started.current.currentProgression.exists(p =>
+          case (Some(source), policy, _) if source.payload.reviewInputs.nonEmpty && session.started.current.currentProgression.exists(p =>
               Set("sync.NativeCommitPreparing", "sync.NativeCommitObserved")(p.value)) =>
             if (policy.isEmpty) invalid("retained merge commit requires current selected validation bindings")
             else RepositorySyncNativeConvergence.retainedExaminedCommitC(store, session.started.current, candidate, source)
@@ -247,7 +257,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
         }
         accepted <- examined match {
           case some @ Some(_) => Consequence.success(some)
-          case None => review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core))
+          case None => review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core, validationPolicy))
         }
         output <- (accepted, convergence) match {
           case (Some(value), Some(authority)) => for {
@@ -265,15 +275,20 @@ private[smworkflow] object RepositorySyncNativeProgression {
     }
   } yield RepositorySyncLocalMain.report(output, declaration)
 
+  /** The store whose scope owns the saved closure of this Session. */
+  private def _terminal_store_c(base: Store, current: WorkflowInstancePersistence.InstanceRecord): Consequence[Store] = for {
+    selected <- RepositorySyncValidationContinuation.selectedC(base, current)
+    validationstore = selected.fold(base)(value => base.scoped(value.namespace, Some(value.direction)))
+    store <- RepositorySyncPushContinuation.activeStoreC(validationstore, current)
+  } yield store
+
   /** Read the exact saved convergence. Retirement is owned by the ordinary
     * caller after any synchronization invocation claim has ended. */
   private def _retained_terminal_c(session: Fetch.Session, declaration: Fetch.Declaration,
     core: ActionCall.Core, acknowledgement: String => Consequence[Unit]): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
     base <- bindC(session, declaration, core, acknowledgement)
     current = session.started.current
-    selected <- RepositorySyncValidationContinuation.selectedC(base, current)
-    validationstore = selected.fold(base)(value => base.scoped(value.namespace, Some(value.direction)))
-    store <- RepositorySyncPushContinuation.activeStoreC(validationstore, current)
+    store <- _terminal_store_c(base, current)
     _ <- if (current.lifecycle == Lifecycle.Completed && current.suspension.isEmpty &&
         current.currentProgression.isEmpty && current.identity.value == store.identity &&
         current.causation.value == "native-repository-completed:" + store.identity) Consequence.unit
@@ -300,11 +315,15 @@ private[smworkflow] object RepositorySyncNativeProgression {
         after.counts.contains(RepositorySyncManagedGitObservation.Counts(0, 0)) &&
         after.trackingTip.contains(tip) && after.mergeBase.contains(tip)) Consequence.unit
       else invalid("saved convergence contradicts its final tip, tree or clean equal observation")
-    journal <- DevelopmentJournalMergeAssessment.recordC(store, saved.payload, saved.record)
+    journal <- if (saved.payload.external.nonEmpty) Consequence.success(None)
+      else DevelopmentJournalMergeAssessment.recordC(store, saved.payload, saved.record)
     result = RepositorySyncNativeConvergence.Result(current.identity.value, saved.payload.root,
       session.context.localBranch, session.context.trackingRemote, session.context.trackingBranch, tip, tree)
-  } yield NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result, saved.payload.mergeCheckContinuation)
-    .copy(journalRecording = journal)
+    output <- saved.payload.external match {
+      case Some(evidence) => Consequence.success(RepositorySyncNativeConvergence.externalComplete(result, evidence))
+      case None => RepositorySyncNativeConvergence.completedC(store, saved, result).map(_.copy(journalRecording = journal))
+    }
+  } yield output
 
   /** The native suspension is the already selected assignment. Fetch and
     * completed-stage discovery do not run merely to display pending work.
@@ -336,7 +355,11 @@ private[smworkflow] object RepositorySyncNativeProgression {
       work <- reader.loadC(identity)(using core.executionContext).flatMap(
         _.map(Consequence.success).getOrElse(invalid("pending repository repair is absent")))
       output <- repairport.filter(_ => RepositorySyncNativeMergeRepairContinuation.providerSelected(work))
-        .fold(NativeWorkflowOperationOutput.repositoryRepairRequestC(work))(_.advanceC(session.started.current.identity.value, core))
+        .fold(for {
+          input <- NativeWorkflowOperationOutput.workInputC(work)
+          value <- NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+        } yield WorkflowRetainedSnapshot.withIssuedRepositoryValidation(session.started.current, input.review, core, value))(
+          _.advanceC(session.started.current.identity.value, core))
     } yield output else if (boundary.completion.value == conflict.metadata.completionContract.identity) for {
       reader <- session.storage.bindIssuedC(RepositorySyncNativeConflictContinuation.completionOperation,
         RepositorySyncConflictSemantic.inputCodec)
@@ -430,7 +453,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
                 if (checked.payload.stage == "IntegrationValidated") "Selected checks passed; current host convergence authority is required."
                 else "Failed or indeterminate selected validation is retained. No check replay, merge review, push or Terminal.",
               checked.payload.stage))
-      } yield wire
+      } yield WorkflowRetainedSnapshot.withRepositoryValidation(store, checked, wire)
       else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(integrated.record.identity.value, detail, integrated.payload.stage))
   } yield wire
 
@@ -458,7 +481,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
       pending.payload.hygiene.map(h => "Commit hygiene mode=" + h.mode + ": " + h.diagnostic + "; " + h.findings.mkString("; ")).get,
       pending.payload.stage)) else validation match {
     case Some(policy) if policy.assessment.nonEmpty => for {
-      observation <- RepositorySyncNativeMergeValidation.advanceWithSetupC(store, pending, policy, namespace)
+      formatted <- RepositorySyncNativeMergeValidation.formatPendingC(store, pending, namespace)
+      observation <- if (formatted.payload.stage == "PendingMergePrepared")
+        RepositorySyncNativeMergeValidation.advanceWithSetupC(store, formatted, policy, namespace)
+      else Consequence.success(formatted -> Option.empty[String])
       (checked, pendingSetup) = observation
       setup = RepositorySyncNativeMergeValidation.pythonAdmissionSetup(checked.payload).orElse(
         checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption.map(
@@ -480,10 +506,15 @@ private[smworkflow] object RepositorySyncNativeProgression {
           if (assessed.payload.stage == "MergeAdmitted") "Actual merge admitted; current host convergence authority is required."
           else if (assessed.payload.stage == "MergeValidated") "Actual merge uncertainty or selected required review needs the installed independent semantic route."
           else if (setup.nonEmpty) setup.get
-          else if (assessed.payload.stage == "ValidationPreparationRejected") RepositorySyncMergeCheckContinuation.preparationMessage
+          else if (assessed.payload.stage == "ValidationPreparationRejected")
+            RepositorySyncMergeCheckContinuation.preparationMessage(assessed.payload.validationPreparation)
+          else if (assessed.payload.stage == "MergeFormattingIntent" || assessed.payload.stage == "MergeFormattingStageIntent")
+            "Formatter or staging effect has no retained result; observe the original effect before any retry."
+          else if (assessed.payload.stage == "MergeFormatting")
+            "Formatter reported an uncertain or partial effect; retain its evidence and inspect before continuing."
           else "Failed, missing or indeterminate selected checks remain retained; no check replay or merge admission.",
           if (setup.nonEmpty) "ValidationSetupRequired" else assessed.payload.stage))
-    } yield wire
+    } yield WorkflowRetainedSnapshot.withRepositoryValidation(store, assessed, wire)
     case _ => RepositorySyncNativeMergeValidation.waitC(store, pending, validation, review, namespace)
   }
 }

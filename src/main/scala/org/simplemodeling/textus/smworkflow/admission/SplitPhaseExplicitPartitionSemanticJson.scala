@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.auto.*
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.{WorkflowResultJsonV1, WorkflowWorkOrderJsonV1}
@@ -22,6 +23,18 @@ private[smworkflow] object SplitPhaseExplicitPartitionSemanticJson {
   private given Encoder[S.Decision] = Encoder.encodeString.contramap(_.toString)
   private given Decoder[S.Decision] = Decoder.decodeString.emap(value =>
     S.Decision.values.find(_.toString == value).toRight("Unknown explicit partition semantic decision"))
+
+  private given boundaryEdgeEncoder: Encoder[B.Edge] = deriveEncoder[B.Edge]
+  private given boundaryEdgeDecoder: Decoder[B.Edge] = deriveDecoder[B.Edge]
+  private given unknownBoundaryEncoder: Encoder[S.UnknownBoundary] = deriveEncoder[S.UnknownBoundary]
+  private given unknownBoundaryDecoder: Decoder[S.UnknownBoundary] = deriveDecoder[S.UnknownBoundary]
+
+  private given resultReferenceEncoder: Encoder[S.ResultReference] = deriveEncoder[S.ResultReference]
+  private given resultReferenceDecoder: Decoder[S.ResultReference] = deriveDecoder[S.ResultReference]
+  private given resolutionReferencesEncoder: Encoder[S.ResolutionReferences] = deriveEncoder[S.ResolutionReferences]
+  private given resolutionReferencesDecoder: Decoder[S.ResolutionReferences] = deriveDecoder[S.ResolutionReferences]
+  private given replyEncoder: Encoder[S.Reply] = deriveEncoder[S.Reply]
+  private given replyDecoder: Decoder[S.Reply] = deriveDecoder[S.Reply]
 
   final class Codec[A] private[SplitPhaseExplicitPartitionSemanticJson] (
     val schema: String, val typeIdentity: String, serializable: A => Boolean

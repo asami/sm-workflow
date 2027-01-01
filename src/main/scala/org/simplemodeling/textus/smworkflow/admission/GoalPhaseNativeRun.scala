@@ -90,7 +90,9 @@ private[smworkflow] object GoalPhaseNativeRun {
     phaseFixCheckAll: Boolean = true,
     stepFixCheck: Boolean = true,
     optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None,
-    private[admission] val managedValidationWorkspace: Option[String] = None)
+    private[admission] val managedValidationWorkspace: Option[String] = None,
+    private[admission] val selectedSuiteChecks: Option[(Vector[String], Vector[GoalPhaseNativeValidation.Check]) =>
+      Consequence[Vector[GoalPhaseNativeValidation.Check]]] = None)
   final case class SelectedPlan(selectionIdentity: String, participantIdentity: String,
     plan: O.Plan, documents: Option[GoalPhaseDocumentSource.Bound] = None)
   trait PlanPort {
@@ -170,7 +172,7 @@ private[smworkflow] object GoalPhaseNativeRun {
           value.participantIdentity == selected.participantIdentity => Consequence.success(value)
       case _ => invalid("Start has no independently selected complete plan")
     }
-    _ <- O.validatePlanC(admitted.plan)
+    _ <- O.validatePlanC(admitted.plan, allowEmptySteps = false)
     _ <- if (admitted.plan.repairLimit <= GoalPhaseRuntimeRepairControl.ceiling) Consequence.unit
       else invalid("new native Starts require selected repair allowance at most 10")
     plan <- GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, admitted.plan)
@@ -185,6 +187,7 @@ private[smworkflow] object GoalPhaseNativeRun {
     _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch && observed.dirty.isEmpty)
       Consequence.unit else invalid("ordered Phase requires its selected clean native root/branch")
     base = O.Snapshot(observed.head, observed.tree)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, preflight, None, plan, base.head)
     metrics = GoalPhasePhaseMetrics.capture(core, GoalPhasePhaseMetrics.scope(d), base)
     dependencyroute <- DependencyDevelopmentDelivery.startRouteC(plan, d.managedDevelopment, identity.value, core)
     payload = Payload(selected.participantIdentity, root, observed.branch, plan, base, admitted.documents,

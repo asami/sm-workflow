@@ -45,20 +45,101 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     "The original unanswered question is retained as superseded-by-adoption, without an answer. " +
     "Accepted Steps, commits, reviews, base and repair history remain. Review condition adoption adds one required Step condition " +
     "for newly issued and future unaccepted work and consumes one ordinary repair. Current primary-Component inventory adoption " +
-    "only appends explicitly registered literal paths to the current Step, preserves all conditions and consumes no repair. " +
+    "only appends admitted literal paths to the current Step, preserves all conditions and consumes no repair. " +
     "Ordinary same-purpose inventory-only semantic results use native automatic continuation before Human; this manual contract remains readable for past receipts and actual concerns. No check, Submit, Advance or commit runs here."
 
   final case class CheckedReview(candidate: O.Snapshot, checksReceipt: String) derives io.circe.Codec.AsObject
-  final case class InventoryRegistration(sessionId: String, stepIdentity: String,
-    currentRevision: String, proposedRevision: String, path: String) derives io.circe.Codec.AsObject {
-    def selectC(session: String, step: String, current: O.Plan, proposed: O.Plan): Consequence[Vector[String]] =
-      if (session != sessionId || step != stepIdentity || current.revision != currentRevision ||
-          proposed.revision != proposedRevision) Consequence.success(Vector.empty)
-      else O.currentInventoryPathsC(current, proposed.copy(effectiveAcceptance = current.effectiveAcceptance), step)
-        .flatMap { added =>
-          if (added == Vector(path)) Consequence.success(added)
-          else F.invalid("Current inventory differs from the single registered host path")
+  sealed trait InventoryRegistration {
+    def sessionId: String
+    def stepIdentity: String
+    def currentRevision: String
+    def proposedRevision: String
+  }
+  object InventoryRegistration {
+    import scala.language.strictEquality
+
+    final case class Single(sessionId: String, stepIdentity: String,
+      currentRevision: String, proposedRevision: String, path: String) extends InventoryRegistration {
+      def selectC(session: String, step: String, current: O.Plan, proposed: O.Plan): Consequence[Vector[String]] = {
+        if (!_matches(this, session, step, current, proposed)) Consequence.success(Vector.empty)
+        else _select_paths_c(current, proposed, step, Vector(path), "Current inventory differs from the single registered host path")
+      }
+    }
+    object Single {
+      given Encoder.AsObject[Single] = deriveEncoder
+    }
+
+    final case class Batch(sessionId: String, stepIdentity: String, currentRevision: String,
+      proposedRevision: String, base: O.Snapshot, paths: Vector[String]) extends InventoryRegistration {
+      def selectC(session: String, step: String, current: O.Plan, proposed: O.Plan,
+        originalBase: O.Snapshot, retainedProposalMatches: Boolean): Consequence[Vector[String]] = {
+        if (!_matches(this, session, step, current, proposed) || !O.validSnapshot(originalBase) ||
+            base.head != originalBase.head || base.tree != originalBase.tree) Consequence.success(Vector.empty)
+        else if (!retainedProposalMatches) F.invalid("Current inventory batch requires its actual retained Plan proposal")
+        else _select_paths_c(current, proposed, step, paths, "Current inventory differs from the registered ordered host paths")
+      }
+    }
+    object Batch {
+      given Encoder.AsObject[Batch] = deriveEncoder
+    }
+
+    def apply(sessionId: String, stepIdentity: String, currentRevision: String, proposedRevision: String,
+      path: String): Single = Single(sessionId, stepIdentity, currentRevision, proposedRevision, path)
+
+    private val _binding_fields = Set("sessionId", "stepIdentity", "currentRevision", "proposedRevision")
+    private val _single_decoder: Decoder[Single] = deriveDecoder
+    private val _batch_decoder: Decoder[Batch] = deriveDecoder
+
+    given Encoder[InventoryRegistration] = Encoder.instance {
+      case value: Single => value.asJson
+      case value: Batch => value.asJson
+    }
+    given Decoder[InventoryRegistration] = Decoder.instance { cursor =>
+      val fields = cursor.value.asObject.map(_.keys.toSet)
+      if (fields.contains(_binding_fields + "path")) {
+        _single_decoder(cursor).flatMap { value =>
+          if (_valid_binding(value) && _literal_inventory_path(value.path)) Right(value)
+          else Left(DecodingFailure("Current inventory single-path registration is invalid", cursor.history))
         }
+      } else if (fields.contains(_binding_fields ++ Set("base", "paths")) &&
+          cursor.downField("base").focus.flatMap(_.asObject).exists(_.keys.toSet == Set("head", "tree"))) {
+        _batch_decoder(cursor).flatMap { value =>
+          if (_valid_binding(value) && O.validSnapshot(value.base) && value.paths.nonEmpty &&
+              value.paths.size <= 256 && value.paths.distinct == value.paths &&
+              value.paths.forall(_literal_inventory_path)) Right(value)
+          else Left(DecodingFailure("Current inventory batch registration is invalid", cursor.history))
+        }
+      } else Left(DecodingFailure("Current inventory registration requires exactly the single-path or batch fields", cursor.history))
+    }
+
+    def projectC(registration: InventoryRegistration, source: H.Source, supplied: R.Proposal): Consequence[Vector[String]] =
+      resolveRetainedInventoryC(source, supplied).flatMap { selected =>
+        val controller = source.controller
+        val session = source.from.identity.value
+        val step = controller.step.identity
+        val plan = selected.map(_.plan).getOrElse(supplied.plan)
+        registration match {
+          case value: Single => value.selectC(session, step, controller.plan, plan)
+          case value: Batch =>
+            val retained = selected.nonEmpty || (supplied.plan.revision != controller.plan.revision &&
+              source.result.result.value.planRevision.exists(_.equals(supplied)))
+            value.selectC(session, step, controller.plan, plan, controller.base, retained)
+        }
+      }
+
+    private def _valid_binding(value: InventoryRegistration): Boolean =
+      Vector(value.sessionId, value.stepIdentity, value.currentRevision, value.proposedRevision).forall(_exact)
+
+    private def _matches(value: InventoryRegistration, session: String, step: String,
+      current: O.Plan, proposed: O.Plan): Boolean =
+      session == value.sessionId && step == value.stepIdentity &&
+        current.revision == value.currentRevision && proposed.revision == value.proposedRevision
+
+    private def _select_paths_c(current: O.Plan, proposed: O.Plan, step: String, paths: Vector[String],
+      mismatch: String): Consequence[Vector[String]] =
+      O.currentInventoryPathsC(current, proposed.copy(effectiveAcceptance = current.effectiveAcceptance), step).flatMap { added =>
+        if (added == paths) Consequence.success(added) else F.invalid(mismatch)
+      }
   }
 
   final case class CurrentInventoryTarget(componentInstance: String, stepIdentity: String,
@@ -109,6 +190,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     currentinventory: Option[CurrentInventoryTarget] = None)
   trait EvidencePort {
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json): Consequence[Unit]
+    def deferralRecordStorage: Option[(String, org.goldenport.cncf.datastore.DataStore.CollectionId)] = None
     def inventoryAuthorityC(core: ActionCall.Core, reference: ContextReference): Consequence[Option[GoalPhaseInventoryAuthority.Boundary]] =
       Consequence.success(None)
   }
@@ -139,6 +221,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
   def selectBinding(value: Json): Either[String, Json] =
     if (Option(value).exists(GoalPhaseStructuralReplan.matchesBinding))
       GoalPhaseStructuralReplan.selectBinding(value)
+    else if (Option(value).exists(GoalPhaseStepDeferral.matchesBinding))
+      GoalPhaseStepDeferral.selectBinding(value)
     else if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
       GoalPhaseRepairInventoryContinuation.selectBinding(value)
     else for {
@@ -187,9 +271,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
           "historically accepted work keeps its original contract."
       } + target.currentInventory.fold("") { inventory =>
         " Current Component " + inventory.componentInstance + ", Step " + inventory.stepIdentity +
-          "; append " + inventory.appendedPaths.mkString(", ") + ". Registered candidatePaths/staging ordinals: " +
+          "; append " + inventory.appendedPaths.mkString(", ") + ". Candidate staging ordinals: " +
           inventory.candidatePaths.zipWithIndex.map((path, index) => (index + 1).toString + "=" + path).mkString(", ") +
-          ". Preserve earlier ordinals and completed-Step Git selections; current-Step selection must include the appended paths."
+          ". Preserve earlier staging ordinals and completed Step receipts. Commit selection follows the accepted candidate within the adopted scope."
       })
 
   def adoptC(source: H.Source, d: F.Declaration, core: ActionCall.Core, input: V.GoalPhaseRemainingPlanAdoptionInput):
@@ -210,7 +294,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     _ <- authority match {
       case Some(value) => for {
         _ <- if (source.result.result.value.dependencyProposal.isEmpty &&
-          source.result.result.value.planRevision.contains(actual.captured.proposal)) Consequence.unit
+          source.result.result.value.planRevision.contains(actual.captured.proposal) &&
+          _inventory_authority_eligible(source, actual.captured)) Consequence.unit
           else F.invalid("Retained authority may supersede only its actual inventory-only Plan question; an uncovered business decision remains Human-owned")
         _ <- GoalPhaseInventoryAuthority.coversC(value, actual,
           core.component.get.core.instanceId.canonicalKey, source.session.participantIdentity)
@@ -218,6 +303,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       case None => installation.evidence.admitC(core, reference, binding)
     }
     state <- _adopted_c(source, actual, reference.identity, input.rationale)
+    _ <- GoalPhaseGitPlanAdmission.admitC(d, core, Some(source.controller.plan), state.plan,
+      source.controller.candidateBase.head)
     payload = TypedValue(codec.typeIdentity, Payload(actual, reference, source.session.participantIdentity, input.rationale, authority))
     _ <- if (held) for {
       _ <- if (source.from == source.session.current && domain.statemachine.GoalPhaseRunLifecycle.permits(
@@ -316,8 +403,14 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         _ <- payload.inventoryAuthority.fold(Consequence.unit)(value => GoalPhaseInventoryAuthority.coversC(value,
           target, target.currentInventory.map(_.componentInstance).getOrElse(""), payload.participant))
         _ <- if (payload.inventoryAuthority.isEmpty || (source.result.result.value.dependencyProposal.isEmpty &&
-          source.result.result.value.planRevision.contains(target.captured.proposal))) Consequence.unit
+          source.result.result.value.planRevision.contains(target.captured.proposal) &&
+          _inventory_authority_eligible(source, target.captured))) Consequence.unit
           else F.invalid("Retained authority cannot supersede a genuine uncovered decision")
+        _ <- if (target.captured.inventoryRevisionSource.isEmpty) Consequence.unit else for {
+          selected <- resolveRetainedInventoryC(source, target.captured.proposal)
+          _ <- if (selected.contains(target.captured)) Consequence.unit
+            else F.invalid("retained inventory crosses its source-assigned Plan")
+        } yield ()
         _ <- validateDocumentsC(source.controller, target.captured, source.documents)
         _ <- if (target.currentInventory.isEmpty || target.captured.documents == source.documents) Consequence.unit
           else F.invalid("Current inventory adoption cannot revise document acceptance")
@@ -343,8 +436,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     componentInstance: String): Consequence[Vector[String]] = for {
     _ <- if (_valid_inventory_target(target) && _exact(componentInstance) &&
         target.componentInstance == componentInstance && candidatePaths != null &&
-        candidatePaths.distinct == candidatePaths && candidatePaths.forall(path => _exact(path) &&
-          RepositorySyncNativeConflictInput.relative(path) && !path.exists(c => "*?[]{}".contains(c)))) Consequence.unit
+        candidatePaths.distinct == candidatePaths && candidatePaths.forall(_literal_inventory_path)) Consequence.unit
       else F.invalid("Current inventory projection requires exact Component identity and literal unique candidate paths")
     paths <- if (target.candidatePaths.startsWith(candidatePaths)) Consequence.success(target.candidatePaths)
       else if (candidatePaths.startsWith(target.candidatePaths)) Consequence.success(candidatePaths)
@@ -359,11 +451,24 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     paths <- O.currentInventoryPathsC(source.controller.plan, captured, source.controller.step.identity)
   } yield paths
 
+  private[admission] def resolveRetainedInventoryC(source: H.Source, proposal: R.Proposal): Consequence[Option[R.Captured]] =
+    R.captureRetainedInventoryC(source.controller, source.input, source.result.result.value, proposal, source.documents).flatMap {
+      case Some(captured) => R.validateInventoryFrontierC(captured, source.from.identity.value,
+        source.from.revision.value.toString, source.reopenedPlanning.flatMap(_.planRevision)).map(_ => Some(captured))
+      case None => Consequence.success(None)
+    }
+
+  private def _inventory_authority_eligible(source: H.Source, captured: R.Captured): Boolean =
+    captured.inventoryRevisionSource.isEmpty ||
+      GoalPhaseCurrentInventoryContinuation.pureProposal(source.controller, source.input, source.result.result.value)
+
   private def _target_c(source: H.Source, d: F.Declaration, core: ActionCall.Core, raw: Record): Consequence[Target] = for {
     pending <- _pending_c(source)
     proposal <- R.fromPublicProposalC(Some(raw)).flatMap(_.map(Consequence.success).getOrElse(F.invalid("remaining Plan proposal is absent")))
+    retained <- resolveRetainedInventoryC(source, proposal)
     inventorychange = proposal.plan.steps.map(_.ownedPaths) != source.controller.plan.steps.map(_.ownedPaths)
-    plan <- if (inventorychange)
+    plan <- if (retained.nonEmpty) Consequence.success(retained.get.plan)
+    else if (inventorychange)
       Consequence.success(proposal.plan.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance))
     else if (source.controller.decisionSource.contains(O.Stage.Review)) for {
       condition <- O.reviewRepairConditionC(source.controller.plan, proposal.plan)
@@ -378,11 +483,12 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     else source.documents match {
       case None => Consequence.success(Option.empty[D.Bound])
       case Some(previous) => D.loadForCallC(previous.source, core).flatMap { imported =>
-        if (imported.plan == proposal.plan) Consequence.success(Some(D.Bound(previous.source, imported.bindings, imported.items)))
+        if (imported.plan == retained.map(_.proposal.plan).getOrElse(proposal.plan))
+          Consequence.success(Some(D.Bound(previous.source, imported.bindings, imported.items)))
         else F.invalid("remaining Plan proposal differs from the actual selected document Plan")
       }
     }
-    captured = R.Captured(proposal, plan, documents)
+    captured = retained.fold(R.Captured(proposal, plan, documents))(_.copy(documents = documents))
     _ <- validateDocumentsC(source.controller, captured, source.documents)
     review <- if (inventorychange) Consequence.success(Option.empty[ReviewRepairTarget]) else _review_target_c(source, plan)
     inventory <- if (!inventorychange)
@@ -396,7 +502,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       _ <- checked.fold(Consequence.unit)(value => _review_candidate_current_c(source, d, core, value))
       metadata = CurrentInventoryTarget(core.component.get.core.instanceId.canonicalKey, step, added, d.candidatePaths, checked)
       _ <- if (_valid_inventory_target(metadata)) Consequence.unit
-        else F.invalid("Every appended current inventory path requires explicit finite host candidatePaths registration")
+        else F.invalid("Every appended current inventory path must appear in the finite literal candidate-path projection")
     } yield Some(metadata)
     target = Target(source.from.identity.value, H.identity(source).value, source.from.revision.value.toString,
       pending.revision.value.toString, source.controller.plan, source.controller.base, source.controller.completed,
@@ -535,7 +641,12 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       added <- O.currentInventoryPathsC(target.plan, target.captured.plan, inventory.stepIdentity)
       _ <- if (added == inventory.appendedPaths) Consequence.unit
         else F.invalid("Current inventory target differs from its exact literal Plan append")
+      _ <- if (target.captured.inventoryRevisionSource.isEmpty) Consequence.unit
+        else R.validateCapturedScopeC(target.plan, target.completed.size, target.captured)
     } yield () }
+    _ <- if (target.captured.inventoryRevisionSource.forall(source => target.currentInventory.nonEmpty &&
+        source.sessionId == target.sessionId)) Consequence.unit
+      else F.invalid("current inventory revision differs from the target Session or inventory scope")
     _ <- target.reviewRepair.fold(Consequence.unit) { review => for {
       condition <- O.reviewRepairConditionC(target.plan, target.captured.proposal.plan)
       _ <- if (condition.identity == review.conditionIdentity) Consequence.unit
@@ -548,8 +659,7 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     value.appendedPaths.nonEmpty && value.appendedPaths.size <= 256 &&
     value.appendedPaths.distinct == value.appendedPaths && value.candidatePaths != null &&
     value.candidatePaths.nonEmpty && value.candidatePaths.size <= 256 && value.candidatePaths.distinct == value.candidatePaths &&
-    value.candidatePaths.forall(path => _exact(path) && RepositorySyncNativeConflictInput.relative(path) &&
-      !path.exists(c => "*?[]{}".contains(c))) && value.appendedPaths.forall(value.candidatePaths.contains) &&
+    value.candidatePaths.forall(_literal_inventory_path) && value.appendedPaths.forall(value.candidatePaths.contains) &&
     value.review != null && value.review.forall(r => r != null && r.candidate != null && _exact(r.checksReceipt) &&
       Vector(r.candidate.head, r.candidate.tree).forall(oid => oid != null && oid.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")))
 
@@ -627,6 +737,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     }
   }
   private def _exact(value: String): Boolean = value != null && value.nonEmpty && value.trim == value && !value.exists(_.isControl)
+  private def _literal_inventory_path(path: String): Boolean =
+    _exact(path) && RepositorySyncNativeConflictInput.relative(path) && !path.exists(c => "*?[]{}".contains(c))
   private def _text(value: String): Boolean = value != null && value.trim.nonEmpty && !value.contains('\u0000') &&
     java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(value)
 }

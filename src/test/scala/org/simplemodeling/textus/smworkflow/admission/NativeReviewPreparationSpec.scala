@@ -29,7 +29,8 @@ import NativePreparationFixture.expectedRecordJson
   * They are not genuine independent review, Human consent or effect authority.
   * @since   Oct. 14, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1200,4 +1201,78 @@ final class NativeReviewPreparationSpec extends AnyWordSpec with Matchers with G
       }
     }
   }
+  "The independent advisory selection" should {
+    "restore only the exact checked receipts from a compact issued review proof" in {
+      val compact = GoalPhaseNativeReview.validationReference(_goal_input)
+      compact.review.get.validationProof.nonEmpty shouldBe true
+      val restored = GoalPhaseNativeReview.restoreChecksC(compact, Vector(_receipt)).toOption.get
+      restored.review.get.checks shouldBe Vector(_receipt)
+      restored.review.get.validationProof shouldBe None
+      GoalPhaseNativeReview.restoreChecksC(compact, Vector(_receipt.copy(exitCode = Some(1)))).isSuccess shouldBe false
+    }
+    "survive the native provider conversion and reject malformed explicit values" in {
+      val selection = GoalPhaseNativeWork.AdvisorySelection(Vector(1), Vector("evidence:1"), "Ambiguous scope")
+      val raw = Json.obj("outcome" -> Json.fromString("repair"), "summary" -> Json.fromString("Review finding"),
+        "findings" -> Json.arr(Json.fromString("Finding")), "advisorySelection" -> selection.asJson)
+      val converted = GoalPhaseNativeReviewAttempt.claudeReviewResult(raw, "attempt", "work", Vector.empty, Some("ReviewStep"))
+      converted.map(_.advisorySelection) shouldBe Right(Some(selection))
+      val malformed = raw.mapObject(_.add("advisorySelection", Json.Null))
+      GoalPhaseNativeReviewAttempt.claudeReviewResult(malformed, "attempt", "work", Vector.empty, Some("ReviewStep")).isLeft shouldBe true
+    }
+    "retain its raw typed value in the review attestation and reject changed or malformed selections" in {
+      _with_core { call =>
+        val context = take(NativeReviewContext.goalC(call.core, _goal_work())).get
+        val selected = GoalPhaseNativeWork.AdvisorySelection(Vector(1), Vector("evidence:1"), "Ambiguous scope")
+        val raw = _record(Json.obj("outcome" -> Json.fromString("repair"),
+          "findings" -> Json.arr(Json.fromString("Finding")), "advisorySelection" -> selected.asJson))
+        val decoded = take(GoalPhaseNativeWork.AdvisorySelection.fromResultC(raw))
+        decoded shouldBe Some(selected)
+        val approach = GoalPhaseNativeWork.AdvisoryApproach(1, "update-call-site", "Change the call", "Preserve behavior",
+          Vector("one.scala"), "specification-review", "selected-checks")
+        val alternatives = selected.copy(competingApproaches = Some(GoalPhaseNativeWork.AdvisoryApproaches(Vector(
+          approach, approach.copy(kind = "update-definition", action = "Change the definition")))))
+        val rawAlternatives = _record(Json.obj("outcome" -> Json.fromString("repair"),
+          "findings" -> Json.arr(Json.fromString("Finding")), "advisorySelection" -> alternatives.asJson))
+        take(GoalPhaseNativeWork.AdvisorySelection.fromResultC(rawAlternatives)) shouldBe Some(alternatives)
+        val alteredAlternative = alternatives.asJson.mapObject(o => o.add("unexpected", Json.fromBoolean(true)))
+        val malformedAlternatives = _record(Json.obj("findings" -> Json.arr(Json.fromString("Finding")),
+          "advisorySelection" -> alteredAlternative))
+        GoalPhaseNativeWork.AdvisorySelection.fromResultC(malformedAlternatives).isSuccess shouldBe false
+        val result = _goal_result.copy(outcome = "repair", findings = Vector("Finding"))
+        val prepared = _evidence(take(Preparation.goalC(context, result, _reference, _execution,
+          _declared.issuer, _now, advisorySelection = decoded)))
+        _verdict(prepared).hcursor.downField("advisorySelection").focus shouldBe Some(selected.asJson)
+        val preparedAlternatives = _evidence(take(Preparation.goalC(context, result, _reference, _execution,
+          _declared.issuer, _now, advisorySelection = Some(alternatives))))
+        val nativeAlternatives = GoalPhaseNativeWork.Result("repair", result.summary, result.findings,
+          advisorySelection = Some(alternatives))
+        val submittedAlternatives = _submitted(_goal_work(), nativeAlternatives, GoalPhaseNativeWork.resultCodec.typeIdentity)
+        val authenticAlternatives = take(ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, _goal_input, submittedAlternatives))
+        _observe(preparedAlternatives, Purpose.GoalReview, authenticAlternatives).isSuccess shouldBe true
+        val altered = alternatives.copy(competingApproaches = alternatives.competingApproaches.map(a =>
+          a.copy(items = a.items.updated(1, a.items(1).copy(action = "A different action")))))
+        val tampered = submittedAlternatives.copy(result = submittedAlternatives.result.copy(value =
+          nativeAlternatives.copy(advisorySelection = Some(altered))))
+        val tamperedBinding = take(ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, _goal_input, tampered))
+        _observe(preparedAlternatives, Purpose.GoalReview, tamperedBinding).isSuccess shouldBe false
+        val native = GoalPhaseNativeWork.Result("repair", result.summary, result.findings, advisorySelection = decoded)
+        val submitted = _submitted(_goal_work(), native, GoalPhaseNativeWork.resultCodec.typeIdentity)
+        val actual = take(ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, _goal_input, submitted))
+        _observe(prepared, Purpose.GoalReview, actual).isSuccess shouldBe true
+        val changed = submitted.copy(result = submitted.result.copy(value = native.copy(
+          advisorySelection = Some(selected.copy(ambiguityRationale = "Changed")))))
+        val crossed = take(ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, _goal_input, changed))
+        _observe(prepared, Purpose.GoalReview, crossed).isSuccess shouldBe false
+        val malformed = _record(Json.obj("findings" -> Json.arr(Json.fromString("Finding")),
+          "advisorySelection" -> Json.obj("findingOrdinals" -> Json.arr(Json.fromInt(2)),
+            "evidenceReferences" -> Json.arr(Json.fromString("evidence:1")),
+            "ambiguityRationale" -> Json.fromString("Ambiguous scope"))))
+        GoalPhaseNativeWork.AdvisorySelection.fromResultC(malformed).isSuccess shouldBe false
+        GoalPhaseNativeWork.AdvisorySelection.fromResultC(_record(Json.obj("findings" -> Json.arr())))
+          .isSuccess shouldBe true
+        Consequence.unit
+      }
+    }
+  }
+
 }

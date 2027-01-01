@@ -13,6 +13,7 @@ import org.goldenport.record.io.RecordDecoder
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.preparation.NativeDelegateTaskStartInput
 import org.simplemodeling.textus.smworkflow.value as V
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms as Programs
 import StandaloneFixExecution as S
@@ -191,6 +192,44 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
       assertNoExecution(retained)
       DelegateTask.selectChecksC(request, Vector.empty).isSuccess shouldBe false
       S.startC(request, "participant", Vector.empty).isSuccess shouldBe false
+    }
+
+    "prepare a reconstructed destination with multiple explicitly selected owned TestOnly suites" in {
+      Given("a requester with four owned suites and a corrected inventory selecting three of them")
+      val suites = Vector("spec.routing.ContractSpec", "spec.routing.BoundedSpec", "spec.claude.StructuredSpec")
+      val focused = suites.map(suite => "test-only." + suite)
+      val checks = Vector("compile") ++ focused ++ Vector("test")
+      val owned = (suites :+ "spec.routing.HistoricalSpec").map(
+        suite => "src/test/scala/" + suite.replace('.', '/') + ".scala")
+      val requester = input("reconstructed-focused-inventory").copy(
+        ownedPaths = NonEmptyVector.fromVectorUnsafe(owned), checks = NonEmptyVector.of("compile", "test"))
+      val original = take(DelegateTask.inputC(requester))
+
+      When("the destination prepares the corrected requester input")
+      val effective = original.copy(checks = checks, scalaLint = "off")
+      val destination = take(DelegateTask.destinationInputC(effective))
+      def _prepare_(request: V.DelegateTaskInput) =
+        NativeDelegateTaskStartInput.prepareC(Map("input" -> "selected.json",
+          "selection-id" -> "focused-inventory-selection", "participant" -> "participant",
+          "origin" -> "ExplicitHuman", "idempotency-key" -> "focused-inventory-selection",
+          "selection-collection" -> "entity:smworkflow.cli.goal_selection"),
+          _ => request.toRecord().toJsonStringC)
+
+      Then("the exact selected order and full Test survive, and non-owned or altered selections are refused")
+      DelegateTask.approvedFocusedChecks(original) shouldBe None
+      take(DelegateTask.inputC(destination)) shouldBe effective.copy(
+        delegation = effective.delegation.map(_.copy(role = "destination")))
+      _prepare_(destination).isSuccess shouldBe true
+      val invalid = Vector(
+        checks.updated(2, "test-only.spec.foreign.BoundedSpec"),
+        checks.updated(2, focused.head),
+        checks.dropRight(1),
+        Vector("compile", "test") ++ focused,
+        checks.patch(2, Vector("test-only"), 0))
+      invalid.foreach(value => _prepare_(destination.copy(checks = NonEmptyVector.fromVectorUnsafe(value))).isSuccess shouldBe false)
+      val crossed = destination.copy(ownedPaths = NonEmptyVector.fromVectorUnsafe(
+        owned.updated(0, "src/test/scala/spec.routing/ContractSpec.scala")))
+      _prepare_(crossed).isSuccess shouldBe false
     }
 
     "keep concrete execution admission strict for destination and sibling entries and refuse malformed requester inputs" in {

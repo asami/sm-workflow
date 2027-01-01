@@ -1,5 +1,37 @@
 # Explicit adoption of a remaining Plan
 
+## Deferring Step obligations
+
+Use `sm-workflow.goal-phase-step-deferral.v1` with the existing description,
+independent evidence preparation and adoption operations. The proposal selects
+a revised Plan and identifies each original Step, its transferred conditions,
+the destination and rationale, the applicable acceptance evidence and the
+references to retained drafts. The recorded disposition is `Deferred` when no
+condition has accepted evidence and `PartiallyDeferred` when some conditions
+have accepted evidence. Remaining conditions that still need verification stay
+open under the revised Plan.
+When a Step remains, the revised purpose, check and checklist selections
+must reflect its open obligations. A condition still required by the shared
+Step acceptance policy cannot be transferred while it applies to that Step.
+
+When a partially deferred Step leaves the plan, the revised plan can name the
+exact retained source files in its Phase repair inventory. This also makes
+those files eligible for Phase repair. Activation requires the independently
+reviewed tree and admits only the named committed changes from that Step.
+
+Adoption records the direction against the original Plan revision, including
+while an issued operation remains unresolved. The old execution outcome and
+its original history are retained. An ordinary Advance admits the revised
+candidate only after a settled writer boundary and Git isolation are confirmed.
+If a writer is still unresolved, Advance reports the obstruction and preserves
+the recorded disposition. An observed WorkOrder termination or nonexecution
+can be supplied through the same evidence path before the exact old suspension
+is superseded.
+
+After activation the same Session selects its first remaining Step. If none
+remains, ordinary whole-Phase validation and independent review still apply.
+Phase review receives the recorded Step dispositions and transfer destinations.
+
 ## Current Step files after a Review Decision
 
 An independently admitted current `ReviewStep` may leave several findings
@@ -272,30 +304,66 @@ dependencies, every other Step, identity, Phase, repository, repair limit, closu
 policies, raw acceptance and all saved effective conditions and their sources
 remain exact. Ordinary `adoptRevisionC`, ordinary `adoptRemainingRevisionC` and
 Review continuation retain their separate guards. Acceptance additions cannot
-be mixed into inventory adoption. The current engineering use adds exactly
-`src/main/car/abi-manifest.json` in the same primary Component.
+be mixed into inventory adoption. The historical engineering case added exactly
+`src/main/car/abi-manifest.json` in the same primary Component. The current
+project generates its ABI from CML.
 
 R14. Additions are finite, unique, standard-valid literal relative paths.
-Duplicate, already owned/covered, traversal/root, wildcard, parent expansion and
-overlapping additions refuse. Description requires every added literal path in
-the same-repository host's finite `candidatePaths`. The target's optional typed
-`currentInventory` contains `componentInstance`, `stepIdentity`, `appendedPaths`
-and complete ordered `candidatePaths`. A checked Review source adds `review`
-with the exact `candidate` and `checksReceipt`. Description
-shows the path-to-staging-ordinal mapping and explains the separate registration
-of the current Step's Git selection. Existing ordinals and earlier Step selections
-must remain intact. Plan direction does not grant File, staging, Git or commit
-capabilities. Omitted metadata remains legacy-compatible; present null,
+Duplicate, already owned or covered by the current Step, traversal/root, wildcard, parent expansion and
+overlapping additions refuse. For the standard same-repository runtime, the
+description projects validated proposed paths into `candidatePaths`, preserving
+earlier staging ordinals. Explicit fixed compositions require the paths in their
+declared candidate scope. The target's optional typed `currentInventory` contains
+`componentInstance`, `stepIdentity`, `appendedPaths` and complete ordered
+`candidatePaths`. A checked Review source adds `review` with the exact
+`candidate` and `checksReceipt`. The adopted Plan sets the ownership boundary
+for later staging. Step closure selects the literal delta of the newly accepted
+candidate. Plan direction does not grant File, staging, Git or commit capabilities.
+Omitted metadata remains legacy-compatible. Present null,
 malformed/extra nested keys, missing inventory metadata on an append,
 cross-Step/excess paths and coexistence with `reviewRepair` refuse.
 
-An ordinary dynamic host can declare one `sm-workflow.goal-phase.current-inventory-registration`
-with `sessionId`, `stepIdentity`, `currentRevision`, `proposedRevision` and
-`path`. On describe and adopt, the current unanswered Human frontier and exact
-single-path Plan append must match the registration. The runtime appends that
-path after the existing ordered candidate vector and retains ordinary dynamic
-Git selections. Other Sessions and proposals cannot use the registration.
-The existing Human direction and Git capability admission still apply.
+An ordinary dynamic host can declare one
+`sm-workflow.goal-phase.current-inventory-registration`. The legacy scalar form
+uses `sessionId`, `stepIdentity`, `currentRevision`, `proposedRevision` and
+`path` for an exact single-path append. The batch form replaces `path` with
+`paths` and adds the exact `base` snapshot, using the WorkOrder's `originalBase`.
+Its `currentRevision` names the adopted predecessor and `proposedRevision`
+names the effective revision of the retained proposal, including an effective
+revision assigned by the runtime. The standard candidate projection needs no
+registration when no registration constrains the invocation.
+
+```json
+{
+  "sm-workflow.goal-phase.current-inventory-registration": {
+    "sessionId": "session-1",
+    "stepIdentity": "S1",
+    "currentRevision": "plan-1",
+    "proposedRevision": "plan-1-inventory-session-1-27",
+    "base": {
+      "head": "1111111111111111111111111111111111111111",
+      "tree": "2222222222222222222222222222222222222222"
+    },
+    "paths": ["docs/shared.md", "src/Supporting.scala"]
+  }
+}
+```
+
+The batch must bind the actual unanswered Human frontier and retained Plan
+proposal. Its `paths` must match the full ordered Step append, including any
+literal path already in the host's candidate vector because another Step owns
+it. The runtime keeps the existing candidate positions and appends only missing
+paths in proposal order. Both forms are used by the existing dynamic describe and
+adopt operations. The registration grants neither workspace or Git capabilities
+nor Human direction.
+
+For an invocation-local registration, pass a task-local JSON file through
+`--textus.config.file=/absolute/path/to/registration.json` when calling
+`GoalPhaseService.describeGoalPhaseRemainingPlan` and
+`GoalPhaseService.adoptGoalPhaseRemainingPlan` with the retained proposal.
+Capture independent Human direction against the exact described target as in
+R15. After adoption, ordinary `Advance` uses the retained candidate scope
+without a registration overlay.
 
 R15. Passive `prepareEvidence(kind=remaining-plan-adoption)` uses the unchanged
 complete raw Proposal and `R.Captured`; no new DTO, service or ABI field is needed
@@ -321,6 +389,12 @@ independent review and scoped commit are still required for the newly issued wor
 retained partial chain. `GoalPhaseNativeFindingRecordingSpec` extends its managed
 Operation qualification with exact target/evidence/codec refusal and separate
 Advance; the existing ordinary and Review cases remain separate.
+`GoalPhaseInventoryRegistrationSpec` covers the closed scalar and batch forms,
+exact ordered paths, predecessor and proposal binding, and refusal of malformed
+or mismatched registrations. `NativeGoalMixedInventoryCliSpec` covers the
+dynamic CLI path from a retained mixed Decision through describe, independently
+attributed adoption and ordinary Advance, with eight Step additions and seven
+new candidate paths.
 `NativeGoalPlanRevisionCliSpec` E3 specifies legacy target readback and missing
 host registration refusal. `NativeGoalPartialCommitClosureCliSpec` E3 reuses its
 actual installed P→C→D fixture for finite old-to-new qualification. It requires
