@@ -239,6 +239,35 @@ Verify that the decision cannot carry over to another candidate, an unconfirmed
 check execution or another type of check. Follow the
 [RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
 
+### RepositorySync FixCheck preparation follow-up
+
+- Partition the complete Scala diff within both the path count and typed input
+  byte limits. Aggregate all partitions under the same candidate and check.
+  Report a failed or incomplete aggregate when a partition fails or has no
+  result. Keep the earlier diagnostics and successful partition results.
+- Select the merge validation base using the actual parents and applicable
+  validation evidence. Use the 1.0.1-SNAPSHOT integration as a regression:
+  374 Scala paths with new text relative to the local parent and 12 relative
+  to the remote parent. Reuse the earlier coverage only when its evidence
+  applies to the incoming changes. Always include conflict resolutions and
+  other unverified changes.
+- Let the user defer a confirmed FixCheck preparation rejection for the exact
+  candidate. Record that the check did not start and was deferred. Preserve the
+  refusal, previous results and Session, and continue the selected Compile,
+  Test and ordinary merge requirements.
+- Show the effective FixCheck selection and its reason when planning and
+  reporting a sync, including when the host setting disables it. Keep normal
+  Compile and full Test when starting a sync with FixCheck disabled.
+- Reconcile an explicit manual Git synchronization from
+  `ValidationPreparationRejected`. Reproduce the 1.0.1-SNAPSHOT FixCheck
+  preparation refusal, then commit and push the candidate manually. Ordinary
+  Advance currently returns 409 because it still expects a pending merge.
+  Reconcile through the existing Session when its retained candidate contents
+  and both parents are present in the observed commit, the worktree is clean,
+  and the local, tracking, and live remote tips agree. Preserve the existing
+  history and report external convergence separately from checks and reviews
+  that were not performed.
+
 ## P22-19 — Automatic cleanup and retention after completion
 
 Prevent completed work from accumulating disposable files across GoalPhase,

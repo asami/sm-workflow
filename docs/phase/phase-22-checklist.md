@@ -101,6 +101,23 @@ changes neither that history nor any earlier successful or uncertain result.
       diagnostics. Verify remaining validation and ordinary merge progression,
       an explicit deferred disposition, and rejection of stale decisions,
       other checks and unconfirmed execution.
+    - [ ] Partition a complete Scala diff across both the path-count and byte
+          limits. Confirm coverage of every path and correct handling of a
+          failed or missing partition.
+    - [ ] Reproduce the 374 versus 12 Scala path merge. Confirm the validation
+          base uses applicable evidence for the incoming changes and includes
+          conflict resolutions and all unverified changes.
+    - [ ] Defer a confirmed launch-preparation rejection explicitly for the
+          same Session and candidate. Verify the refusal and earlier results
+          remain readable and remaining checks continue.
+    - [ ] Report the effective FixCheck setting and selection reason, including
+          a disabled setting. Verify normal Compile and full Test still run.
+    - [ ] From `ValidationPreparationRejected`, reproduce the FixCheck
+          preparation refusal, manual synchronization, and former pending-merge
+          409. Confirm external convergence in the same Session when the
+          candidate contents and both parents are retained, the worktree is
+          clean, and local, tracking, and live remote tips agree. Preserve the
+          original history and report unperformed checks and review separately.
 - [ ] P22-19: [Automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion).
       Verify automatic cleanup after completion and expiry across GoalPhase,
       delegated Tasks and RepositorySync with a controlled clock. Check
