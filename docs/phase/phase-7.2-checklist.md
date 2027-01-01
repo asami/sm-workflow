@@ -33,6 +33,9 @@ Plan: [Phase 7.2](phase-7.2.md).
 
 ## P72-05 — Merge test selection and review reuse
 
+- [ ] After review, substitute a candidate, change the effective push URL under the same remote name, redirect the target branch and advance the remote independently. Supply the original caller summary in each case. Verify stale effects are withheld, no unintended ref changes or retirement occur and the reason identifies the changed fact.
+- [ ] Verify manual and automatic sync of an authorized merge result with one intended remote update and no repeat approval. Reuse applicable checks after refresh. Require new authority for an uncovered destination.
+
 - [ ] On the installed local-main and remote merge routes, reuse the P72-04 fixtures. Include a manually resolved ordinary-comment conflict whose entire candidate differs from a verified parent only in comments. Observe successful structural checks and zero additional FixCheck, Compile, product Test and AI review executions.
 - [ ] Include a comment-only conflict hunk accompanied by a logic or build-input change elsewhere, a tool directive, and an unavailable parent validation result. Verify selection against whole-candidate impact and applicable evidence in each case.
 - [ ] Replay the Phase 25.3 classification case on an isolated fixture: 20 inputs reclassified, four conflict resolutions already examined, candidate and parents unchanged. Confirm retained coverage suffices and acceptance issues zero additional tests or AI reviews, including after resume.

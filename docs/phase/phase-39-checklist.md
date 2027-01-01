@@ -3,6 +3,8 @@
 Status: planned; all items open.
 Plan: [Phase 39](phase-39.md).
 
+- [ ] P39-00A: Inspect the first screen for destination, irreversible actions and initial or changed scope. With valid credentials and no approval verify zero writes. In paired previews identify the planned merge versus a redirected upload using the displayed old and new values. Verify one OK covers the merge and resume. Hold the redirected write for a revised OK and preserve completed actions without replay.
+
 - [ ] P39-00A: Invoke `sm-publish` through the installed skill. Verify preview, approval, progress and resume use the same runtime plan. List expected new source outputs, distribution keys, exact cache paths, release subject and optional push. Expected generation requires no second prompt.
 
 - [ ] P39-00A: For a multi-project release, output the full order, selected and already-public artifacts, per-project pending changes and intended disposition, destinations, steps, blockers and effective option values with their source before any mutation. Verify one initial OK covers listed commits, merge and publication, without a routine post-sync reapproval. Decline performs no mutation; a materially different plan stops and requires a new OK.

@@ -47,6 +47,18 @@ discovery needed to verify the root remains read-only.
 
 ## P39-00A — Show the complete plan and get one OK up front
 
+Lead the preview and approval view with the effective destinations,
+irreversible or externally visible actions and changes since the last
+approved plan. Mark the first plan explicitly. For revisions, show the
+previous and proposed values and affected projects together. Separate
+available host capabilities from the effects requested in this release.
+A configured publisher credential alone grants no release consent.
+
+On resume, use the recorded decision for covered work. Distinguish a
+planned merge advancing the revision from a new publication target or
+unlisted effect. Highlight the latter before seeking a revised decision.
+Keep completed effects visible so the user can see what remains.
+
 Before any commit, Git synchronization, release build, tag, upload or catalog
 change, run read-only discovery. Output the complete release plan in human-readable
 and retained structured form: root, recursive release order, every planned

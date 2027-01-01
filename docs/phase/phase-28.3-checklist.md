@@ -15,6 +15,10 @@ Plan: [Phase 28.3](phase-28.3.md).
 
 ## P283-05 — Repair data collection
 
+- [ ] Capture the initial claim, actual application, independent outcome and final disposition separately. Exercise a false completion followed by a successful retry, a correct claim, absent claim, unapplied edit and stale or missing recheck. Preserve each attempt once after resume.
+- [ ] Compare identical checks before and after the edit and the complete loop. Demonstrate a persistent error, a fix with a new regression and an unrelated failure. Attribute each to the correct diagnostic and candidate.
+- [ ] Run the independent valid and invalid equality controls even when the author's tests pass. Verify that editing a proposed test, weakening a rule or omitting a control cannot turn a miss into verified success. Supply matched records to P256-15.
+
 - [ ] Trace compiler and lint cases from validation to outcome using existing references. Include multiple diagnostics for one cause, a test-source compile failure, fixed-rule and Metals outcomes and a case completed without AI.
 - [ ] Check records for local LLM, OpenAI API, Claude Code CLI and Codex using retained or controlled examples. Resolve the actual prompt, evidence and additions per attempt. Distinguish skipped, failed, fallback and admitted attempts. Verify model, effort, tokens and elapsed time, including missing values.
 - [ ] Follow one ordinary installed repair through the applied diff and candidate change to revalidation. Confirm that an admitted edit with a failing recheck stays unresolved. Recover repair count, final disposition and all attempts without double counting after resume.

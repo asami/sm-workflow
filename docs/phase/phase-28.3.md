@@ -139,6 +139,31 @@ requests, providers and candidate revisions.
   from provider attempts. Mark a diagnostic resolved only when the applicable
   recheck confirms it. Preserve unresolved, superseded and pending cases.
 
+### Compare a repair claim with its observed result
+
+Record the AI's original assessment before validation (complete, partial,
+unable or unknown), its source reference and the diagnostics it covers.
+A proposed patch or an admitted answer alone leaves the claim unknown.
+Keep application (applied, rejected or unapplied), independent check results
+(pass, fail, unexecuted or inconclusive) and final case disposition separate.
+Preserve the original attempt when a later repair succeeds.
+
+Use existing candidate and validation references to match the exact applied
+edit to its recheck. Reuse the original failure and applicable successful
+checks as the before state. Compare the same checks, settings and expected
+behavior before and after each edit and across the whole repair loop.
+Record fixed, persistent and newly introduced failures separately. A failing
+unrelated test can block acceptance while the targeted diagnostic is resolved.
+Missing, stale or incomplete coverage leaves the affected comparison pending.
+
+Keep a small versioned set of paired equality controls outside the repairer's
+edit scope. The validation owner supplies the fixtures and expectations
+independently of the proposed tests. Preserve valid String versus Array[String]
+element equality and detect actual array reference equality and invalid ID
+comparisons at the expected sites. Run the applicable controls on the exact
+candidate. A changed expectation, skipped control or disabled rule cannot
+establish success. Retain input and result references for P256-15 replay.
+
 Keep large payloads and diffs in existing controlled files with stable references.
 Exclude credentials. Resume or reread must not duplicate attempts. Missing
 observations are reported as gaps and cannot block normal work. Verify the

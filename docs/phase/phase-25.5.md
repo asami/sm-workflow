@@ -61,6 +61,16 @@ version. Keep routine and difficult repairs, focused re-review, integration
 review and strategy design distinct. Record separate decisions for changes
 in effort, model and provider.
 
+For repairs, use P256-15 results by diagnostic family to choose the template,
+evidence supplied, model and effort. Compare verified fixes, claim precision,
+misses, false blockers, regressions and all-attempt cost per accepted case.
+Attribute filtering gains to the completion check. Require independent
+behavioral evidence before crediting a model or prompt with better repairs.
+Keep held-out cases and expected answers out of prompt tuning. Retain the
+baseline when a cheaper option loses required detections or introduces
+regressions. Feed observed failure patterns into P255-06 and evaluate the
+revised strategy on separate cases.
+
 Use Sonnet low for simple-work, Sonnet medium for simple-thinking and
 standard-work, Sonnet high for advanced-thinking and Opus medium for
 deep-thinking as the initial Claude baseline. Use Astra medium as the OpenAI
@@ -124,6 +134,12 @@ No claim that reuse or Astra always improves quality or cost.
 Record scoped qualification and independent review before closure.
 
 ### P255-06 — Diagnostic-driven repair strategy templates
+
+Use P283-05 case histories to distinguish a wrong diagnosis, an unapplied
+edit, a persistent error and a regression. Change the matching rule or
+prompt only for the observed failure mode. Compare the revised template
+with its predecessor on fresh cases at fixed model and effort using the
+P256-15 measures. Send the evidence to P255-03 for selection.
 
 Make recurring compiler and lint diagnostics an initial practical target
 for hierarchical instruction reuse. Match structured compiler diagnostic

@@ -168,6 +168,20 @@ execution and result collection.
 The runtime observes the branch, HEAD and index through the existing typed
 CNCF Git operations. Caller skills can use the same public entry point.
 
+Use the shared Git execution boundary with [P72-05](phase-7.2.md#p72-05--merge-test-selection-and-review-reuse).
+Immediately before the effect, the execution owner reads the applicable
+grant and current Git facts through the existing typed operations. Compare
+the actual repository, branch, parent and selected content with the admitted
+action and its applicable review. Read the selected index or worktree side
+according to the request. Agent summaries and supplied evidence cannot
+override these observations. Bind the write to the observed parent.
+
+On mismatch, withhold the stale write and identify the changed input.
+Reassess only affected coverage under existing authority. Ask for a new
+decision only for uncovered effects or scope. Preserve unrelated edits,
+checkpoint semantics and already applicable results. Reuse this comparison
+across callers without a second authorization store or new approval step.
+
 ### `LocalCommitService.commitCheckpoint`
 
 Save the selected changes as a Git checkpoint. Run only the deterministic Git

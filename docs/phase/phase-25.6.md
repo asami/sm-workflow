@@ -142,6 +142,32 @@ elapsed time, allowance consumption and input, output and reasoning tokens
 separately, avoiding double counting reasoning included in output. Show
 unknown metrics as unavailable and leave unit cost undefined at zero accepts.
 
+For repair trials, replay two decisions on each saved P283-05 attempt,
+one using its explicit completion claim alone and one requiring the
+applicable recheck as well. Freeze the diff and use the same independent
+behavioral reference for both decisions. Use held-out paired equality
+controls or independently adjudicated outcomes, separate from the checks
+used by the decision under evaluation. If only the decision check exists,
+report claim/check disagreement and leave the effect on precision unknown.
+This replay requires zero model calls. Keep it separate from new model trials.
+
+Group by provider, model, effort and diagnostic family. Report numerator,
+denominator and exclusions for each measure.
+
+- Count complete claims among explicit assessments and verified fixes among
+  evaluable applied attempts. Also report final verified cases once per case.
+- For each decision, count correct and false completions and missed fixes.
+  Precision is correct completions divided by evaluable completions.
+  Report false claims prevented over original false claims and correct
+  claims lost over original correct claims, with counts and rates.
+- Count newly failing controls among previously passing matched controls.
+  Report missed invalid comparisons and false blockers on valid comparisons.
+  Reconcile unchanged actual fix counts across the two decisions.
+- Report missing claims, unapplied edits and unmatched outcomes separately.
+  Use the common evaluable cohort and leave zero-denominator rates undefined.
+  Report tokens and elapsed time per accepted task alongside paid cost,
+  including all retries. Charge the original execution once across replay.
+
 Hand [P255-03](phase-25.5.md#p255-03--template-specific-model-suitability)
 the paired evidence, quality assessment, costs, limitations and recommendation
 per group. Retain the baseline where evidence is insufficient or ambiguous.

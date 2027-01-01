@@ -3,6 +3,7 @@
 - [ ] P255-01: Versioned templates and Project/Phase/Task instantiation verified with current candidate binding and unchanged mandatory checks.
 - [ ] P255-02: Scope isolation, dependency invalidation, concurrent publication, restart and provenance verified.
 - [ ] P255-03: Template-specific capability and model suitability recorded separately from entitlement; hypotheses distinguished from evidence.
+- [ ] P255-03/P255-06: Use P256-15 evidence to compare a repair strategy by diagnostic family on held-out cases. Verify that filtering false claims alone leaves the model's repair score unchanged. Retain the baseline for cheaper options with new regressions, missed invalid comparisons or insufficient independent evidence.
 - [ ] P255-03: Trace each P256-15 comparison to a work kind, purpose, effective class and template version. Record the baseline, eligible model/effort alternatives, measured quality, cost per accepted task and decision. Keep the baseline for missing or inconclusive evidence.
 - [ ] P255-03: Verify the Textus AI Core work table resolves the qualified choices for all five classes through actual API and CLI inputs, including file WorkOrders. Cover Home overrides, disabled routes, fallback, budget limits and explicit-only Opus high/max.
 - [ ] P255-04: Free Astra versus authorized lower-cost Sol, shared quota, weekly headroom/reset, unknown balances, reuse and bounded surplus pre-generation policies verified with fixtures; no implicit paid dispatch.

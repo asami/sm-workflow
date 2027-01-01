@@ -91,6 +91,23 @@ Use the final index and both parents already observed by RepositorySync.
   the missing checks or request review of the outstanding semantic questions.
   If a repair edits the candidate, reassess the delta and affected scope.
 
+### Verify the actual Git action
+
+Apply the [shared commit check](phase-40.md#p40-04--commit-selected-changes-locally)
+at the existing Git execution boundary for manual and automatic sync.
+Before commit or merge, read the actual inputs and parents. Before push,
+resolve the effective push destination, repository, source commit, target
+ref and current remote tip independently of the agent. Compare with the
+authorized operation and the reviewed or otherwise qualified candidate.
+Use the verified result of a planned merge as the next source. Preserve
+normal non-force Git checks and verify remote inclusion after the write.
+
+A stale candidate or unexpected target stops the affected write and
+retirement. Report the difference and refresh the affected work under
+existing authority. A new destination outside that authority needs an
+explicit decision. Reuse the current Git and Session records. Qualify
+this behavior on disposable remotes without adding a scheduling dependency.
+
 ## Boundaries
 
 - Bind cleanup to the accepted source revision and exact configured target. A
