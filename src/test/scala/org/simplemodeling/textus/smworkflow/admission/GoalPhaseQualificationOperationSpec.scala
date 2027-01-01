@@ -13,11 +13,17 @@ import org.goldenport.cncf.validation.ValidationDiscoveryV1 as D
 import org.goldenport.cncf.validation.ValidationMetadataV1 as M
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord
 import org.goldenport.cncf.workflow.WorkflowInstanceRecordJsonV1
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+import org.goldenport.cncf.workflow.ContextReference
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, ExecutionEvidence, TypedValue, WorkflowContinuation}
 import org.goldenport.protocol.Property
 import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
+import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import GoalPhaseQualification as Q
+import GoalPhaseNativeWork as W
+import GoalPhaseOrderedHumanDecision as H
 import SplitPhaseExplicitPartitionFixture.take
 
 class Phase8QualificationConnectionDeclaration extends org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration {
@@ -158,6 +164,46 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
   private def _same_state(actual: InstanceRecord, expected: InstanceRecord): Unit =
     io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(actual))).toOption.get shouldBe
       io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(expected))).toOption.get
+
+  private def _request_review_resumption(e: RecoveryEpisode, review: V.GoalPhaseAdvanceResult): V.GoalPhaseAdvanceResult = {
+    var submission = List.empty[Property]
+    e.prepare(call => call.goalWorkC(InstanceIdentity(review.sessionId)).flatMap { work =>
+      val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]].request
+      val reference = ContextReference("qualified-step-review-needs-human", "1")
+      val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
+        order.context.snapshot, TypedValue(W.resultCodec.typeIdentity,
+          W.Result("decision-needed", "Confirm the supplemental observation before reviewing the Step again", Vector.empty)),
+        reference, Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer")))
+      ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, order.input.get.value, completion)
+        .flatMap(binding => call.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+          ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision), reference,
+          "fixture-independent-reviewer", binding))
+        .map(_ => submission = take(NativeWorkflowOperationInputFixture.submissionC(completion)))
+    })
+    e.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", submission).accepted shouldBe true
+    e.advance(review.sessionId)
+  }
+
+  private def _resume_review(e: RecoveryEpisode, displayed: V.GoalPhaseAdvanceResult): Unit = {
+    var submission = List.empty[Property]
+    e.prepare(call => for {
+      question <- call.goalQuestionC(InstanceIdentity(displayed.sessionId))
+      order = question.current.asInstanceOf[WorkflowContinuation.Decision[H.Input]].request
+      reference = ContextReference("resume-qualified-step-review", "1")
+      direction = H.Answer("ResumeAssignedWork", "Resume review of the same Step after the supplemental observation")
+      answer = ContinuationResult(question.handle, order.runId, order.continuationId, order.expectedRevision,
+        order.context.snapshot, TypedValue(H.answerCodec.typeIdentity, direction),
+        reference, Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-operator")))
+      prepared <- NativeHumanDecisionPreparation.goalC(displayed.human.get.humanDecisionContext.get,
+        V.GoalPhaseOrderedDecisionAnswer(direction.choice, direction.rationale),
+        V.WorkflowArtifactReference(reference.identity, reference.revision),
+        V.WorkflowExecutionEvidence(Vector.empty, answer.evidence.workerIdentity, None, None),
+        "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
+      _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+      _ = submission = take(NativeWorkflowOperationInputFixture.submissionC(answer))
+    } yield ())
+    e.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision", submission).accepted shouldBe true
+  }
 
   override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
     if (sys.env.get("SM_WORKFLOW_SPEC_MANAGED_DISCOVERY_ONLY").contains("true") && testName.isEmpty) {
@@ -504,6 +550,53 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
         Then("it retains the actual saved qualification and does not start the old checks")
         review.issuedWorkContext shouldBe completedReview
         review.work.get.review.get.checks.map(_.identity) shouldBe Vector("compile", suffix.identity)
+        executions(root) shouldBe completedChecks
+      }
+      withRecoveryEpisode(root, qualificationPolicy = Some(inventory)) { e =>
+        Given("an independent decision-needed review for the qualified candidate")
+        val review = e.advance(identity)
+        val human = _request_review_resumption(e, review)
+        human.kind shouldBe "Human"
+        e.advance(identity).issuedWorkContext shouldBe human.issuedWorkContext
+        executions(root) shouldBe completedChecks
+
+        When("the actual Human decision resumes the same review")
+        _resume_review(e, human)
+      }
+      for ((policy, admission) <- Vector(
+          None -> "allowed", Some(inventory.copy(revision = "replaced")) -> "allowed",
+          Some(inventory) -> "missing-program")) {
+        withRecoveryEpisode(root, admission = admission, qualificationPolicy = policy) { e =>
+          Then("a missing or changed policy or program cannot qualify the resumed review")
+          val waiting = e.advance(identity)
+          waiting.kind shouldBe "Wait"
+          waiting.message should include("Required qualification is not bound to these checks")
+          executions(root) shouldBe completedChecks
+        }
+      }
+      withRecoveryEpisode(root, qualificationPolicy = Some(inventory)) { e =>
+        Given("the selected file temporarily differs from the validated candidate")
+        val file = root.resolve("repository/value.txt")
+        val original = Files.readString(file)
+        try {
+          Files.writeString(file, "different fixture candidate\n")
+          val blocked = e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
+          blocked.toOption.flatMap(read_value[V.GoalPhaseAdvanceResult](_).work).map(_.kind) should not contain "ReviewStep"
+          executions(root) shouldBe completedChecks
+        } finally Files.writeString(file, original)
+
+        Then("the resumed Step issues a fresh independent review with the original qualification")
+        val resumed = e.advance(identity)
+        resumed.work.get.kind shouldBe "ReviewStep"
+        resumed.issuedWorkContext should not be completedReview
+        resumed.work.get.review.get.checks.map(_.identity) shouldBe Vector("compile", suffix.identity)
+        resumed.work.get.review.get.qualification should not be empty
+        resumed.repairProgress.get.automaticCount shouldBe 0
+        resumed.repairProgress.get.limit shouldBe 10
+        e.advance(identity).issuedWorkContext shouldBe resumed.issuedWorkContext
+        executions(root) shouldBe completedChecks
+        e.acceptReview(resumed, "resumed-qualified-step-independent-review")
+        e.current(identity).currentProgression.map(_.value) shouldBe Some("phase.Closing")
         executions(root) shouldBe completedChecks
       }
     }

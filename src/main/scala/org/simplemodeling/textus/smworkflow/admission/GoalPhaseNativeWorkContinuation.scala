@@ -3747,7 +3747,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       ContextReference(target.sessionId, target.sourceRevision)),
                     candidate = if (answer.result.value.choice == "AdoptPlanRevision" && !phasedeferral) None else cursor.candidate,
                     validation = if (choice == "AdoptPlanRevision" && !phasedeferral) None else cursor.validation.map(
-                      GoalPhaseQualification.retainPhaseReview(d, cursor.controller, state, _, next, choice, phasedeferral)),
+                      saved => if (state.stage == O.Stage.Review)
+                        GoalPhaseQualification.retainStepReview(d, cursor.controller, state, saved, next, choice)
+                      else GoalPhaseQualification.retainPhaseReview(d, cursor.controller, state, saved, next, choice, phasedeferral)),
                     decisioncontext = if (cursor.controller.documentDecision || input.sourceHistoryRecovery.nonEmpty) cursor.decisioncontext
                       else Some(answercontext))
                   following <- GoalPhaseNativeHistory.nextC(source.current, next)

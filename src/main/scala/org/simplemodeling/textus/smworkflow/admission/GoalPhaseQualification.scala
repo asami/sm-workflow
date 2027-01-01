@@ -365,9 +365,24 @@ private[smworkflow] object GoalPhaseQualification {
             state.stepFixCheckSuppression, state.phaseFixCheckOmitted).toOption.contains(target.required)
       }
 
-  private def _retained_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
+  private def _retained_generation(state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
     saved.reviewQualification.contains(RetainedReview(saved.record.identity.value, _receipt(saved),
-      state.plan.revision, state.generation)) && _review_matches(d, state, saved)
+      state.plan.revision, state.generation))
+
+  private def _retained_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
+    _retained_generation(state, saved) && _review_matches(d, state, saved)
+
+  private def _step_review_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
+    state.plan.steps.lift(state.cursor).exists { step =>
+      state.checksReceipt.contains(_receipt(saved)) && payloadValid(saved.payload) &&
+        saved.payload.qualification.exists { selection =>
+          val target = selection.target
+          target.sessionId == saved.record.identity.value && target.planIdentity == state.plan.identity &&
+            target.planRevision == state.plan.revision && target.scope == step.identity &&
+            GoalPhaseNativeValidation.selectedChecksC(d, state.plan, Some(step.identity),
+              stepFixCheckSuppression = state.stepFixCheckSuppression).toOption.contains(target.required)
+        }
+    }
 
   private def _after_release_commit(state: O.State): Boolean =
     state.stage == O.Stage.PhaseClosing && state.releaseCommit.nonEmpty
@@ -423,6 +438,8 @@ private[smworkflow] object GoalPhaseQualification {
 
   def satisfied(d: F.Declaration, state: O.State, validation: Option[GoalPhaseNativeValidation.Saved],
     core: ActionCall.Core, release: Option[GoalPhaseNativeReleaseClosure.Saved] = None): Boolean = configured(d, state) match {
+    case None if Set(O.Stage.Review, O.Stage.Closing)(state.stage) =>
+      validation.forall(_.payload.qualification.forall(_.target.generation == state.generation))
     case None => !Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) || validation.forall(saved =>
       saved.payload.qualification.forall(q =>
         (q.target.generation == state.generation && !_after_release_commit(state)) ||
@@ -430,11 +447,32 @@ private[smworkflow] object GoalPhaseQualification {
     case Some(selected) => validation.exists { saved =>
       _matches_current(d, state, selected, saved, release) && saved.payload.qualification.exists { q =>
         val samegeneration = q.target.generation == state.generation
-        val carried = Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) && _retained_matches(d, state, saved)
+        val carried = state.stage match {
+          case O.Stage.Review | O.Stage.Closing => _retained_generation(state, saved) && _step_review_matches(d, state, saved)
+          case O.Stage.PhaseReview | O.Stage.PhaseClosing => _retained_matches(d, state, saved)
+          case _ => false
+        }
         (samegeneration || carried) && ((samegeneration && !_after_release_commit(state)) ||
           hostC(core).toOption.exists(retainedReviewProgramsMatch(q.target, _)))
       }
     }
+  }
+
+  /** The recorded Human resumption carries only the validation for this Step. */
+  def retainStepReview(d: F.Declaration, before: O.State, after: O.State,
+    saved: GoalPhaseNativeValidation.Saved, next: InstanceRecord, choice: String): GoalPhaseNativeValidation.Saved = {
+    val continuation = choice == "ResumeAssignedWork" && before.stage == O.Stage.Decision && !before.documentDecision &&
+      before.decisionSource.contains(O.Stage.Review) && after.stage == O.Stage.Review &&
+      before.plan == after.plan && before.cursor == after.cursor && after.generation == before.generation + 1 &&
+      before.candidate == after.candidate && before.checksReceipt == after.checksReceipt &&
+      next.identity == saved.record.identity && next.revision.value > saved.record.revision.value
+    if (continuation && _step_review_matches(d, before, saved) &&
+        configured(d, before).exists(_matches_current(d, before, _, saved)) &&
+        (saved.payload.qualification.exists(_.target.generation == before.generation) ||
+          _retained_generation(before, saved)))
+      saved.copy(reviewQualification = Some(RetainedReview(next.identity.value, _receipt(saved),
+        after.plan.revision, after.generation)))
+    else saved
   }
 
   /** Called only while reading the actual accepted ordered-Human completion. The

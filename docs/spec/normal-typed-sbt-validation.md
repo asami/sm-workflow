@@ -30,6 +30,19 @@ results. A newly configured launch supplies a new observed result; configuration
 alone supplies none. Manual shell SBT outside this route uses standard SBT
 configuration, with concrete shared home-config edits confirmed by the human.
 
+## Step Review after Human resumption
+
+An accepted `ResumeAssignedWork` from Step Review retains the passed native
+validation receipt for the same Step, Plan and candidate. Ordinary Advance uses
+the receipt in the resumed generation when the required checks, finite
+qualification policy and registered programs for those checks still match.
+The existing candidate observation remains the source boundary. The original
+review decision and validation remain in history. The resumed Step issues a
+new independent review without running SBT again or spending a repair attempt.
+Repeating Advance while that review is pending returns the same WorkOrder.
+
+Executable coverage is in `GoalPhaseQualificationOperationSpec`.
+
 ## Approved dependency checks (October 24, 2026; source contract)
 
 [Dependency validation](goal-phase-dependency-validation.md), DV-04..06,
