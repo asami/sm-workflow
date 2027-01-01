@@ -5,7 +5,7 @@ import org.goldenport.cozy.CozyDevelopmentArtifactOverlay.{Coordinate, ProjectRe
 import sbt.Keys.*
 lazy val scalaLintInput: Project = project.in(file("scala-lint-rules/input"))
   .settings(
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     semanticdbEnabled := true,
     // Qualification inputs use the project's actual published Goldenport APIs;
     // these dependencies never enter the independent rules artifact.
@@ -17,7 +17,7 @@ lazy val scalaLintInput: Project = project.in(file("scala-lint-rules/input"))
 // compiler. This project does not load the standalone fixture's nested build.
 lazy val scalaLintConsumerInput: Project = project.in(file("scala-lint-rules/consumer-input"))
   .settings(
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     semanticdbEnabled := true,
     publish / skip := true,
     Compile / unmanagedSourceDirectories := Seq(
@@ -26,7 +26,7 @@ lazy val scalaLintConsumerInput: Project = project.in(file("scala-lint-rules/con
       baseDirectory.value.getParentFile / "fixtures" / "no-project-config" / "src" / "test" / "scala")
   )
 
-// The host runs Scala 2.13; analyzed source remains Scala 3.3.8.
+// The host runs Scala 2.13; analyzed source remains Scala 3.9.0.
 // This artifact has no dependency on the application or any CNCF runtime.
 lazy val scalaLintRules: Project = project.in(file("scala-lint-rules"))
   .disablePlugins(_root_.scalafix.sbt.ScalafixPlugin)
@@ -116,7 +116,7 @@ def needsScalaToolFixture(selected: Seq[LabelledTests.Selected]): Boolean =
     test.definition.name == "org.simplemodeling.textus.smworkflow.admission.DeterministicRepairSpec")
 lazy val cncfSourceDirectory = SmWorkflowCncfDevelopmentBuild.resolve(file("."), sys.env.get("TEXTUS_SM_WORKFLOW_CNCF_SOURCE_ROOT"))
 lazy val cncfSourceProject = cncfSourceDirectory.map(source => RootProject(source.toURI))
-lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "0.2.4"
+lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "1.0.0"
 lazy val selectedTextusAiDependency = settingKey[ModuleID]("Selected task-private Textus AI dependency")
 lazy val validateCncfSource = taskKey[Unit]("Validate the selected source dependency against the declared CNCF coordinates")
 lazy val validateCncfPublicationClasspath = taskKey[Unit]("Verify the normal attributed source JAR in the application publication closure")
@@ -185,9 +185,9 @@ lazy val scalaStrictAuthoring: Project = project.in(file("scala-lint-rules/stric
         Coordinate("org.simplemodeling", "scala-lint-rules_2.13", "0.1.0-SNAPSHOT"), "scalafix", "scalafix")
     )),
     cozyDevelopmentModules := Seq.empty,
-    scalaVersion := "3.3.8",
+    scalaVersion := "3.9.0",
     scalacOptions ++= Seq(
-      "-language:strictEquality", "-Yexplicit-nulls", "-Ysafe-init",
+      "-language:strictEquality", "-Yexplicit-nulls", "-Yno-flexible-types", "-Wsafe-init",
       "-Wvalue-discard", "-Wnonunit-statement", "-Wunused:imports,privates,locals",
       "-unchecked", "-deprecation", "-feature", "-Werror"),
     semanticdbEnabled := true,
@@ -249,7 +249,7 @@ lazy val scalaStrictAuthoring: Project = project.in(file("scala-lint-rules/stric
     // alone does not establish delivery. Missing APIs fail explicit qualification.
     libraryDependencies ++= {
       if (strictCoreQualification.value)
-        Seq("org.goldenport" %% "goldenport-core" % "0.4.3-SNAPSHOT")
+        Seq("org.goldenport" %% "goldenport-core" % "1.0.0")
       else Nil
     },
     Compile / unmanagedSourceDirectories ++= {

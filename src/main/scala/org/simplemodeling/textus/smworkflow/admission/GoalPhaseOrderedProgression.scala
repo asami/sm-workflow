@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
@@ -243,7 +245,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   }
   enum WorkKind { case ImplementStep, RepairStep, TriageStep, ReviewStep, ReviewPhase }
   final case class WorkKey(plan: String, revision: String, phase: String, repository: String, step: Option[String],
-    kind: WorkKind, generation: Long)
+    kind: WorkKind, generation: Long) derives io.circe.Codec.AsObject
   sealed trait Next
   private[admission] final case class PreparedValidationInputs(workspace: String, files: Vector[(String, String)],
     selection: Vector[GoalPhaseNativeValidation.Check])

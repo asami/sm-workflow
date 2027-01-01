@@ -1,6 +1,6 @@
 import org.simplemodeling.scalalint.ScalaLintProfiles
 
-scalaVersion := "3.3.8"
+scalaVersion := "3.9.0"
 semanticdbEnabled := true
 scalafixDependencies += "org.simplemodeling" %% "scala-lint-rules" % "0.1.0-SNAPSHOT"
 scalafixConfig := {

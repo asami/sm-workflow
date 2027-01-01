@@ -101,5 +101,5 @@ private[admission] object NativeSemanticResultProjection {
       "nextOperation" -> Json.fromString(next), "submitSessionId" -> Json.fromString(session),
       "resultType" -> Json.fromString(resultType), "workResource" -> Json.fromString(workResource),
       "resultResource" -> Json.fromString(resultResource))
-  } yield Json.obj((base ++ Option.when(format.contains("public-result"))("resultJson" -> Json.fromString(result.noSpaces))): _*)
+  } yield Json.obj((base ++ Option.when(format.contains("public-result"))("resultJson" -> Json.fromString(result.noSpaces)))*)
 }

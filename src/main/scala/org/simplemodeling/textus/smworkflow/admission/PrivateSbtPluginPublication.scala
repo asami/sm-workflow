@@ -28,9 +28,9 @@ private[smworkflow] object PrivateSbtPluginPublication {
   final case class Binding(ownerWorkspace: String, repository: String, repositoryRoot: String, staging: String,
     program: String, requestIdentity: String, destinationSession: String, coordinate: String, scalaBinary: String, sbtBinary: String)
 
-  final case class Artifact(path: String, sha256: String, byteCount: Int)
+  final case class Artifact(path: String, sha256: String, byteCount: Int) derives io.circe.Codec.AsObject
   final case class Receipt(schema: String, publication: String, commit: String, tree: String,
-    coordinate: String, repositoryRoot: String, scalaBinary: String, sbtBinary: String, jar: Artifact, pom: Artifact)
+    coordinate: String, repositoryRoot: String, scalaBinary: String, sbtBinary: String, jar: Artifact, pom: Artifact) derives io.circe.Codec.AsObject
 
   private def _invalid[A](reason: String): Consequence[A] =
     Consequence.stateConflict("Private sbt plugin publication: " + reason)

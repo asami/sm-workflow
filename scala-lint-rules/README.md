@@ -93,7 +93,7 @@ The SLP-3 candidate uses `sm-workflow.source.history.style` and
 fail with replacement guidance, with no alias or dual read. Explicit history none disables
 the history driver without disabling source naming or baseline rules.
 
-The qualification input project compiles actual Scala 3.3.8 sources with
+The qualification input project compiles actual Scala 3.9.0 sources with
 SemanticDB enabled. The independent rule module's testkit suite consumes that
 compiler output and checks authored positive/negative convention, structural,
 safety, equality and security fixtures. The unavailable-analysis test supplies
@@ -105,7 +105,7 @@ SLP-3's new cases still require native execution and independent review.
 `NoProjectConfigConsumerSpec` exercises Scalafix 0.12.1's public
 `Scalafix.classloadInstance(...).newArguments().run()` consumer entry in CHECK
 mode. The normal Test aggregate first compiles the handwritten Main and Test
-sources from `fixtures/no-project-config` using the Scala 3.3.8
+sources from `fixtures/no-project-config` using the Scala 3.9.0
 `scalaLintConsumerInput` project with SemanticDB enabled. The specification uses
 that actual full classpath, sourceroot and compiler options, plus the local rules
 class directory; it does not call `Rule.fix`, the testkit, a nested build or an
@@ -164,3 +164,30 @@ alone supplies no changed-scope attribution or acceptance of historical debt.
 SLP-3 supplies authored A02/A06/A08 configuration foundations; full A08/A15
 native Action retention and settings adoption, the affected-scope/FIX route and
 normal runtime integration remain SLP-4 work. All B/C acceptance remains owed.
+
+
+### Scala 3.9.0 test exceptions for sm-workflow 1.0.0
+
+Scalafix 0.12.1 cannot resolve the required external Scala 3.9.0 classpath
+signatures. [Scalafix #2049](https://github.com/scalacenter/scalafix/issues/2049)
+tracks the external-symbol lookup gap. The tests below are registered as ignored
+only on Scala 3.9.0. Rules, expected diagnostics, and operational lint acceptance
+are unchanged. The consumer tests also run the unaffected diagnostics and the
+existing configuration, suppression, and resolution checks.
+
+| Test | Reproduced failure |
+| --- | --- |
+| `ResultGoldenport` | Misses the discarded `Consequence` in the `List.foreach` callback. |
+| `EqualityCollectionArrays` | Misses array equality through collection members and conversions, including `contains`, grouping, and `Map.get`. |
+| `EqualityMembership` | Misses disjoint element types in membership, search, and sequence comparison methods. |
+| `ResultHandling` | Misses discarded failure results inside `List.foreach` callbacks and at method and function arguments. |
+| `EqualityMutable` | Misses mutable-key tracking through standard collection and alias operations. |
+| `EqualityArrays` | Misses shallow comparison of nested array elements via `sameElements`. |
+| `SafetyPlaceholder` | Reports unavailable analysis for a direct `Predef.???` call and misses the imported alias. |
+| No-project Main/Test baseline | The Test placeholder produces `AnalysisUnavailable` instead of the resolved placeholder finding. |
+| Scoped suppressions | The expected disjoint `contains` finding is absent; the remaining diagnostic set matches. |
+| Project additions, removals, and frozen settings | The same disjoint `contains` finding is absent in the effective-profile check. |
+
+P283-06 removes this exception when the actual Scala 3.9 compiler classpath
+resolves those members and all ten original tests pass unchanged. Verify the
+ordinary effective profile, diagnostic positions, and typed FixCheck too.

@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import org.simplemodeling.textus.smworkflow.admission.{SplitPhaseExplicitProposalPrecheck as P,
   SplitPhaseExplicitBoundaryValidation as B, SplitPhaseExplicitPartitionComputation as E,
@@ -16,7 +18,7 @@ private[smworkflow] object SplitPhaseExplicitPartitionSemantic {
   final case class ResultReference(identity: String, revision: String)
   final case class EvidenceReference(identity: String, revision: String)
   final case class ResolutionReferences(estimates: Option[E.EstimateReference], handoffs: Option[B.HandoffPlanReference])
-  final case class NovelWork(identity: P.WorkItemIdentity, reason: String, closure: B.Item)
+  final case class NovelWork(identity: P.WorkItemIdentity, reason: String, closure: B.Item) derives io.circe.Codec.AsObject
   final case class UnknownBoundary(edge: B.Edge, left: B.Item, right: B.Item)
   final case class DraftRequest(context: ContextReference, source: P.SourceReference,
     items: Vector[NovelWork], boundaries: Vector[UnknownBoundary])

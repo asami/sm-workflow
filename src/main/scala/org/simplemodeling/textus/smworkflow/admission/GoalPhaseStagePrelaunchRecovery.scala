@@ -15,6 +15,7 @@ import GoalPhaseNativeCandidateBoundary as B
 import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
+import WorkflowStructuralJsonCodecs.contextReferenceCodec
 
 /** Authorizes the remaining primary staging after independently established
   * nonlaunch. The completed prefix and the original intent stay in history.

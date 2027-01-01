@@ -15,6 +15,7 @@ import GoalPhaseNativeRun as Native
 import GoalPhaseNativeWork as Work
 import GoalPhaseOrderedProgression as Ordered
 import RepositorySyncManagedGitObservation as Git
+import WorkflowStructuralJsonCodecs.contextReferenceCodec
 
 /** A worker's bounded handoff plus the owning runtime's read-only source observation. */
 private[admission] object GoalPhasePartialWork {

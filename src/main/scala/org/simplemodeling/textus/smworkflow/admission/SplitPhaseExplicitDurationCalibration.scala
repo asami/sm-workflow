@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import org.simplemodeling.textus.smworkflow.admission.SplitPhaseDurationCalibration.{Policy, WorkItem}
 
@@ -10,13 +12,13 @@ import org.simplemodeling.textus.smworkflow.admission.SplitPhaseDurationCalibrat
   * @version Oct.  8, 2026
   */
 private[smworkflow] object SplitPhaseExplicitDurationCalibration {
-  final case class Reference(identity: String, revision: String)
+  final case class Reference(identity: String, revision: String) derives io.circe.Codec.AsObject
   final case class Observation(reference: Reference, workClassKey: String,
     repositoryClass: String, plannedMinutes: Option[Int], actualMinutes: Int,
-    normalizedUnits: Int, completedAtMillis: Long, authorityReference: String)
-  final case class Snapshot(reference: Reference, observations: Vector[Observation])
-  final case class PolicyRecord(reference: Reference, policy: Policy)
-  final case class Request(snapshot: Snapshot, policy: PolicyRecord, workItem: WorkItem)
+    normalizedUnits: Int, completedAtMillis: Long, authorityReference: String) derives io.circe.Codec.AsObject
+  final case class Snapshot(reference: Reference, observations: Vector[Observation]) derives io.circe.Codec.AsObject
+  final case class PolicyRecord(reference: Reference, policy: Policy) derives io.circe.Codec.AsObject
+  final case class Request(snapshot: Snapshot, policy: PolicyRecord, workItem: WorkItem) derives io.circe.Codec.AsObject
   /** Constructed once at a load boundary, never decoded or copied as data.
     * Immutability lets internal calculation trust the construction rules.
     */

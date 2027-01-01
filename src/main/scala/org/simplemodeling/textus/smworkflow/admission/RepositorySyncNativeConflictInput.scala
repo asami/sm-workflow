@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
@@ -21,7 +23,7 @@ private[smworkflow] object RepositorySyncNativeConflictInput {
   final case class Conflict(identity: String, path: String, base: Option[Blob], local: Blob, remote: Blob,
     mode: String = "100644", worktree: String = "")
   final case class Request(instanceIdentity: String, conflictRevision: String, localTip: String,
-    remoteTip: String, conflicts: Vector[Conflict])
+    remoteTip: String, conflicts: Vector[Conflict]) derives io.circe.Codec.AsObject
   final case class Policy(semanticPaths: Set[String]) {
     def validateC: Consequence[Unit] =
       if (semanticPaths == null || semanticPaths.exists(p => !relative(p)))

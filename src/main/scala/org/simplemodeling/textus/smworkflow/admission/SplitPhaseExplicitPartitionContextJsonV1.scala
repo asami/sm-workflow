@@ -8,6 +8,8 @@ import scala.util.control.NonFatal
 import org.goldenport.Consequence
 import org.simplemodeling.textus.smworkflow.admission.{SplitPhaseExplicitPartitionContext as C,
   SplitPhaseExplicitPartitionSemantic as S}
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ExecutionDisposition, ExecutionRequirement}
+import WorkflowStructuralJsonCodecs.persistenceConfigurationCodec
 
 /**
  * Passive storage data. Typed decoding is not executable context admission.
@@ -19,6 +21,10 @@ private[smworkflow] object SplitPhaseExplicitPartitionContextJsonV1 {
   val storageField = "splitPhasePartitionContextPayload"
   private val _prefix = schema + ":"
   import SplitPhaseExplicitPartitionRawCodecs.given
+  private given dispositionEncoder: Encoder[ExecutionDisposition] = deriveEncoder[ExecutionDisposition]
+  private given dispositionDecoder: Decoder[ExecutionDisposition] = deriveDecoder[ExecutionDisposition]
+  private given requirementEncoder: Encoder[ExecutionRequirement] = deriveEncoder[ExecutionRequirement]
+  private given requirementDecoder: Decoder[ExecutionRequirement] = deriveDecoder[ExecutionRequirement]
   private given _owner_encoder: Encoder[C.Owner] = deriveEncoder[C.Owner]
   private given _owner_decoder: Decoder[C.Owner] = deriveDecoder[C.Owner]
   private given _facts_encoder: Encoder[C.Facts] = deriveEncoder[C.Facts]

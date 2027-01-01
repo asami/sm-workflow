@@ -18,13 +18,13 @@ private[smworkflow] object WorkflowSourceHistoryRule {
   final case class Input(path: String, text: String, updatedOn: LocalDate,
     createdOn: Option[LocalDate], author: Option[String], dateUncertain: Boolean)
   final case class Result(providerIdentity: String, outcome: String, text: String, dateUncertain: Boolean)
-  final case class Selection(style: String, rule: Option[Rule])
-  final case class Tags(since: String, version: String, history: String, author: String)
-  final case class Header(open: String, linePrefix: String, close: String)
+  final case class Selection(style: String, rule: Option[Rule]) derives io.circe.Codec.AsObject
+  final case class Tags(since: String, version: String, history: String, author: String) derives io.circe.Codec.AsObject
+  final case class Header(open: String, linePrefix: String, close: String) derives io.circe.Codec.AsObject
   final case class Rule(schemaVersion: String, identity: String, style: String, format: String,
     sourceRoots: Vector[String], extensions: Vector[String], excludedSegments: Vector[String],
     tags: Tags, datePattern: String, locale: String, rollover: String,
-    removeHistoryAtSince: Boolean, removeHistoryInCurrentPeriod: Boolean, header: Header)
+    removeHistoryAtSince: Boolean, removeHistoryInCurrentPeriod: Boolean, header: Header) derives io.circe.Codec.AsObject
 
   private val _schema = "sm-workflow.source-history-rule.v1"
   private val _fields = Set("schemaVersion", "identity", "style", "format", "sourceRoots", "extensions",

@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.generic.auto.*
+
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.processexecution.*
@@ -29,7 +31,7 @@ private[smworkflow] object RepositorySyncManagedGitObservation {
   }
   final case class Observed(branch: String, head: String, tree: String, dirty: Vector[DirtyPath],
     trackingTip: Option[String], counts: Option[Counts], mergeBase: Option[String] = None)
-  final case class Native(observed: Observed, mergeHead: Option[String])
+  final case class Native(observed: Observed, mergeHead: Option[String]) derives io.circe.Codec.AsObject
   final case class Commit(identity: String, tree: String, parents: Vector[String])
 
   def observeC(core: ActionCall.Core): Consequence[Observed] = for {

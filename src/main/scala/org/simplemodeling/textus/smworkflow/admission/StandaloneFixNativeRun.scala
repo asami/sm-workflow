@@ -25,6 +25,7 @@ import RepositorySyncManagedGitObservation as G
 import WorkflowCandidateGitSelection as GS
 import WorkflowManagedProcessExecution as E
 import WorkflowObligationReconstruction as WR
+import WorkflowStructuralJsonCodecs.contextReferenceCodec
 
 /** Shared retained runtime data. Existing standalone identity and schema stay unchanged. */
 private[smworkflow] object BoundedWorkRuntime {
