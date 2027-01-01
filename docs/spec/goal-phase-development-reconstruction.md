@@ -101,8 +101,8 @@ chain must reach the preceding accepted tip. If the retained candidate proof
 reached that tip through a secondary parent, the runtime separately observes
 the bounded first-parent chain. Disjoint regular-file changes qualify.
 The runtime assesses the complete interval before permitting advisory design
-for readable history with protected changes. Advisory design requires the
-exact clean committed Step base. Each affected commit binds the actual first
+for readable history with protected changes. Advisory design requires a clean
+accepted base or a qualified linear descendant. Each affected commit binds the actual first
 parent, changed paths and old and new blobs to the accepted closing commit.
 The normal Advance checks the protected history again before dispatching the
 adopted design. A refusal reports the first affected commit and the full number
@@ -120,13 +120,16 @@ still stop implementation and renewed validation or repair. Unsupported Git
 changes and contradictions in the lineage also stop advisory design.
 
 Describe the outstanding effects with `describeGoalPhaseProtectedHistoryReview`
-after adopting the advisory design. The runtime checks the clean committed
-base and returns every affected first-parent delta, the exact protected paths,
-and a StandaloneFix review input linked to the native Phase Session and
-frontier revision. The review
-checks the current immutable candidate, adopted requirements, and prior
-acceptance evidence. It uses the host's registered Compile and focused
-TestOnly and independently evaluates every returned review condition.
+after adopting the advisory design. The runtime selects the clean committed
+checkout at the accepted base or a linear descendant on the selected branch.
+For a descendant it checks every intervening commit and requires regular-file
+changes disjoint from the accepted Steps, the current Step and the protected
+documents. It returns the original affected first-parent deltas, the exact
+protected paths and a StandaloneFix review input linked to the native Phase
+Session and frontier revision. The request identity identifies the selected
+commit. The review uses registered Compile and focused TestOnly on that exact
+commit and independently evaluates all returned conditions. Adoption checks the
+selected checkout again before recording the qualification.
 
 `adoptGoalPhaseProtectedHistoryReview` accepts the Phase Session and completed native review Session identifiers.
 It uses the review’s native source reference, participant, scope, actual

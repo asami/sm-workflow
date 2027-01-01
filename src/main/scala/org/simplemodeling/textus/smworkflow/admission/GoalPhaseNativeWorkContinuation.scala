@@ -61,7 +61,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 27, 2026
+  * @version Dec. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -1557,12 +1557,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       (binding, predecessors) = selection
       _ <- if (cursor.stepStrategy.exists(saved => GoalPhaseStepStrategy.adopted(saved.value, binding))) Consequence.unit
         else F.invalid("Protected history review requires the adopted advisory Step design")
-      _ <- _protected_history_base_c(binding.base, core)
       effects <- _outstanding_history_c(cursor, predecessors, core)
       _ <- if (effects.nonEmpty) Consequence.unit else F.invalid("No unqualified protected predecessor effects remain")
+      candidate <- _protected_history_candidate_c(cursor, binding.base, core)
       paths = effects.flatMap(_.files.map(_.path.value)).distinct.sorted
     } yield source -> HistoryReview.Target(identity, cursor.from.revision.value, source.participantIdentity,
-      d.target.root.toString, d.target.localBranch, cursor.controller.plan, binding.step.identity, binding.base,
+      d.target.root.toString, d.target.localBranch, cursor.controller.plan, binding.step.identity, candidate,
       paths, effects.map(HistoryReview.effect))
 
     private def _step_review_source_c(source: F.Session, cursor: Cursor): Consequence[GoalPhaseStepReviewRequest.Source] = for {
@@ -5721,14 +5721,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _protected_history_paths(cursor), cursor.adoptedDocumentRevisions).map(
         HistoryReview.outstanding(_, cursor.controller.plan, cursor.protectedHistoryReviews))
 
-    private def _protected_history_base_c(base: O.Snapshot, core: ActionCall.Core): Consequence[Unit] = for {
+    private def _protected_history_candidate_c(cursor: Cursor, base: O.Snapshot,
+      core: ActionCall.Core): Consequence[O.Snapshot] = for {
       root <- G.rootC(core)
       observed <- G.observeC(core)
       index <- G.indexTreeC(core)
       _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch &&
-          O.Snapshot(observed.head, observed.tree) == base && index == base.tree && observed.dirty.isEmpty)
-        Consequence.unit else F.invalid("Protected history review requires its exact clean committed base")
-    } yield ()
+          index == observed.tree && observed.dirty.isEmpty)
+        Consequence.unit else F.invalid("Protected history review requires a clean committed checkout on the selected branch")
+      protectedpaths = (cursor.controller.plan.steps.take(cursor.controller.completed.size + 1).flatMap(_.ownedPaths) ++
+        cursor.completedCandidates.flatMap(_.changedPaths) ++ _protected_history_paths(cursor)).distinct
+      candidate <- GoalPhaseRepairPlanningContinuation.protectedReviewCandidateC(core, base, observed, protectedpaths)
+      current <- G.observeC(core)
+      currentindex <- G.indexTreeC(core)
+      _ <- if (current == observed && currentindex == index) Consequence.unit
+        else F.invalid("The checkout changed while observing the protected history review candidate")
+    } yield candidate
 
     private def _advance_strategy_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
@@ -5752,7 +5760,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             Consequence.success(Vector.empty[GoalPhaseRepairPlanningContinuation.ProtectedSourceChange])
           else _outstanding_history_c(cursor, predecessors, core)
           _ <- if (effects.isEmpty) Consequence.unit
-            else if (state.stage == O.Stage.Implementation) _protected_history_base_c(binding.base, core)
+            else if (state.stage == O.Stage.Implementation) _protected_history_candidate_c(cursor, binding.base, core).map(_ => ())
             else GoalPhaseRepairPlanningContinuation.requireQualifiedC(effects)
           output <- GoalPhaseStrategy.advanceC(source, d, cursor.from, phase, cursor.stepStrategy, core, Some(binding))
         } yield if (effects.isEmpty) output else output.copy(message = output.message +

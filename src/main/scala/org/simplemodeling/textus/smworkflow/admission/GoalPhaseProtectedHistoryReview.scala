@@ -19,6 +19,8 @@ import StandaloneFixExecution.given
 
 /** Qualification of an immutable protected history gap by an independent native
   * review of the actual committed source. Earlier Step receipts remain unchanged.
+  * @since   Dec. 27, 2026
+  * @version Dec. 30, 2026
   */
 private[smworkflow] object GoalPhaseProtectedHistoryReview {
   val describeOperation = "describeGoalPhaseProtectedHistoryReview"
@@ -39,7 +41,7 @@ private[smworkflow] object GoalPhaseProtectedHistoryReview {
       s"Independently review protected Git history for GoalPhase $session, Step $step, on immutable source ${candidate.head}."
     def input: Json = Json.obj(
       "repositoryIdentity" -> plan.repository.asJson,
-      "requestIdentity" -> reference.identity.asJson,
+      "requestIdentity" -> s"${reference.identity}:${candidate.head}".asJson,
       "objective" -> objective.asJson,
       "ownedPaths" -> paths.asJson,
       "checks" -> _checks.asJson,

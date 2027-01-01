@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 16, 2026
+ * @version Dec. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -635,9 +635,23 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             episode.current(session).history shouldBe admitted.history
             episode.observation().head shouldBe head
 
+            val describeinput = V.GoalPhaseProtectedHistoryReviewDescriptionInput(session).toRecord()
+            val original = episode.native.invoke[V.GoalPhaseProtectedHistoryReviewDescriptionResult](
+              GoalPhaseProtectedHistoryReview.describeOperation, List(Property("input", describeinput, None)))
+            val originaltarget = io.circe.parser.decode[GoalPhaseProtectedHistoryReview.Target](
+              take(original.target.toJsonStringC)).toOption.get
+            originaltarget.candidate.head shouldBe head
+            _commit_input_("build.sbt" -> "version := \"0.5.12-SNAPSHOT\"\n")
+            val descendant = episode.observation()
+            val untracked = repository.resolve("temporary-note.txt")
+            Files.createFile(untracked)
+            try {
+              val dirty = episode.call(GoalPhaseProtectedHistoryReview.describeOperation, describeinput)
+              dirty.isSuccess shouldBe false
+              dirty.toString should include ("requires a clean committed checkout")
+            } finally Files.delete(untracked)
             val described = episode.native.invoke[V.GoalPhaseProtectedHistoryReviewDescriptionResult](
-              GoalPhaseProtectedHistoryReview.describeOperation,
-              List(Property("input", V.GoalPhaseProtectedHistoryReviewDescriptionInput(session).toRecord(), None)))
+              GoalPhaseProtectedHistoryReview.describeOperation, List(Property("input", describeinput, None)))
             val review = io.circe.parser.parse(described.reviewInput).toOption.get.hcursor
             review.get[Vector[String]]("ownedPaths").toOption shouldBe Some(Vector("value.txt"))
             review.get[Boolean]("reviewRequired").toOption shouldBe Some(true)
@@ -651,10 +665,16 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             import WorkflowSbtValidation as Sbt
             val target = io.circe.parser.decode[GoalPhaseProtectedHistoryReview.Target](
               take(described.target.toJsonStringC)).toOption.get
-            review.get[String]("requestIdentity").toOption shouldBe Some(target.reference.identity)
+            target.candidate shouldBe O.Snapshot(descendant.head, descendant.tree)
+            target.effects shouldBe originaltarget.effects
+            target.reference shouldBe originaltarget.reference
+            val request = s"${target.reference.identity}:${target.candidate.head}"
+            review.get[String]("requestIdentity").toOption shouldBe Some(request)
+            io.circe.parser.parse(original.reviewInput).toOption.get.hcursor
+              .get[String]("requestIdentity").toOption should not be (Some(request))
             review.downField("sourceReferences").focus.flatMap(_.asArray).map(_.size) shouldBe Some(1)
             val conditions = review.get[Vector[String]]("conditions").toOption.get
-            val input = Fix.Input(target.plan.repository, target.reference.identity,
+            val input = Fix.Input(target.plan.repository, request,
               target.objective, target.paths, Vector("compile", "test-only"), conditions, Vector(target.reference),
               reviewRequired = true, scalaLint = "off", repairLimit = 1)
             val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, Sbt.Kind.Compile),
@@ -693,6 +713,19 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
               payload.copy(state = accepted.copy(input = legacyinput)))) shouldBe qualified
             GoalPhaseProtectedHistoryReview.qualifyC(target, "fixture-independent-review", 2,
               payload.copy(state = accepted.copy(priorReviewCandidate = Some(candidate.copy(tree = "f" * 40))))).isSuccess shouldBe false
+            GoalPhaseProtectedHistoryReview.qualifyC(target, "fixture-independent-review", 2,
+              payload.copy(state = accepted.copy(priorReviewCandidate = Some(candidate.copy(head = head,
+                tree = originaltarget.candidate.tree))))).isSuccess shouldBe false
+
+            val acceptedcontent = Files.readString(repository.resolve("value.txt"))
+            _commit_input_("value.txt" -> "Protected history changes again\n")
+            _commit_input_("value.txt" -> acceptedcontent)
+            try {
+              val changed = episode.call(GoalPhaseProtectedHistoryReview.describeOperation, describeinput)
+              changed.isSuccess shouldBe false
+              changed.toString should include ("continuation changes a protected path: value.txt")
+            } finally take(_run_setup_command_(Vector("-C", repository.toString, "reset", "--hard", descendant.head)))
+            episode.current(session).history shouldBe admitted.history
 
             When("ordinary Advance opens a qualification persisted by the legacy writer")
             import GoalPhaseProtectedHistoryReview as History

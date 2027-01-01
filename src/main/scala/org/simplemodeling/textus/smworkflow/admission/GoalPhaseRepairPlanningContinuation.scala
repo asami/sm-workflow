@@ -10,7 +10,10 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 
-/** History boundaries for retained diagnostics and accepted Steps. */
+/** History boundaries for retained diagnostics and accepted Steps.
+  * @since   Dec. 14, 2026
+  * @version Dec. 30, 2026
+  */
 private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
@@ -114,6 +117,28 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       impacts <- predecessors.foldLeft(Consequence.success(Vector.empty[ProtectedSourceChange]))((previous, value) =>
         previous.flatMap(found => _assess_predecessor_c(core, value, protectedPaths, adoptedRevisions).map(found ++ _)))
     } yield impacts
+
+  /** A protected-history review may check a newer clean tree when the entire
+    * intervening sequence leaves the accepted and current Step scopes intact.
+    */
+  def protectedReviewCandidateC(core: ActionCall.Core, anchor: O.Snapshot, actual: G.Observed,
+    protectedPaths: Vector[String]): Consequence[O.Snapshot] = for {
+    proof <- B.continuationC(core, anchor, actual)
+    _ <- proof.fold(Consequence.unit) { observed =>
+      if (!_linear(observed)) F.invalid("Protected history review requires a linear continuation from the accepted base")
+      else observed.lineage.zip(observed.lineage.drop(1)).foldLeft(Consequence.unit) {
+        case (prior, (next, parent)) => for {
+          _ <- prior
+          files <- _changes_c(core, parent.tree, next.tree)
+          _ <- if (files.isEmpty == (parent.tree == next.tree)) Consequence.unit
+            else F.invalid("Protected history review has a contradictory Git tree delta")
+          changes <- protectedSourceChangesC(files, protectedPaths)
+          _ <- changes.headOption.fold(Consequence.unit)(change =>
+            F.invalid("Protected history review continuation changes a protected path: " + change.path.value))
+        } yield ()
+      }
+    }
+  } yield O.Snapshot(actual.head, actual.tree)
 
   private def _assess_predecessor_c(core: ActionCall.Core, value: AcceptedPredecessor,
     protectedpaths: Vector[String], adoptedrevisions: Vector[AdoptedDocumentRevision]): Consequence[Vector[ProtectedSourceChange]] = for {
