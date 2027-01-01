@@ -13,6 +13,19 @@ Plan: [Phase 28.3](phase-28.3.md).
 - [ ] P283-01: Reconcile all 446 production findings in Phase 25.3 capture 335. Independently review the valid/invalid/unresolved disposition of its 241 blocked spans before scoring; retain the 24 outside-scope spans separately.
 - [ ] P283-04: Publish the [paired replay result](phase-28.3.md#phase-acceptance-on-the-phase-253-repair) with false-blocked expressions before and after, count and percentage removed, newly blocked expressions, type-resolution coverage, unresolved counts and any lost detections. Require zero confirmed false blockers after replay and detection of every confirmed invalid case and every specified invalid control at the expected site.
 
+## P283-01 through P283-04 — Scala 3.9 lint comparison
+
+- [ ] P283-01: Map capture 335 and all ten deferred 1.0.0 tests to labeled cases and valid controls. Separate tool-specific assertions and document any source adaptation from the historical replay.
+- [ ] P283-02: Compare current and strict compiler-only settings on the same Scala 3.9 inputs. Record gains, false blockers, cost and justified exceptions per option and source set. Verify warning promotion, scoped equality and null handling. Freeze the strictest usable profile and list residual hazards before selecting lint rules.
+- [ ] P283-02: Pin the compiler, compatible WartRemover plugin and Scalafix versions. Check typed plugin diagnostics and Scalafix syntax, conventions and resolved symbols against the residual list. Verify that valid equality and unrelated same-name methods remain accepted.
+- [ ] P283-03: Run the [four configurations](../journal/2027/01/2027-01-01-scala-39-lint-selection.md) on matched inputs. Include array access versus array equality, collection membership and keys, placeholders, discarded Either/Try/Future and Goldenport Consequence. Record overlapping and uncovered cases.
+- [ ] P283-04: Compare correct detections, false positives, false blockers, misses, unresolved and unexecuted cases by rule and span. Report sample counts and median clean/incremental compile, lint and total times against compiler-only runs.
+- [ ] P283-04: Show which additional confirmed defects each selected lint rule catches beyond the strict compiler. Drop redundant checks in proven compiler-covered scopes. Verify compiler errors survive FixCheck OFF, optional checks respect their settings, duplicate findings produce one repair, and distinct hazards remain visible. Confirm no extra compile for reusable results and no automatic Scalafix edits.
+
+- [ ] P283-01–03: Map each selected Textus obligation to its contract, profile, checker, severity and valid/invalid pair. Confirm the generic Scala profile works without Goldenport. Reuse CAR lint and ABI results for their respective boundaries.
+- [ ] P283-04: Score Textus conformance separately. Detect discarded Consequence and UnitOfWork programs in statements and callbacks. Accept returned, composed, stored and handed-off values. Exclude unrelated Free values from the CNCF rule. Confirm one repair per violation and no silent discard or unmanaged execution.
+- [ ] P283-04: Verify that any replacement checker enforces each required component distinction at the intended severity. Keep uncovered obligations visible when a test is ignored or analysis is unavailable.
+
 ## P283-05 — Repair data collection
 
 - [ ] Capture the initial claim, actual application, independent outcome and final disposition separately. Exercise a false completion followed by a successful retry, a correct claim, absent claim, unapplied edit and stale or missing recheck. Preserve each attempt once after resume.
@@ -26,7 +39,7 @@ Plan: [Phase 28.3](phase-28.3.md).
 
 ## P283-06 — Operational FixCheck activation
 
-- [ ] Reconcile all 1.0.0 Scalafix ignores with the release record. Execute each original assertion and its valid control with the current Scalafix and real Scala 3.9 inputs. Record versions and outcomes.
+- [ ] Reconcile all 1.0.0 Scalafix ignores with the release record. Verify each original assertion and its valid control with the current Scalafix and real Scala 3.9 inputs. Reuse matching comparison results. Record versions and outcomes separately from coverage by another tool.
 - [ ] Re-enable recovered cases. For each remaining ignore, verify the upstream limitation, affected version, issue and retry condition. Report passed, failed and ignored counts separately. Verify switch/configuration tests and P283-04 invalid controls actually ran.
 
 - [ ] Confirm P283-04 replay and invalid controls passed and P283-05 collection is available. Verify normal publishLocal and actual installed artifact selection. Record previous and effective master, site and project settings.

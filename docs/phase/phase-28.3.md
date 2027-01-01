@@ -9,8 +9,9 @@ Original decision: [Equality diagnostics in ordinary Scala builds](../journal/20
 
 ## Goal
 
-Let Scala 3 check direct equality where strict equality is active. Use
-Scalafix for comparison hazards the compiler still permits. Report an
+Let Scala 3 check direct equality where strict equality is active. Compare
+WartRemover and Scalafix for hazards that remain. Use FixCheck to combine
+their findings with applicable compiler diagnostics. Report an
 unresolved operand or collection key as incomplete analysis; preserve the
 reason and location. An equality analysis limitation alone cannot block a Step, Phase closure
 or RepositorySync, or trigger a source repair; an executed but incomplete check
@@ -36,6 +37,49 @@ compatibility and version choices before publication.
 | P283-06 | Enable operational FixCheck | Publish and activate the qualified build. Verify effective settings and actual runs at Step, Phase close and RepositorySync. |
 | P283-07 | Check CAR ABI compatibility early | Compare generated exports with the stable release, resolve new changes during development and verify the packaged ABI before upload. |
 
+## P283-01 through P283-04 — Select Scala 3.9 checks
+
+Follow the [comparison design](../journal/2027/01/2027-01-01-scala-39-lint-selection.md).
+
+- P283-01 labels the Phase 25.3 cases and the ten tests deferred for
+  Scalafix in 1.0.0. Keep the historical replay separate from the Scala
+  3.9 comparison. Pair each hazard with a valid control.
+- P283-02 first establishes the strictest practical compiler profile for
+  each source set. Compare current settings with strict equality, explicit
+  nulls, safe initialization, unused code, shadowing, discarded values and
+  non-Unit statements. Qualify warning promotion and record exceptions with
+  reasons. Freeze the selected options before evaluating lint. Assign remaining
+  language hazards and explicit Textus obligations to linters. Evaluate WartRemover as a compiler plugin
+  for typed checks such as array equality,
+  placeholders and discarded results. Retain Scalafix for syntax, project
+  conventions and semantic checks supported by its public API. Keep automatic
+  rewrites off. Do not add a TASTy reader or ban all equality operators.
+- P283-03 compares the selected strict compiler alone, with each tool separately and with
+  both on matched Scala 3.9 inputs. Test collection membership and key types,
+  Goldenport results and array access explicitly. Record which tool covers
+  each hazard, overlaps, gaps and the reason for each proposed migration.
+- P283-04 compares correct detections, false positives, false blockers,
+  misses, incomplete and skipped cases, clean and incremental compile time
+  and total validation time. Qualify the selected rules through FixCheck.
+  Reuse applicable compiler results and retain the original diagnostics.
+  Issue at most one repair per hazard at a given expression. Apply the
+  existing equality acceptance criteria to the combined result.
+
+### Textus component constraints
+
+Evaluate component conformance independently of general Scala quality.
+P283-01 inventories required behavior from the [selected profile](../spec/scala-lint-profiles.md)
+and the component contract. P283-02 and P283-03 map each obligation to
+its enforcement point. Keep Goldenport-specific checks scoped to the selected
+profile and reuse CAR lint for component boundaries and P283-07 for ABI checks.
+
+P283-04 exercises the existing `ResultGoldenport` cases on Scala 3.9. Detect
+discarded `Consequence` values and abandoned CNCF UnitOfWork programs, including
+discard in callbacks. Accept propagation, composition, storage and managed
+handoff. A compiler warning can replace a component rule only if it preserves
+the same distinctions, scope and enforcement. Record any missing coverage
+explicitly even when the generic lint score improves.
+
 ## Scala 3 strict equality and the Scalafix boundary
 
 - Prefer a narrowly scoped `import scala.language.strictEquality` when
@@ -47,8 +91,8 @@ compatibility and version choices before publication.
   import-first adoption policy. An import elsewhere in the file or later in
   a scope is not proof that it applies to a comparison. Unknown scope or
   compilation provenance must not suppress the rule.
-- Change the custom Scalafix rule `NoIncompatibleEquality`, not Scalafix
-  itself or the shared direct-call classifier. Hand off only the duplicate
+- Where the custom Scalafix rule `NoIncompatibleEquality` remains active,
+  preserve the shared direct-call classifier. Hand off only the duplicate
   operand compatibility check for Scala 3 `==` / `!=` when effective strict
   equality and successful compilation of the same candidate and settings
   are established. Keep checks on `.equals`, array reference comparisons,
@@ -174,7 +218,9 @@ strategies and prompts.
 
 ## P283-06 — Enable operational FixCheck
 
-Before activation, revisit every unit test marked `ignore` for a Scalafix
+Before activation, confirm the P283-04 rule selection and reuse applicable
+comparison evidence. Detection by another tool cannot establish recovery of
+the original Scalafix assertion. Revisit every unit test marked `ignore` for a Scalafix
 limitation during the Scala 3.9 migration to 1.0.0. Match the release list
 to the retained test bodies and original expectations. Run each case with
 the ignore lifted in a trial build using the current Scalafix public API,
